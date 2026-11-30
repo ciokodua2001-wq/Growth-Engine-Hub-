@@ -35,40 +35,13 @@ import {
 } from "@workspace/api-zod";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { recordGeneratedBatch, recordGenerated, hashContent } from "../lib/contentIntegrity.js";
-import { generateImageBuffer } from "@workspace/integrations-google-genai/image";
+import { generateAndUploadSocialImage } from "../lib/socialPostImages.js";
 import { Resend } from "resend";
 import { decryptToken, encryptToken, isEncryptedFormat } from "../lib/tokenCrypto.js";
 import { publishPostToMeta } from "../lib/metaPublisher.js";
 import { getGroundingContext } from "../lib/projectContext.js";
 
 const router: IRouter = Router();
-
-// ── Social post image helper ───────────────────────────────────────────────────
-// Generates an Imagen image for a social post and uploads it to object storage.
-// Failures are non-fatal - the post is saved without an image rather than erroring.
-const PLATFORM_IMAGE_SIZE: Record<string, "1024x1024" | "1536x1024" | "1024x1536"> = {
-  instagram: "1024x1536",
-  tiktok:    "1024x1536",
-  linkedin:  "1536x1024",
-  facebook:  "1536x1024",
-  x:         "1024x1024",
-};
-
-async function generateAndUploadSocialImage(
-  imagePrompt: string,
-  platform: string,
-  log: { warn: (obj: object, msg: string) => void },
-): Promise<string | null> {
-  try {
-    const size = PLATFORM_IMAGE_SIZE[platform] ?? "1024x1024";
-    const buffer = await generateImageBuffer(imagePrompt, size);
-    // Store as a self-contained data URL - avoids object-storage signing failures in production
-    return `data:image/png;base64,${buffer.toString("base64")}`;
-  } catch (err) {
-    log.warn({ err }, "Social post image generation failed - post saved without image");
-    return null;
-  }
-}
 
 router.param("id", requireProjectOwnershipParam());
 
@@ -283,15 +256,23 @@ router.post("/projects/:id/social-posts", requireActiveSubscription, async (req,
     return;
   }
 
-  // Generate one creative image per post in parallel.
-  // Image failures are silently swallowed - posts are saved without images rather than failing.
-  const imageUrls = await Promise.all(
-    postResults.map(p =>
-      p.imagePrompt
-        ? generateAndUploadSocialImage(p.imagePrompt, p.platform.toLowerCase(), req.log)
-        : Promise.resolve(null),
-    ),
-  );
+  // Every social post gets its own caption-complementary Fal.ai raster. Do not
+  // silently create text-only posts: if any image fails, fail the batch before
+  // inserting posts so the caller can retry after the provider issue is fixed.
+  let imageUrls: string[];
+  try {
+    imageUrls = await Promise.all(postResults.map((post) => {
+      if (!post.imagePrompt?.trim()) throw new Error(`AI returned no visual brief for ${post.platform} post.`);
+      return generateAndUploadSocialImage(post.imagePrompt, post.platform, req.log);
+    }));
+  } catch (err) {
+    req.log.error({ err, projectId, imageProvider: "fal.ai" }, "Social post raster generation failed");
+    res.status(502).json({
+      error: "Social post images could not be generated. No posts were saved; please retry.",
+      provider: "fal.ai",
+    });
+    return;
+  }
 
   const toInsert = postResults.map((p, i) => ({
     projectId,
@@ -300,7 +281,7 @@ router.post("/projects/:id/social-posts", requireActiveSubscription, async (req,
     caption: p.caption,
     hashtags: p.hashtags,
     cta: p.cta,
-    imageUrl: imageUrls[i] ?? null,
+    imageUrl: imageUrls[i],
   }));
 
   const inserted = await db.insert(socialPostsTable).values(toInsert).returning();

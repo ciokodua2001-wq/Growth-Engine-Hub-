@@ -6,7 +6,7 @@ export interface SocialPostResult {
   caption: string;
   hashtags: string;
   cta: string;
-  imagePrompt: string; // DALL-E prompt for the accompanying creative image
+  imagePrompt: string; // Post-specific visual direction for the accompanying image
 }
 
 export async function generateSocialPosts(
@@ -18,7 +18,8 @@ export async function generateSocialPosts(
     system:
       "You are a senior social media copywriter. You write specific, on-brand social posts grounded in the " +
       "real business context provided — never generic marketing filler, never posts about the platform " +
-      "itself. Respond with ONLY a single JSON object, no prose.",
+      "itself. For every post, also act as an art director: interpret the message and design a beautiful, " +
+      "specific photographic scene that makes the post more compelling. Respond with ONLY a single JSON object, no prose.",
     prompt: `${renderGroundingBlock(ctx)}
 ${opts.prompt ? `\nAdditional direction from the user: ${opts.prompt}\n` : ""}
 Write exactly ${opts.perPlatform} social post(s) for EACH of these platforms: ${opts.platforms.join(", ")}.
@@ -26,10 +27,10 @@ Each post must be tailored to that platform's tone/format and to THIS business's
 proposition. Return JSON:
 {
   "posts": [
-    { "platform": "one of: ${opts.platforms.join(", ")}", "caption": "the post copy", "hashtags": "space-separated hashtags relevant to this business, or empty string", "cta": "a short call to action, or empty string", "imagePrompt": "a concise DALL-E image prompt (1-2 sentences) describing a high-quality, platform-appropriate marketing visual that complements this specific post — photorealistic or clean illustration style, no text or words in the image, no logos, grounded in what this business actually does" }
+    { "platform": "one of: ${opts.platforms.join(", ")}", "caption": "the post copy", "hashtags": "space-separated hashtags relevant to this business, or empty string", "cta": "a short call to action, or empty string", "imagePrompt": "an art-directed, post-specific image brief (2-4 sentences): depict a beautiful, believable photographic moment that visually communicates the central idea/emotion of THIS caption to THIS business's audience; specify subject, action, setting, composition, light, color palette, and photographic style; make it visually distinctive and emotionally engaging, not generic stock imagery; no text, lettering, watermarks, or invented logos" }
   ]
 }
-The "posts" array must contain exactly ${requestedTotal} items (${opts.perPlatform} per platform).`,
+The imagePrompt must be different for each post and must concretely complement its caption rather than merely depict the industry. Do not request charts, text overlays, UI screenshots, or collages: create a polished single-frame photograph suitable for a social feed. The "posts" array must contain exactly ${requestedTotal} items (${opts.perPlatform} per platform).`,
     locale: opts.locale,
   });
   return response.posts.slice(0, requestedTotal);
