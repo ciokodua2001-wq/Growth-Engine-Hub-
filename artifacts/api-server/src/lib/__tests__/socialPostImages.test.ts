@@ -1,8 +1,28 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildSocialImagePrompt, getFalImageSize } from "../socialPostImages.js";
+import {
+  buildSocialImagePrompt,
+  getFalImageModel,
+  getFalImageQueueUrl,
+  getFalImageSize,
+  normalizeFalRequestId,
+} from "../socialPostImages.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
+});
+
+describe("fal.ai queue integration", () => {
+  it("uses the verified Flux Pro 1.1 queue endpoint by default", () => {
+    expect(getFalImageModel()).toBe("fal-ai/flux-pro/v1.1");
+    expect(getFalImageQueueUrl()).toBe("https://queue.fal.run/fal-ai/flux-pro/v1.1");
+  });
+
+  it("normalizes model-prefixed request IDs for Fal status/result URLs", () => {
+    expect(normalizeFalRequestId("fal-ai/model-name:123e4567-e89b-12d3-a456-426614174000"))
+      .toBe("123e4567-e89b-12d3-a456-426614174000");
+    expect(normalizeFalRequestId("123e4567-e89b-12d3-a456-426614174000"))
+      .toBe("123e4567-e89b-12d3-a456-426614174000");
+  });
 });
 
 describe("social post image art direction", () => {

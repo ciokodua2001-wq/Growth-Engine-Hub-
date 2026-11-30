@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { objectStorageClient, signObjectURL } from "./objectStorage.js";
 
+const FAL_QUEUE_BASE = (process.env.FAL_BASE_URL ?? "https://queue.fal.run").replace(/\/$/, "");
 const FAL_IMAGE_SIZES: Record<string, string> = {
   instagram: "portrait_4_3",
   tiktok: "portrait_16_9",
@@ -11,6 +12,20 @@ const FAL_IMAGE_SIZES: Record<string, string> = {
 
 export function getFalImageSize(platform: string): string {
   return FAL_IMAGE_SIZES[platform.toLowerCase()] ?? "square_hd";
+}
+
+export function getFalImageModel(): string {
+  return process.env.FAL_IMAGE_MODEL ?? "fal-ai/flux-pro/v1.1";
+}
+
+export function getFalImageQueueUrl(model = getFalImageModel()): string {
+  return `${FAL_QUEUE_BASE}/${model.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+export function normalizeFalRequestId(requestId: string): string {
+  // Fal has returned model-prefixed IDs in some integrations; status/result
+  // routes expect only the request UUID.
+  return requestId.includes(":") ? requestId.split(":").pop()! : requestId;
 }
 
 /** Add photographic art direction while preserving the generated, caption-specific brief. */
@@ -33,9 +48,9 @@ export async function generateAndUploadSocialImage(
     throw new Error("fal.ai image generation is not configured (set FAL_KEY).");
   }
 
-  const model = process.env.FAL_IMAGE_MODEL ?? "fal-ai/flux-pro/v1.1";
-  const endpoint = `https://fal.run/${model.split("/").map(encodeURIComponent).join("/")}`;
-  const response = await fetch(endpoint, {
+  const model = getFalImageModel();
+  const endpoint = getFalImageQueueUrl(model);
+  const submitResponse = await fetch(endpoint, {
     method: "POST",
     headers: {
       Authorization: `Key ${apiKey}`,
@@ -47,15 +62,54 @@ export async function generateAndUploadSocialImage(
       num_images: 1,
       output_format: "jpeg",
     }),
-    signal: AbortSignal.timeout(180_000),
+    signal: AbortSignal.timeout(30_000),
   });
 
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 500);
-    throw new Error(`fal.ai image generation failed (${response.status}): ${detail}`);
+  if (!submitResponse.ok) {
+    const detail = (await submitResponse.text()).slice(0, 500);
+    throw new Error(`fal.ai image request submission failed (${submitResponse.status}): ${detail}`);
   }
 
-  const result = await response.json() as { images?: Array<{ url?: string; content_type?: string }> };
+  const submitted = await submitResponse.json() as { request_id?: string };
+  if (!submitted.request_id) throw new Error("fal.ai image submission did not return a request_id.");
+
+  const requestId = normalizeFalRequestId(submitted.request_id);
+  const authHeaders = { Authorization: `Key ${apiKey}` };
+  const maxPolls = 90;
+  let completed = false;
+  for (let attempt = 0; attempt < maxPolls; attempt++) {
+    const statusResponse = await fetch(`${endpoint}/requests/${encodeURIComponent(requestId)}/status`, {
+      headers: authHeaders,
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!statusResponse.ok) {
+      const detail = (await statusResponse.text()).slice(0, 500);
+      throw new Error(`fal.ai image status failed (${statusResponse.status}): ${detail}`);
+    }
+    const status = await statusResponse.json() as { status?: string; error?: string };
+    if (status.status === "COMPLETED") {
+      completed = true;
+      break;
+    }
+    if (status.status === "FAILED" || status.status === "CANCELLED") {
+      throw new Error(`fal.ai image generation ${status.status.toLowerCase()}: ${status.error ?? "unknown provider error"}`);
+    }
+    if (status.status !== "IN_QUEUE" && status.status !== "IN_PROGRESS") {
+      throw new Error(`fal.ai returned an unknown image-job status: ${status.status ?? "missing status"}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
+  if (!completed) throw new Error("fal.ai image generation timed out while waiting for the queued job.");
+
+  const resultResponse = await fetch(`${endpoint}/requests/${encodeURIComponent(requestId)}`, {
+    headers: authHeaders,
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!resultResponse.ok) {
+    const detail = (await resultResponse.text()).slice(0, 500);
+    throw new Error(`fal.ai image result fetch failed (${resultResponse.status}): ${detail}`);
+  }
+  const result = await resultResponse.json() as { images?: Array<{ url?: string; content_type?: string }> };
   const imageUrl = result.images?.[0]?.url;
   if (!imageUrl) {
     throw new Error("fal.ai image response did not include an image URL.");
