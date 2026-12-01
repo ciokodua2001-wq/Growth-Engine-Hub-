@@ -5,7 +5,7 @@
  * resolve the correct page access token and call the Meta Graph API
  * with the plaintext value.
  *
- * Real tokenCrypto is used throughout — this is what we're testing.
+ * Real tokenCrypto is used throughout - this is what we're testing.
  * DB and Meta Graph API are mocked; auth is bypassed via a mocked authz module.
  */
 
@@ -15,7 +15,7 @@ import request from "supertest";
 import { encryptToken } from "../lib/tokenCrypto.js";
 
 // ---------------------------------------------------------------------------
-// Hoisted mock factories — must be defined before vi.mock() factory closures
+// Hoisted mock factories - must be defined before vi.mock() factory closures
 // ---------------------------------------------------------------------------
 const {
   mockDbSelect,
@@ -129,8 +129,8 @@ const TEST_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd
 /**
  * A Promise that also has a .returning() method resolving to the same value.
  * Required because the route does both:
- *   await db.update(...).set(...).where(...)                — direct await
- *   await db.update(...).set(...).where(...).returning()    — chained .returning()
+ *   await db.update(...).set(...).where(...)                - direct await
+ *   await db.update(...).set(...).where(...).returning()    - chained .returning()
  */
 function makeDbResult<T>(value: T[]) {
   const p = Promise.resolve(value) as Promise<T[]> & { returning: () => Promise<T[]> };
@@ -178,6 +178,7 @@ const BASE_POST = {
   caption: "Hello from tests",
   hashtags: "#testing",
   cta: "Check it out",
+  imageUrl: "https://cdn.example.test/social-post.jpg",
   platform: "facebook",
   scheduledAt: null,
   publishedAt: null,
@@ -266,9 +267,11 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
       // Verify the fetch was called with the plaintext token (not the ciphertext)
       expect(mockFetch).toHaveBeenCalledTimes(1);
       const [url, opts] = mockFetch.mock.calls[0] as [string, { body: string }];
-      expect(url).toContain("page_abc/feed");
-      const body = JSON.parse(opts.body) as { access_token: string };
+      expect(url).toContain("page_abc/photos");
+      const body = JSON.parse(opts.body) as { access_token: string; url: string; caption: string };
       expect(body.access_token).toBe(plaintextToken);
+      expect(body.url).toBe(BASE_POST.imageUrl);
+      expect(body.caption).toContain(BASE_POST.caption);
 
       // No token migration update should have been called for an already-encrypted token
       // (only 2 db.update calls: lock + publish)
@@ -315,7 +318,7 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
     });
   });
 
-  describe("(b) plaintext token — migration path", () => {
+  describe("(b) plaintext token - migration path", () => {
     it("uses the plaintext token for the publish call and re-encrypts it in the DB", async () => {
       const plaintextToken = "EAAPlaintext_legacy_token";
 
@@ -332,7 +335,7 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
       // DB call sequence for the plaintext-migration path:
       // 1. select post  2. select conn  3. select final post
       mockDbSelect
-        .mockReturnValueOnce(selectChain([BASE_POST]))
+        .mockReturnValueOnce(selectChain([{ ...BASE_POST, imageUrl: null }]))
         .mockReturnValueOnce(selectChain([mockConn]))
         .mockReturnValueOnce(selectChain([publishedPost]));
 
@@ -369,7 +372,7 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
 
       // The second update call should have set a new encrypted pageAccessToken
       const secondUpdateArgs = mockDbUpdate.mock.calls[1] as unknown[];
-      // The second call is db.update(metaConnectionsTable) — just verify it was called
+      // The second call is db.update(metaConnectionsTable) - just verify it was called
       expect(secondUpdateArgs).toBeDefined();
     });
 
@@ -410,7 +413,7 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
         .post("/api/projects/1/social-posts/1/publish")
         .send({ platform: "facebook" });
 
-      // Should still succeed — the route catches the re-encrypt failure with a warn
+      // Should still succeed - the route catches the re-encrypt failure with a warn
       expect(res.status).toBe(200);
       expect(res.body.status).toBe("published");
 
@@ -566,12 +569,15 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
 
       // Both calls should use the decrypted plaintext token
       const [, containerOpts] = mockFetch.mock.calls[0] as [string, { body: string }];
-      const containerBody = JSON.parse(containerOpts.body) as { access_token: string };
+      const containerBody = JSON.parse(containerOpts.body) as { access_token: string; image_url: string; media_type: string };
       expect(containerBody.access_token).toBe(plaintextToken);
+      expect(containerBody.image_url).toBe(BASE_POST.imageUrl);
+      expect(containerBody.media_type).toBe("IMAGE");
 
       const [, publishOpts] = mockFetch.mock.calls[1] as [string, { body: string }];
-      const publishBody = JSON.parse(publishOpts.body) as { access_token: string };
+      const publishBody = JSON.parse(publishOpts.body) as { access_token: string; creation_id: string };
       expect(publishBody.access_token).toBe(plaintextToken);
+      expect(publishBody.creation_id).toBe("ig_container_456");
     });
 
     it("publishes with a plaintext token via the two-step Instagram flow", async () => {
@@ -607,11 +613,16 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
       expect(res.status).toBe(200);
       expect(res.body.status).toBe("published");
 
-      // Both Instagram API calls should receive the plaintext token
-      for (const [, opts] of mockFetch.mock.calls as [string, { body: string }][]) {
-        const body = JSON.parse(opts.body) as { access_token: string };
-        expect(body.access_token).toBe(plaintextToken);
-      }
+      // Container gets image fields; publish step references the created container.
+      const [, containerOpts] = mockFetch.mock.calls[0] as [string, { body: string }];
+      const containerBody = JSON.parse(containerOpts.body) as { access_token: string; image_url: string; media_type: string };
+      expect(containerBody.access_token).toBe(plaintextToken);
+      expect(containerBody.image_url).toBe(BASE_POST.imageUrl);
+      expect(containerBody.media_type).toBe("IMAGE");
+      const [, publishOpts] = mockFetch.mock.calls[1] as [string, { body: string }];
+      const publishBody = JSON.parse(publishOpts.body) as { access_token: string; creation_id: string };
+      expect(publishBody.access_token).toBe(plaintextToken);
+      expect(publishBody.creation_id).toBe("ig_container_777");
     });
   });
 });

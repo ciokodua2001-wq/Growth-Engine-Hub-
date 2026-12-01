@@ -836,6 +836,7 @@ router.post("/projects/:id/social-posts/:postId/publish", async (req, res): Prom
       pageToken,
       pageId: conn.pageId,
       instagramAccountId: conn.instagramAccountId ?? null,
+      imageUrl: post.imageUrl,
     },
     req.log,
   );

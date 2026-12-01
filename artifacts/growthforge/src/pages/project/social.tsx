@@ -60,12 +60,13 @@ interface PublishButtonsProps {
   externalPostId: string | null | undefined;
   hasMetaConnection: boolean;
   hasInstagram: boolean;
+  hasImage: boolean;
   onPublished: (platform: string) => void;
   onError: (msg: string) => void;
 }
 
 function PublishButtons({
-  postId, projectId, platform, status, publishedAt, hasMetaConnection, hasInstagram, onPublished, onError,
+  postId, projectId, platform, status, publishedAt, hasMetaConnection, hasInstagram, hasImage, onPublished, onError,
 }: PublishButtonsProps) {
   const publishPost = usePublishSocialPost();
   const queryClient = useQueryClient();
@@ -104,7 +105,7 @@ function PublishButtons({
       <div className="flex items-center gap-2 flex-wrap">
         <div className="flex items-center gap-1.5 text-xs text-amber-400">
           <Loader2 className="h-3 w-3 animate-spin" />
-          <span>Publish in progress - if this persists,</span>
+          <span>Publishing...</span>
         </div>
         <button
           onClick={() => handlePublish(retryPlatform)}
@@ -118,119 +119,132 @@ function PublishButtons({
   }
 
   return (
-    <div className="flex items-center gap-1.5 flex-wrap">
-      {(platform === "facebook" || platform === "instagram") && (
+    <div className="flex items-center gap-2 flex-wrap mt-3">
+      {platform === "facebook" && (
         <button
           onClick={() => handlePublish("facebook")}
           disabled={publishPost.isPending}
-          className="flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-lg bg-blue-600/15 text-blue-300 border border-blue-600/20 hover:bg-blue-600/25 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          className="flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-lg bg-blue-600/15 text-blue-300 border border-blue-600/25 hover:bg-blue-600/25 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
-          {publishPost.isPending ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Facebook className="h-2.5 w-2.5" />}
-          Facebook
+          {publishPost.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Facebook className="h-3.5 w-3.5" />}
+          {publishPost.isPending ? "Publishing..." : "Publish to Facebook"}
         </button>
       )}
       {platform === "instagram" && hasInstagram && (
         <button
           onClick={() => handlePublish("instagram")}
-          disabled={publishPost.isPending}
-          className="flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-lg bg-pink-500/15 text-pink-400 border border-pink-500/20 hover:bg-pink-500/25 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          disabled={publishPost.isPending || !hasImage}
+          title={!hasImage ? "Instagram publishing needs an image. Add an image to this post first." : undefined}
+          className="flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-lg bg-pink-500/15 text-pink-400 border border-pink-500/25 hover:bg-pink-500/25 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
-          {publishPost.isPending ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Instagram className="h-2.5 w-2.5" />}
-          Instagram
+          {publishPost.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Instagram className="h-3.5 w-3.5" />}
+          {publishPost.isPending ? "Publishing..." : "Publish to Instagram"}
         </button>
+      )}
+      {platform === "instagram" && hasInstagram && !hasImage && (
+        <span className="text-[10px] text-muted-foreground">Instagram publishing requires a post image.</span>
       )}
     </div>
   );
 }
 
-// ── Share Buttons ─────────────────────────────────────────────────────────────
-// These are NOT publishing. They either (a) open a platform's native composer
-// with the caption pre-filled (a web share *intent*, X only) or (b) copy the
-// caption to the clipboard and open the platform so the user pastes it manually.
-// Facebook & Instagram *native* publishing is handled separately by
-// PublishButtons via the Meta Graph API (deferred — requires Advanced Access).
+// ── Share post ────────────────────────────────────────────────────────────────
 
 interface ShareButtonsProps {
   post: SocialPost;
+  onStatus: (message: string) => void;
+  onError: (message: string) => void;
 }
 
-function ShareButtons({ post }: ShareButtonsProps) {
-  const [shareState, setShareState] = useState<"idle" | "done">("idle");
+function ShareButtons({ post, onStatus, onError }: ShareButtonsProps) {
+  const [isSharing, setIsSharing] = useState(false);
   const platform = post.platform.toLowerCase();
-
   const fullText = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
-
-  type PlatformCfg = { label: string; openUrl: string; needsCopy: boolean; color: string; border: string; text: string; hint?: string };
-  const cfgs: Record<string, PlatformCfg> = {
-    x: {
-      label: "Draft on X",
-      // Web share intent: x.com/intent/tweet pre-fills the composer (280 Unicode char limit)
-      openUrl: `https://x.com/intent/tweet?text=${encodeURIComponent(fullText.slice(0, 280))}`,
-      needsCopy: false,
-      color: "rgba(30,30,40,0.6)", border: "rgba(148,163,184,0.25)", text: "#94a3b8",
-      hint: "Opening X composer…",
-    },
-    linkedin: {
-      label: "Copy & open LinkedIn",
-      // No public text intent for LinkedIn — copy caption + open feed (manual paste)
-      openUrl: "https://www.linkedin.com/feed/",
-      needsCopy: true,
-      color: "rgba(10,102,194,0.12)", border: "rgba(96,165,250,0.25)", text: "#60a5fa",
-      hint: "Caption copied — paste it",
-    },
-    tiktok: {
-      label: "Copy & open TikTok",
-      // No public text/media intent for TikTok — copy caption + open upload (manual upload)
-      openUrl: "https://www.tiktok.com/upload",
-      needsCopy: true,
-      color: "rgba(20,20,28,0.6)", border: "rgba(203,213,225,0.2)", text: "#cbd5e1",
-      hint: "Caption copied — paste it",
-    },
-    facebook: {
-      label: "Copy & open Facebook",
-      // sharer.php only accepts a URL (no text pre-fill) — copy caption + open (manual paste)
-      openUrl: "https://www.facebook.com/",
-      needsCopy: true,
-      color: "rgba(24,119,242,0.12)", border: "rgba(96,165,250,0.25)", text: "#3b82f6",
-      hint: "Caption copied — paste it",
-    },
-    instagram: {
-      label: "Copy & open Instagram",
-      // No public web intent for Instagram — copy caption + open (manual paste)
-      openUrl: "https://www.instagram.com/",
-      needsCopy: true,
-      color: "rgba(225,48,108,0.12)", border: "rgba(244,114,182,0.25)", text: "#f472b6",
-      hint: "Caption copied — paste it",
-    },
+  const platformUrls: Record<string, string> = {
+    x: `https://x.com/intent/post?text=${encodeURIComponent(fullText.slice(0, 280))}`,
+    linkedin: "https://www.linkedin.com/feed/",
+    tiktok: "https://www.tiktok.com/upload",
+    facebook: "https://www.facebook.com/",
+    instagram: "https://www.instagram.com/",
   };
-
-  const cfg = cfgs[platform];
-  if (!cfg) return null;
+  const platformUrl = platformUrls[platform];
+  if (!platformUrl) return null;
 
   const handleShare = async () => {
-    if (cfg.needsCopy) {
-      try { await navigator.clipboard.writeText(fullText); } catch { /* clipboard blocked — user can still copy from the card */ }
+    if (isSharing) return;
+    setIsSharing(true);
+    const useNativeShare = !!(post.imageUrl && navigator.share && navigator.canShare);
+    const platformTab = useNativeShare ? null : window.open("about:blank", "_blank");
+    try {
+      if (useNativeShare) {
+        try {
+          const imageResponse = await fetch(post.imageUrl);
+          if (imageResponse.ok) {
+            const imageBlob = await imageResponse.blob();
+            const mimeType = imageBlob.type || "image/jpeg";
+            const imageFile = new File([imageBlob], `growthforge-${platform}-post.${mimeType.includes("png") ? "png" : "jpg"}`, { type: mimeType });
+            if (navigator.canShare({ files: [imageFile] })) {
+              await navigator.share({ title: `${platform} post`, text: fullText, files: [imageFile] });
+              onStatus("Share sheet opened with your caption and image. Choose the platform to finish sharing.");
+              return;
+            }
+          }
+        } catch (error) {
+          if (error instanceof DOMException && error.name === "AbortError") return;
+          // If cross-origin file sharing is blocked, continue to the download fallback.
+        }
+      }
+
+      try {
+        await navigator.clipboard.writeText(fullText);
+      } catch {
+        const input = document.createElement("textarea");
+        input.value = fullText;
+        input.style.position = "fixed";
+        input.style.opacity = "0";
+        document.body.appendChild(input);
+        input.select();
+        const copied = document.execCommand("copy");
+        document.body.removeChild(input);
+        if (!copied) throw new Error("Could not copy the post caption. Allow clipboard access and try again.");
+      }
+
+      if (post.imageUrl) {
+        const downloadLink = document.createElement("a");
+        downloadLink.href = post.imageUrl;
+        downloadLink.download = `growthforge-${platform}-post.jpg`;
+        downloadLink.target = "_blank";
+        downloadLink.rel = "noopener noreferrer";
+        document.body.appendChild(downloadLink);
+        downloadLink.click();
+        downloadLink.remove();
+      }
+      if (platformTab) {
+        platformTab.opener = null;
+        platformTab.location.href = platformUrl;
+      }
+      onStatus(post.imageUrl
+        ? "Caption copied and image downloaded. Paste the caption and attach the image in the platform."
+        : "Caption copied. Paste it into the platform to finish sharing.");
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      onError(error instanceof Error ? error.message : "Could not prepare this post for sharing.");
+    } finally {
+      setIsSharing(false);
     }
-    window.open(cfg.openUrl, "_blank");
-    setShareState("done");
-    setTimeout(() => setShareState("idle"), 2500);
   };
 
   return (
-    <div className="flex items-center gap-2 mt-1 flex-wrap">
+    <div className="flex items-center gap-2 mt-3 flex-wrap">
       <button
         onClick={handleShare}
-        title={cfg.needsCopy
-          ? "Copies the caption, then opens the platform in a new tab — you paste it yourself."
-          : "Opens the platform composer pre-filled with your caption — you still post it yourself."}
-        className="flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-lg border transition-colors"
-        style={{ background: cfg.color, color: cfg.text, borderColor: cfg.border }}
+        disabled={isSharing}
+        className="flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-lg bg-primary/15 text-primary border border-primary/25 hover:bg-primary/25 disabled:opacity-60 disabled:cursor-wait transition-colors"
       >
-        {shareState === "done"
-          ? <Check className="h-2.5 w-2.5" />
-          : cfg.needsCopy ? <Copy className="h-2.5 w-2.5" /> : <Share2 className="h-2.5 w-2.5" />}
-        {shareState === "done" ? (cfg.hint ?? "Opening…") : cfg.label}
+        {isSharing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Share2 className="h-3.5 w-3.5" />}
+        {isSharing ? "Preparing post..." : `Share to ${platform}`}
       </button>
+      <span className="text-[10px] text-muted-foreground">Shares caption and image when supported</span>
     </div>
   );
 }
@@ -1172,10 +1186,15 @@ export default function ProjectSocial() {
                     externalPostId={post.externalPostId}
                     hasMetaConnection={isConnected}
                     hasInstagram={hasInstagram}
+                    hasImage={!!post.imageUrl}
                     onPublished={(p) => showToast("success", `Published to ${p} successfully!`)}
                     onError={(msg) => showToast("error", msg)}
                   />
-                  <ShareButtons post={post} />
+                  <ShareButtons
+                    post={post}
+                    onStatus={(message) => showToast("success", message)}
+                    onError={(message) => showToast("error", message)}
+                  />
                   <ScheduleControls
                     postId={post.id}
                     projectId={projectId}

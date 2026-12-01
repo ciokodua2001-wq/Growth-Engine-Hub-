@@ -16,6 +16,7 @@ export interface MetaPublishParams {
   pageToken: string;
   pageId: string;
   instagramAccountId: string | null;
+  imageUrl?: string | null;
 }
 
 /**
@@ -30,27 +31,34 @@ export async function publishPostToMeta(
   params: MetaPublishParams,
   log: Logger | typeof moduleLogger = moduleLogger,
 ): Promise<MetaPublishResult> {
-  const { postId, platform, content, pageToken, pageId, instagramAccountId } = params;
+  const { postId, platform, content, pageToken, pageId, instagramAccountId, imageUrl } = params;
 
   let externalPostId: string;
   try {
     if (platform === "facebook") {
-      const url = `https://graph.facebook.com/v20.0/${pageId}/feed`;
+      const url = imageUrl
+        ? `https://graph.facebook.com/v20.0/${pageId}/photos`
+        : `https://graph.facebook.com/v20.0/${pageId}/feed`;
       const fbRes = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: content, access_token: pageToken }),
+        body: JSON.stringify(imageUrl
+          ? { url: imageUrl, caption: content, access_token: pageToken }
+          : { message: content, access_token: pageToken }),
       });
       const fbBody: unknown = await fbRes.json();
-      externalPostId = parseMetaApiResponse("Facebook feed POST", fbBody);
+      externalPostId = parseMetaApiResponse(imageUrl ? "Facebook photo POST" : "Facebook feed POST", fbBody);
     } else {
       const igAccountId = instagramAccountId!;
+      if (!imageUrl) {
+        return { ok: false, rollback: true, message: "Instagram requires an image for publishing. Add an image to this post and try again." };
+      }
 
       const containerUrl = `https://graph.facebook.com/v20.0/${igAccountId}/media`;
       const containerRes = await fetch(containerUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ caption: content, media_type: "TEXT", access_token: pageToken }),
+        body: JSON.stringify({ caption: content, image_url: imageUrl, media_type: "IMAGE", access_token: pageToken }),
       });
       const containerBody: unknown = await containerRes.json();
       const containerId = parseMetaApiResponse("Instagram container creation", containerBody);
