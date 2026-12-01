@@ -38,6 +38,7 @@ import { recordGeneratedBatch, recordGenerated, hashContent } from "../lib/conte
 import { generateAndUploadSocialImage } from "../lib/socialPostImages.js";
 import { Resend } from "resend";
 import { decryptToken, encryptToken, isEncryptedFormat } from "../lib/tokenCrypto.js";
+import { signSocialShareToken, verifySocialShareToken, renderSocialShareHtml } from "../lib/socialSharePage.js";
 import { publishPostToMeta } from "../lib/metaPublisher.js";
 import { getGroundingContext } from "../lib/projectContext.js";
 
@@ -568,6 +569,118 @@ router.delete("/projects/:id/meta-connection", async (req, res): Promise<void> =
 });
 
 // Fetch engagement stats for a published social post from Meta Graph API
+/**
+ * Builds the absolute, publicly reachable URL for a social post's share page.
+ * Behind Caddy the request arrives as http on localhost, so the forwarded
+ * proto/host win - otherwise the link a platform crawler fetches would be
+ * unreachable.
+ */
+function buildPublicShareBase(req: { headers: Record<string, unknown>; protocol: string }, postId: number): string {
+  const forwardedProto = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]?.trim();
+  const proto = forwardedProto || req.protocol || "https";
+  const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "").split(",")[0]?.trim();
+  return `${proto}://${host}/api/share/social-post/${postId}`;
+}
+
+/** Page URL a platform crawler fetches; the token keeps drafts unenumerable. */
+function buildPublicShareUrl(req: { headers: Record<string, unknown>; protocol: string }, postId: number): string {
+  return `${buildPublicShareBase(req, postId)}?t=${signSocialShareToken(postId)}`;
+}
+
+/** Stable, non-expiring image URL for the same share page. */
+function buildPublicShareImageUrl(req: { headers: Record<string, unknown>; protocol: string }, postId: number): string {
+  return `${buildPublicShareBase(req, postId)}/image?t=${signSocialShareToken(postId)}`;
+}
+
+/**
+ * Public, session-free share page. Platforms build their composer preview from
+ * the Open Graph tags rendered here; the signed token prevents enumerating
+ * other people's drafts.
+ */
+router.get("/share/social-post/:postId", async (req, res): Promise<void> => {
+  const postId = parseInt(req.params.postId, 10);
+  if (Number.isNaN(postId) || !verifySocialShareToken(postId, req.query.t as string | undefined)) {
+    res.status(403).type("text/plain").send("This share link is invalid or has expired.");
+    return;
+  }
+  const [post] = await db.select().from(socialPostsTable).where(eq(socialPostsTable.id, postId));
+  if (!post) {
+    res.status(404).type("text/plain").send("Post not found.");
+    return;
+  }
+  res
+    .status(200)
+    .type("text/html")
+    .set("Cache-Control", "public, max-age=300")
+    .send(renderSocialShareHtml({
+      caption: post.caption,
+      hashtags: post.hashtags,
+      cta: post.cta,
+      // Point at our own stable endpoint: storage URLs are signed and expire,
+      // which would break a post that someone shares and revisits later.
+      imageUrl: post.imageUrl ? buildPublicShareImageUrl(req, post.id) : null,
+      platform: post.platform,
+    }));
+});
+
+/**
+ * Streams the post image for the public share page. Keeps og:image stable and
+ * free of expiring storage signatures, which matters because a crawler may
+ * fetch the page long after the link was created.
+ */
+router.get("/share/social-post/:postId/image", async (req, res): Promise<void> => {
+  const postId = parseInt(req.params.postId, 10);
+  if (Number.isNaN(postId) || !verifySocialShareToken(postId, req.query.t as string | undefined)) {
+    res.status(403).type("text/plain").send("Invalid share link.");
+    return;
+  }
+  const [post] = await db
+    .select({ imageUrl: socialPostsTable.imageUrl })
+    .from(socialPostsTable)
+    .where(eq(socialPostsTable.id, postId));
+  if (!post?.imageUrl) {
+    res.status(404).type("text/plain").send("No image for this post.");
+    return;
+  }
+  try {
+    const upstream = await fetch(post.imageUrl);
+    if (!upstream.ok || !upstream.body) {
+      res.status(502).type("text/plain").send("Could not load the post image.");
+      return;
+    }
+    res
+      .status(200)
+      .type(upstream.headers.get("content-type") ?? "image/jpeg")
+      .set("Cache-Control", "public, max-age=86400")
+      .set("Content-Disposition", "inline");
+    const buffer = Buffer.from(await upstream.arrayBuffer());
+    res.send(buffer);
+  } catch {
+    res.status(502).type("text/plain").send("Could not load the post image.");
+  }
+});
+
+/**
+ * Issues the share link for the in-app Share button. Kept as an endpoint (rather
+ * than a client-computed URL) so the signing secret never reaches the browser.
+ */
+router.post("/projects/:id/social-posts/:postId/share-link", async (req, res): Promise<void> => {
+  const params = UpdateSocialPostParams.safeParse(req.params);
+  if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
+  const { id, postId } = params.data;
+  const [post] = await db
+    .select()
+    .from(socialPostsTable)
+    .where(and(eq(socialPostsTable.id, postId), eq(socialPostsTable.projectId, id)));
+  if (!post) { res.status(404).json({ error: "Social post not found" }); return; }
+
+  const caption = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
+  const url = buildPublicShareUrl(req, post.id);
+  // Serve the image from the same stable, non-expiring endpoint the crawler uses.
+  const imageUrl = post.imageUrl ? buildPublicShareImageUrl(req, post.id) : null;
+  res.json({ url, caption, imageUrl });
+});
+
 router.get("/projects/:id/social-posts/:postId/stats", async (req, res): Promise<void> => {
   const params = GetSocialPostStatsParams.safeParse(req.params);
   if (!params.success) { res.status(400).json({ error: params.error.message }); return; }

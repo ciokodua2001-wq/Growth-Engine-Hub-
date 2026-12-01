@@ -149,83 +149,108 @@ function PublishButtons({
 }
 
 // ── Share post ────────────────────────────────────────────────────────────────
+//
+// "Share" hands the post to the platform's own composer so the user can review
+// it and choose whether to publish - the same mental model as sharing from a
+// phone. No web composer accepts an uploaded file plus a caption from a page,
+// so the share is driven by a signed public page whose Open Graph tags carry
+// the image and caption: Facebook/X/LinkedIn then open with the real post
+// previewed. On phones the native share sheet is used instead, which hands the
+// image and text straight to the installed app.
 
 interface ShareButtonsProps {
   post: SocialPost;
+  projectId: number;
   onStatus: (message: string) => void;
   onError: (message: string) => void;
 }
 
-function ShareButtons({ post, onStatus, onError }: ShareButtonsProps) {
+interface ShareLink {
+  url: string;
+  caption: string;
+  imageUrl: string | null;
+}
+
+function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps) {
   const [isSharing, setIsSharing] = useState(false);
   const platform = post.platform.toLowerCase();
   const fullText = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
-  const platformUrls: Record<string, string> = {
-    x: `https://x.com/intent/post?text=${encodeURIComponent(fullText.slice(0, 280))}`,
-    linkedin: "https://www.linkedin.com/feed/",
-    tiktok: "https://www.tiktok.com/upload",
-    facebook: "https://www.facebook.com/",
-    instagram: "https://www.instagram.com/",
+  const knownPlatform = ["x", "linkedin", "tiktok", "facebook", "instagram"].includes(platform);
+
+  const fetchShareLink = async (): Promise<ShareLink> => {
+    const res = await fetch(`/api/projects/${projectId}/social-posts/${post.id}/share-link`, {
+      method: "POST",
+      credentials: "include",
+    });
+    if (!res.ok) throw new Error("Could not prepare a share link for this post. Try again.");
+    return (await res.json()) as ShareLink;
   };
-  const platformUrl = platformUrls[platform];
-  if (!platformUrl) return null;
+
+  // Platform composers that accept a URL and render our Open Graph preview.
+  const composerUrls = (link: ShareLink): Record<string, string> => {
+    const u = encodeURIComponent(link.url);
+    const text = encodeURIComponent(fullText.slice(0, 240));
+    return {
+      facebook: `https://www.facebook.com/sharer/sharer.php?u=${u}`,
+      linkedin: `https://www.linkedin.com/sharing/share-offsite/?url=${u}`,
+      x: `https://x.com/intent/post?text=${text}&url=${u}`,
+    };
+  };
 
   const handleShare = async () => {
     if (isSharing) return;
     setIsSharing(true);
-    const useNativeShare = !!(post.imageUrl && navigator.share && navigator.canShare);
-    const platformTab = useNativeShare ? null : window.open("about:blank", "_blank");
     try {
-      if (useNativeShare) {
-        try {
-          const imageResponse = await fetch(post.imageUrl);
-          if (imageResponse.ok) {
-            const imageBlob = await imageResponse.blob();
-            const mimeType = imageBlob.type || "image/jpeg";
-            const imageFile = new File([imageBlob], `growthforge-${platform}-post.${mimeType.includes("png") ? "png" : "jpg"}`, { type: mimeType });
-            if (navigator.canShare({ files: [imageFile] })) {
-              await navigator.share({ title: `${platform} post`, text: fullText, files: [imageFile] });
-              onStatus("Share sheet opened with your caption and image. Choose the platform to finish sharing.");
-              return;
+      const link = await fetchShareLink();
+
+      // 1. Phones: native share sheet reaches the installed app, image included
+      //    where the browser supports sharing files.
+      if (typeof navigator.share === "function") {
+        const payload: ShareData = { title: `${platform} post`, text: link.caption, url: link.url };
+        let files: File[] = [];
+        if (link.imageUrl && typeof navigator.canShare === "function") {
+          try {
+            const imageResponse = await fetch(link.imageUrl);
+            if (imageResponse.ok) {
+              const blob = await imageResponse.blob();
+              const type = blob.type || "image/jpeg";
+              files = [new File([blob], `growthforge-${platform}-post.${type.includes("png") ? "png" : "jpg"}`, { type })];
             }
+          } catch {
+            // Cross-origin fetch blocked - fall back to sharing text + link.
           }
-        } catch (error) {
-          if (error instanceof DOMException && error.name === "AbortError") return;
-          // If cross-origin file sharing is blocked, continue to the download fallback.
         }
+        if (files.length > 0 && navigator.canShare({ files })) {
+          await navigator.share({ ...payload, files });
+        } else {
+          await navigator.share(payload);
+        }
+        onStatus(`Share sheet opened - choose ${platform} to review and post.`);
+        return;
       }
 
+      // 2. Desktop: open the platform's own composer with the post previewed.
+      const target = composerUrls(link)[platform];
+      if (target) {
+        const tab = window.open(target, "_blank", "noopener,noreferrer");
+        if (!tab) throw new Error("Your browser blocked the share window. Allow pop-ups for this site and try again.");
+        onStatus(`Opened ${platform} - review the post there, then publish or close it.`);
+        return;
+      }
+
+      // 3. Instagram/TikTok have no web composer: open the app/page and hand the
+      //    image to the user, with the caption already on the clipboard.
       try {
-        await navigator.clipboard.writeText(fullText);
+        await navigator.clipboard.writeText(link.caption);
       } catch {
-        const input = document.createElement("textarea");
-        input.value = fullText;
-        input.style.position = "fixed";
-        input.style.opacity = "0";
-        document.body.appendChild(input);
-        input.select();
-        const copied = document.execCommand("copy");
-        document.body.removeChild(input);
-        if (!copied) throw new Error("Could not copy the post caption. Allow clipboard access and try again.");
+        /* clipboard may be blocked - the caption is still visible on the card */
       }
-
-      if (post.imageUrl) {
-        const downloadLink = document.createElement("a");
-        downloadLink.href = post.imageUrl;
-        downloadLink.download = `growthforge-${platform}-post.jpg`;
-        downloadLink.target = "_blank";
-        downloadLink.rel = "noopener noreferrer";
-        document.body.appendChild(downloadLink);
-        downloadLink.click();
-        downloadLink.remove();
-      }
-      if (platformTab) {
-        platformTab.opener = null;
-        platformTab.location.href = platformUrl;
-      }
-      onStatus(post.imageUrl
-        ? "Caption copied and image downloaded. Paste the caption and attach the image in the platform."
-        : "Caption copied. Paste it into the platform to finish sharing.");
+      window.open(
+        { instagram: "https://www.instagram.com/", tiktok: "https://www.tiktok.com/upload" }[platform as "instagram" | "tiktok"],
+        "_blank",
+        "noopener,noreferrer",
+      );
+      onStatus(`Opened ${platform}. Caption copied - paste it and attach the image from this post.`);
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       onError(error instanceof Error ? error.message : "Could not prepare this post for sharing.");
@@ -234,17 +259,20 @@ function ShareButtons({ post, onStatus, onError }: ShareButtonsProps) {
     }
   };
 
+  if (!knownPlatform) return null;
+
   return (
     <div className="flex items-center gap-2 mt-3 flex-wrap">
       <button
         onClick={handleShare}
         disabled={isSharing}
+        title={`Opens ${platform} with this post so you can review it before publishing.`}
         className="flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-lg bg-primary/15 text-primary border border-primary/25 hover:bg-primary/25 disabled:opacity-60 disabled:cursor-wait transition-colors"
       >
         {isSharing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Share2 className="h-3.5 w-3.5" />}
         {isSharing ? "Preparing post..." : `Share to ${platform}`}
       </button>
-      <span className="text-[10px] text-muted-foreground">Shares caption and image when supported</span>
+      <span className="text-[10px] text-muted-foreground">Opens {platform} for review - you decide whether to post</span>
     </div>
   );
 }
@@ -1192,6 +1220,7 @@ export default function ProjectSocial() {
                   />
                   <ShareButtons
                     post={post}
+                    projectId={projectId}
                     onStatus={(message) => showToast("success", message)}
                     onError={(message) => showToast("error", message)}
                   />
