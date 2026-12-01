@@ -3,6 +3,7 @@ import {
   buildSocialImagePrompt,
   getFalImageModel,
   getFalImageQueueUrl,
+  getFalRequestsBaseUrl,
   getFalImageSize,
   normalizeFalRequestId,
 } from "../socialPostImages.js";
@@ -15,6 +16,13 @@ describe("fal.ai queue integration", () => {
   it("uses the previously tested Flux Schnell queue endpoint by default", () => {
     expect(getFalImageModel()).toBe("fal-ai/flux-1/schnell");
     expect(getFalImageQueueUrl()).toBe("https://queue.fal.run/fal-ai/flux-1/schnell");
+  });
+
+  it("builds status/result URLs on the model family path, not the full model path", () => {
+    // Verified against the live API: submitting to fal-ai/flux-1/schnell returns
+    // status_url https://queue.fal.run/fal-ai/flux-1/requests/<id>/status
+    expect(getFalRequestsBaseUrl()).toBe("https://queue.fal.run/fal-ai/flux-1");
+    expect(getFalRequestsBaseUrl("fal-ai/flux/schnell")).toBe("https://queue.fal.run/fal-ai/flux");
   });
 
   it("normalizes model-prefixed request IDs for Fal status/result URLs", () => {

@@ -22,6 +22,19 @@ export function getFalImageQueueUrl(model = getFalImageModel()): string {
   return `${FAL_QUEUE_BASE}/${model.split("/").map(encodeURIComponent).join("/")}`;
 }
 
+/**
+ * Fal routes status/result requests through the model *family* path, not the
+ * full model path: submitting to `fal-ai/flux-1/schnell` returns URLs under
+ * `fal-ai/flux-1/requests/<id>`. Building `${endpoint}/requests/...` from the
+ * submitted model therefore 404s, so the response URLs are always preferred
+ * and this only reproduces Fal's documented convention as a fallback.
+ */
+export function getFalRequestsBaseUrl(model = getFalImageModel()): string {
+  const segments = model.split("/").map(encodeURIComponent);
+  const familyPath = segments.length > 1 ? segments.slice(0, -1) : segments;
+  return `${FAL_QUEUE_BASE}/${familyPath.join("/")}`;
+}
+
 export function normalizeFalRequestId(requestId: string): string {
   // Fal has returned model-prefixed IDs in some integrations; status/result
   // routes expect only the request UUID.
@@ -70,15 +83,22 @@ export async function generateAndUploadSocialImage(
     throw new Error(`fal.ai image request submission failed (${submitResponse.status}): ${detail}`);
   }
 
-  const submitted = await submitResponse.json() as { request_id?: string };
+  const submitted = await submitResponse.json() as {
+    request_id?: string;
+    status_url?: string;
+    response_url?: string;
+  };
   if (!submitted.request_id) throw new Error("fal.ai image submission did not return a request_id.");
 
   const requestId = normalizeFalRequestId(submitted.request_id);
+  const requestsBase = getFalRequestsBaseUrl(model);
+  const statusUrl = submitted.status_url ?? `${requestsBase}/requests/${encodeURIComponent(requestId)}/status`;
+  const resultUrl = submitted.response_url ?? `${requestsBase}/requests/${encodeURIComponent(requestId)}`;
   const authHeaders = { Authorization: `Key ${apiKey}` };
   const maxPolls = 90;
   let completed = false;
   for (let attempt = 0; attempt < maxPolls; attempt++) {
-    const statusResponse = await fetch(`${endpoint}/requests/${encodeURIComponent(requestId)}/status`, {
+    const statusResponse = await fetch(statusUrl, {
       headers: authHeaders,
       signal: AbortSignal.timeout(20_000),
     });
@@ -101,7 +121,7 @@ export async function generateAndUploadSocialImage(
   }
   if (!completed) throw new Error("fal.ai image generation timed out while waiting for the queued job.");
 
-  const resultResponse = await fetch(`${endpoint}/requests/${encodeURIComponent(requestId)}`, {
+  const resultResponse = await fetch(resultUrl, {
     headers: authHeaders,
     signal: AbortSignal.timeout(30_000),
   });
