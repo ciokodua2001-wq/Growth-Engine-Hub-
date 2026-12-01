@@ -976,6 +976,32 @@ export default function ProjectSocial() {
         </button>
       </div>
 
+      <section aria-label="Platforms to generate" className="mb-6 rounded-xl border border-border bg-card/60 p-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 mb-3">
+          <h2 className="text-sm font-bold">Platforms to generate</h2>
+          <span className="text-xs text-muted-foreground">
+            {selectedPlatforms.length} selected · Click to turn platforms on or off
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {platforms.map(p => {
+            const colors = platformColors[p] ?? { bg: "bg-secondary", text: "text-muted-foreground", border: "border-border" };
+            const active = selectedPlatforms.includes(p);
+            return (
+              <button
+                key={p}
+                type="button"
+                aria-pressed={active}
+                onClick={() => togglePlatform(p)}
+                className={`px-3 py-2 rounded-lg text-xs font-bold border transition-all capitalize ${active ? `${colors.bg} ${colors.text} ${colors.border}` : "bg-secondary/50 text-muted-foreground border-border"}`}
+              >
+                {active ? "✓ " : "＋ "}{p}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Social Handles panel */}
       <SocialHandlesPanel handles={handles} save={saveHandles} />
 
@@ -1031,22 +1057,6 @@ export default function ProjectSocial() {
           </div>
         </div>
       )}
-
-      <div className="flex flex-wrap gap-2 mb-6">
-        {platforms.map(p => {
-          const colors = platformColors[p] ?? { bg: "bg-secondary", text: "text-muted-foreground", border: "border-border" };
-          const active = selectedPlatforms.includes(p);
-          return (
-            <button
-              key={p}
-              onClick={() => togglePlatform(p)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all capitalize ${active ? `${colors.bg} ${colors.text} ${colors.border}` : "bg-secondary/50 text-muted-foreground border-border"}`}
-            >
-              {p}
-            </button>
-          );
-        })}
-      </div>
 
       <div className="flex gap-1 mb-6 bg-secondary rounded-xl p-1 w-fit">
         {([["posts", "Posts"], ["calendar", "Calendar"]] as const).map(([v, label]) => (
