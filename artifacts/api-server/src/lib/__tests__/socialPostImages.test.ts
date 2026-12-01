@@ -12,9 +12,9 @@ afterEach(() => {
 });
 
 describe("fal.ai queue integration", () => {
-  it("uses the verified Flux Pro 1.1 queue endpoint by default", () => {
-    expect(getFalImageModel()).toBe("fal-ai/flux-pro/v1.1");
-    expect(getFalImageQueueUrl()).toBe("https://queue.fal.run/fal-ai/flux-pro/v1.1");
+  it("uses the previously tested Flux Schnell queue endpoint by default", () => {
+    expect(getFalImageModel()).toBe("fal-ai/flux-1/schnell");
+    expect(getFalImageQueueUrl()).toBe("https://queue.fal.run/fal-ai/flux-1/schnell");
   });
 
   it("normalizes model-prefixed request IDs for Fal status/result URLs", () => {

@@ -15,7 +15,7 @@ export function getFalImageSize(platform: string): string {
 }
 
 export function getFalImageModel(): string {
-  return process.env.FAL_IMAGE_MODEL ?? "fal-ai/flux-pro/v1.1";
+  return process.env.FAL_IMAGE_MODEL ?? "fal-ai/flux-1/schnell";
 }
 
 export function getFalImageQueueUrl(model = getFalImageModel()): string {
