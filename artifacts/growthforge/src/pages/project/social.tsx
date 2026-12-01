@@ -149,14 +149,9 @@ function PublishButtons({
 }
 
 // ── Share post ────────────────────────────────────────────────────────────────
-//
-// "Share" hands the post to the platform's own composer so the user can review
-// it and choose whether to publish - the same mental model as sharing from a
-// phone. No web composer accepts an uploaded file plus a caption from a page,
-// so the share is driven by a signed public page whose Open Graph tags carry
-// the image and caption: Facebook/X/LinkedIn then open with the real post
-// previewed. On phones the native share sheet is used instead, which hands the
-// image and text straight to the installed app.
+// Each destination is explicitly selectable regardless of the post's generated
+// platform. WhatsApp uses its text composer (not a file share, which drops text
+// in several mobile share targets); the signed URL carries the image preview.
 
 interface ShareButtonsProps {
   post: SocialPost;
@@ -171,108 +166,132 @@ interface ShareLink {
   imageUrl: string | null;
 }
 
-function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps) {
-  const [isSharing, setIsSharing] = useState(false);
-  const platform = post.platform.toLowerCase();
-  const fullText = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
-  const knownPlatform = ["x", "linkedin", "tiktok", "facebook", "instagram"].includes(platform);
+const SHARE_DESTINATIONS = ["facebook", "instagram", "tiktok", "x", "linkedin", "whatsapp"] as const;
+type ShareDestination = (typeof SHARE_DESTINATIONS)[number];
+const SHARE_DESTINATION_LABELS: Record<ShareDestination, string> = {
+  facebook: "Facebook",
+  instagram: "Instagram",
+  tiktok: "TikTok",
+  x: "X",
+  linkedin: "LinkedIn",
+  whatsapp: "WhatsApp",
+};
 
-  const fetchShareLink = async (): Promise<ShareLink> => {
-    const res = await fetch(`/api/projects/${projectId}/social-posts/${post.id}/share-link`, {
+function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps) {
+  const [isSharing, setIsSharing] = useState<ShareDestination | null>(null);
+  const [showDestinations, setShowDestinations] = useState(false);
+  const fullText = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
+
+  const getShareLink = async (): Promise<ShareLink> => {
+    const response = await fetch(`/api/projects/${projectId}/social-posts/${post.id}/share-link`, {
       method: "POST",
       credentials: "include",
     });
-    if (!res.ok) throw new Error("Could not prepare a share link for this post. Try again.");
-    return (await res.json()) as ShareLink;
+    if (!response.ok) throw new Error("Could not prepare the post for sharing. Please try again.");
+    return (await response.json()) as ShareLink;
   };
 
-  // Platform composers that accept a URL and render our Open Graph preview.
-  const composerUrls = (link: ShareLink): Record<string, string> => {
-    const u = encodeURIComponent(link.url);
-    const text = encodeURIComponent(fullText.slice(0, 240));
-    return {
-      facebook: `https://www.facebook.com/sharer/sharer.php?u=${u}`,
-      linkedin: `https://www.linkedin.com/sharing/share-offsite/?url=${u}`,
-      x: `https://x.com/intent/post?text=${text}&url=${u}`,
-    };
-  };
-
-  const handleShare = async () => {
+  const openDestination = async (destination: ShareDestination) => {
     if (isSharing) return;
-    setIsSharing(true);
+    setIsSharing(destination);
+    setShowDestinations(false);
+
+    // Open synchronously in the click gesture so popup protection does not
+    // swallow the destination while the signed link is being retrieved.
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) {
+      setIsSharing(null);
+      onError("Your browser blocked the share window. Allow pop-ups for this site and try again.");
+      return;
+    }
+
     try {
-      const link = await fetchShareLink();
+      const share = await getShareLink();
+      const caption = share.caption || fullText;
+      const encodedUrl = encodeURIComponent(share.url);
+      let destinationUrl: string;
+      let confirmation: string;
 
-      // 1. Phones: native share sheet reaches the installed app, image included
-      //    where the browser supports sharing files.
-      if (typeof navigator.share === "function") {
-        const payload: ShareData = { title: `${platform} post`, text: link.caption, url: link.url };
-        let files: File[] = [];
-        if (link.imageUrl && typeof navigator.canShare === "function") {
+      switch (destination) {
+        case "facebook":
+          destinationUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`;
+          confirmation = "Facebook opened with your post preview. Review it, then choose whether to post.";
+          break;
+        case "linkedin":
+          destinationUrl = `https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`;
+          confirmation = "LinkedIn opened with your post preview. Review it, then choose whether to post.";
+          break;
+        case "x":
+          destinationUrl = `https://x.com/intent/post?text=${encodeURIComponent(caption.slice(0, 240))}&url=${encodedUrl}`;
+          confirmation = "X opened with your caption and post preview. Review it, then choose whether to post.";
+          break;
+        case "whatsapp":
+          // Avoid navigator.share({ files, text }): WhatsApp commonly keeps the
+          // photo but discards the text. wa.me's composer reliably prefills it.
+          destinationUrl = `https://wa.me/?text=${encodeURIComponent(`${caption}\n\n${share.url}`)}`;
+          confirmation = "WhatsApp opened with your caption and share link. The post image appears as the link preview.";
+          break;
+        case "instagram":
+        case "tiktok": {
+          // Neither service offers a web composer URL that can prefill a post.
+          // Put the caption on clipboard and direct users to the right app/page.
           try {
-            const imageResponse = await fetch(link.imageUrl);
-            if (imageResponse.ok) {
-              const blob = await imageResponse.blob();
-              const type = blob.type || "image/jpeg";
-              files = [new File([blob], `growthforge-${platform}-post.${type.includes("png") ? "png" : "jpg"}`, { type })];
-            }
+            await navigator.clipboard.writeText(caption);
           } catch {
-            // Cross-origin fetch blocked - fall back to sharing text + link.
+            // Keep the user on the app; the full caption remains visible on this card.
           }
+          destinationUrl = destination === "instagram"
+            ? "https://www.instagram.com/"
+            : "https://www.tiktok.com/upload";
+          confirmation = `${destination === "instagram" ? "Instagram" : "TikTok"} opened. Caption copied; attach the image shown on this post.`;
+          break;
         }
-        if (files.length > 0 && navigator.canShare({ files })) {
-          await navigator.share({ ...payload, files });
-        } else {
-          await navigator.share(payload);
-        }
-        onStatus(`Share sheet opened - choose ${platform} to review and post.`);
-        return;
       }
 
-      // 2. Desktop: open the platform's own composer with the post previewed.
-      const target = composerUrls(link)[platform];
-      if (target) {
-        const tab = window.open(target, "_blank", "noopener,noreferrer");
-        if (!tab) throw new Error("Your browser blocked the share window. Allow pop-ups for this site and try again.");
-        onStatus(`Opened ${platform} - review the post there, then publish or close it.`);
-        return;
-      }
-
-      // 3. Instagram/TikTok have no web composer: open the app/page and hand the
-      //    image to the user, with the caption already on the clipboard.
-      try {
-        await navigator.clipboard.writeText(link.caption);
-      } catch {
-        /* clipboard may be blocked - the caption is still visible on the card */
-      }
-      window.open(
-        { instagram: "https://www.instagram.com/", tiktok: "https://www.tiktok.com/upload" }[platform as "instagram" | "tiktok"],
-        "_blank",
-        "noopener,noreferrer",
-      );
-      onStatus(`Opened ${platform}. Caption copied - paste it and attach the image from this post.`);
+      tab.opener = null;
+      tab.location.href = destinationUrl;
+      onStatus(confirmation);
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return;
+      tab.close();
       onError(error instanceof Error ? error.message : "Could not prepare this post for sharing.");
     } finally {
-      setIsSharing(false);
+      setIsSharing(null);
     }
   };
 
-  if (!knownPlatform) return null;
-
   return (
-    <div className="flex items-center gap-2 mt-3 flex-wrap">
+    <div className="mt-3">
       <button
-        onClick={handleShare}
-        disabled={isSharing}
-        title={`Opens ${platform} with this post so you can review it before publishing.`}
-        className="flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-lg bg-primary/15 text-primary border border-primary/25 hover:bg-primary/25 disabled:opacity-60 disabled:cursor-wait transition-colors"
+        type="button"
+        onClick={() => setShowDestinations((visible) => !visible)}
+        aria-expanded={showDestinations}
+        className="flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-lg bg-primary/15 text-primary border border-primary/25 hover:bg-primary/25 transition-colors"
       >
-        {isSharing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Share2 className="h-3.5 w-3.5" />}
-        {isSharing ? "Preparing post..." : `Share to ${platform}`}
+        <Share2 className="h-3.5 w-3.5" />
+        Share to platform
+        <span aria-hidden="true">{showDestinations ? "▴" : "▾"}</span>
       </button>
-      <span className="text-[10px] text-muted-foreground">Opens {platform} for review - you decide whether to post</span>
+      {showDestinations && (
+        <div className="mt-2 rounded-lg border border-border bg-card p-3">
+          <p className="mb-2 text-[11px] text-muted-foreground">Choose where to share this post:</p>
+          <div className="flex flex-wrap gap-2">
+            {SHARE_DESTINATIONS.map((destination) => (
+              <button
+                key={destination}
+                type="button"
+                onClick={() => void openDestination(destination)}
+                disabled={isSharing !== null}
+                className="rounded-lg border border-border bg-secondary/60 px-3 py-2 text-xs font-semibold capitalize hover:border-primary/50 hover:bg-primary/10 disabled:cursor-wait disabled:opacity-50"
+              >
+                {isSharing === destination ? "Opening..." : SHARE_DESTINATION_LABELS[destination]}
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-[10px] text-muted-foreground">
+            WhatsApp receives the caption and image preview. Instagram and TikTok require you to attach the image in their app.
+          </p>
+        </div>
+      )}
     </div>
   );
 }
