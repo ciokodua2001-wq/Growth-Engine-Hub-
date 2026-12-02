@@ -166,9 +166,10 @@ interface ShareLink {
   imageUrl: string | null;
 }
 
-const SHARE_DESTINATIONS = ["facebook", "instagram", "tiktok", "x", "linkedin", "whatsapp"] as const;
+const SHARE_DESTINATIONS = ["meta", "facebook", "instagram", "tiktok", "x", "linkedin", "whatsapp"] as const;
 type ShareDestination = (typeof SHARE_DESTINATIONS)[number];
 const SHARE_DESTINATION_LABELS: Record<ShareDestination, string> = {
+  meta: "Meta Business Suite",
   facebook: "Facebook",
   instagram: "Instagram",
   tiktok: "TikTok",
@@ -231,6 +232,19 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
           destinationUrl = `https://wa.me/?text=${encodeURIComponent(`${caption}\n\n${share.url}`)}`;
           confirmation = "WhatsApp opened with your caption and share link. The post image appears as the link preview.";
           break;
+        case "meta": {
+          // Business Suite's composer accepts the media file directly, so the
+          // published post is clean - no third-party link card on the audience's
+          // feed. Caption goes to the clipboard for a single paste.
+          try {
+            await navigator.clipboard.writeText(caption);
+          } catch {
+            // The caption stays visible on this card if the clipboard is blocked.
+          }
+          destinationUrl = "https://business.facebook.com/latest/composer";
+          confirmation = "Meta Business Suite opened. Caption copied - attach the image from this post and publish there for a clean post.";
+          break;
+        }
         case "instagram":
         case "tiktok": {
           // Neither service offers a web composer URL that can prefill a post.
@@ -288,7 +302,7 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
             ))}
           </div>
           <p className="mt-2 text-[10px] text-muted-foreground">
-            WhatsApp receives the caption and image preview. Instagram and TikTok require you to attach the image in their app.
+Meta Business Suite produces a clean post with no link card. Facebook, X and LinkedIn show the post as a link preview, so their card displays the share link's domain. Instagram and TikTok require you to attach the image in their app.
           </p>
         </div>
       )}

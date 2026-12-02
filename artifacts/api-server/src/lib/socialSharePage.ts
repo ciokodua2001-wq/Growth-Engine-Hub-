@@ -54,6 +54,12 @@ export interface SocialSharePageInput {
   cta?: string | null;
   imageUrl?: string | null;
   platform: string;
+  /**
+   * The client's own brand. Platforms print this on the link card, so it must
+   * never fall back to GrowthForge - the audience should only ever see the
+   * business that is posting.
+   */
+  siteName?: string | null;
 }
 
 /**
@@ -64,6 +70,7 @@ export function renderSocialShareHtml(input: SocialSharePageInput): string {
   const fullText = [input.caption, input.hashtags, input.cta].filter(Boolean).join("\n\n");
   const title = input.caption.split(/[.!?]\s/)[0]?.slice(0, 90) || `${input.platform} post`;
   const description = fullText.slice(0, 300);
+  const siteName = input.siteName?.trim() || "";
   const esc = escapeHtml;
   const image = input.imageUrl ? esc(input.imageUrl) : "";
 
@@ -74,7 +81,7 @@ export function renderSocialShareHtml(input: SocialSharePageInput): string {
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>${esc(title)}</title>
 <meta property="og:type" content="article" />
-<meta property="og:site_name" content="GrowthForge" />
+${siteName ? `<meta property="og:site_name" content="${esc(siteName)}" />` : ""}
 <meta property="og:title" content="${esc(title)}" />
 <meta property="og:description" content="${esc(description)}" />
 ${image ? `<meta property="og:image" content="${image}" />\n<meta property="og:image:alt" content="${esc(title)}" />\n<meta name="twitter:card" content="summary_large_image" />\n<meta name="twitter:image" content="${image}" />` : `<meta name="twitter:card" content="summary" />`}
@@ -84,14 +91,14 @@ ${image ? `<meta property="og:image" content="${image}" />\n<meta property="og:i
   :root { color-scheme: dark; }
   body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0b1220; color:#e8eefc; }
   main { max-width:640px; margin:0 auto; padding:28px 20px 56px; }
-  h1 { font-size:13px; letter-spacing:.08em; text-transform:uppercase; color:#8fa6c8; font-weight:600; }
+  h1 { font-size:15px; letter-spacing:.02em; color:#e8eefc; font-weight:700; margin:0 0 4px; }
   img { width:100%; border-radius:14px; display:block; margin:16px 0; }
   p { line-height:1.6; white-space:pre-wrap; font-size:15px; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Read to share · ${esc(input.platform)}</h1>
+  ${siteName ? `<h1>${esc(siteName)}</h1>` : ""}
   ${image ? `<img src="${image}" alt="${esc(title)}" />` : ""}
   <p>${esc(fullText)}</p>
 </main>

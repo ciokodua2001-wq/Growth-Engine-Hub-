@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, and, isNull } from "drizzle-orm";
 import { db } from "@workspace/db";
-import { contentTable, socialPostsTable, emailCampaignsTable, adCreativesTable, activityTable, metaConnectionsTable, businessSourcesTable } from "@workspace/db";
+import { contentTable, socialPostsTable, emailCampaignsTable, adCreativesTable, activityTable, metaConnectionsTable, businessSourcesTable, projectsTable } from "@workspace/db";
 import { consumeQuota, meetsMinPlan, getQuotaRemaining } from "../lib/planLimits.js";
 import { generateSocialPosts, generateEmailCampaign, generateContentPieces, type SocialPostResult, type EmailResult, type ContentPieceResult } from "../lib/contentGenerators.js";
 import {
@@ -576,6 +576,11 @@ router.delete("/projects/:id/meta-connection", async (req, res): Promise<void> =
  * unreachable.
  */
 function buildPublicShareBase(req: { headers: Record<string, unknown>; protocol: string }, postId: number): string {
+  // A client-owned domain keeps our hostname off the link card the audience
+  // sees. Set SHARE_PUBLIC_BASE_URL (e.g. https://links.clientdomain.com) and
+  // point it at this API; without it we fall back to the request host.
+  const configured = process.env.SHARE_PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
+  if (configured) return `${configured}/api/share/social-post/${postId}`;
   const forwardedProto = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]?.trim();
   const proto = forwardedProto || req.protocol || "https";
   const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "").split(",")[0]?.trim();
@@ -608,6 +613,11 @@ router.get("/share/social-post/:postId", async (req, res): Promise<void> => {
     res.status(404).type("text/plain").send("Post not found.");
     return;
   }
+  // The client's brand, never ours: this name is printed on the platform card.
+  const [project] = await db
+    .select({ name: projectsTable.name, brandingCompanyName: projectsTable.brandingCompanyName })
+    .from(projectsTable)
+    .where(eq(projectsTable.id, post.projectId));
   res
     .status(200)
     .type("text/html")
@@ -620,6 +630,7 @@ router.get("/share/social-post/:postId", async (req, res): Promise<void> => {
       // which would break a post that someone shares and revisits later.
       imageUrl: post.imageUrl ? buildPublicShareImageUrl(req, post.id) : null,
       platform: post.platform,
+      siteName: project?.brandingCompanyName || project?.name || null,
     }));
 });
 

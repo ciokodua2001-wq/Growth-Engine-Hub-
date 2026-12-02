@@ -46,4 +46,28 @@ describe("social share page", () => {
     expect(html).not.toContain("og:image");
     expect(html).toContain('name="twitter:card" content="summary"');
   });
+
+  it("never brands the card with GrowthForge", async () => {
+    const { renderSocialShareHtml } = await load();
+    const html = renderSocialShareHtml({
+      caption: "Is your child studying hard?",
+      imageUrl: "https://cdn.example.test/post.jpg",
+      platform: "facebook",
+    });
+    // The audience must not see which tool produced the post.
+    expect(html).not.toMatch(/growthforge/i);
+    expect(html).not.toContain("og:site_name");
+  });
+
+  it("uses the client's own brand when one is configured", async () => {
+    const { renderSocialShareHtml } = await load();
+    const html = renderSocialShareHtml({
+      caption: "Is your child studying hard?",
+      imageUrl: null,
+      platform: "facebook",
+      siteName: "Quantivarian",
+    });
+    expect(html).toContain('<meta property="og:site_name" content="Quantivarian" />');
+    expect(html).not.toMatch(/growthforge/i);
+  });
 });
