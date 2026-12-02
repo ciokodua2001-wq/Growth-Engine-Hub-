@@ -171,7 +171,7 @@ interface ShareLink {
 const SHARE_DESTINATIONS = ["meta", "facebook", "instagram", "tiktok", "x", "linkedin", "whatsapp"] as const;
 type ShareDestination = (typeof SHARE_DESTINATIONS)[number];
 const SHARE_DESTINATION_LABELS: Record<ShareDestination, string> = {
-  meta: "Meta Business Suite",
+  meta: "Meta (Facebook Page)",
   facebook: "Facebook",
   instagram: "Instagram",
   tiktok: "TikTok",
@@ -183,6 +183,33 @@ const SHARE_DESTINATION_LABELS: Record<ShareDestination, string> = {
 function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps) {
   const [isSharing, setIsSharing] = useState<ShareDestination | null>(null);
   const [showDestinations, setShowDestinations] = useState(false);
+  const [confirmMetaPage, setConfirmMetaPage] = useState<string | null>(null);
+  const [isPublishingMeta, setIsPublishingMeta] = useState(false);
+  const queryClient = useQueryClient();
+
+  const publishToMeta = async () => {
+    if (isPublishingMeta) return;
+    setIsPublishingMeta(true);
+    try {
+      const response = await fetch(`/api/projects/${projectId}/social-posts/${post.id}/publish`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ platform: "facebook" }),
+      });
+      if (!response.ok) {
+        const detail = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(detail.error || "Meta publishing failed. Please try again.");
+      }
+      setConfirmMetaPage(null);
+      onStatus(`Published to ${confirmMetaPage || "your Facebook Page"}.`);
+      await queryClient.invalidateQueries({ queryKey: getListSocialPostsQueryKey(projectId) });
+    } catch (error) {
+      onError(error instanceof Error ? error.message : "Meta publishing failed.");
+    } finally {
+      setIsPublishingMeta(false);
+    }
+  };
   const fullText = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
 
   const getShareLink = async (): Promise<ShareLink> => {
@@ -235,21 +262,20 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
           confirmation = "WhatsApp opened with your caption and share link. The post image appears as the link preview.";
           break;
         case "meta": {
-          // Do not deep-link to /latest/composer: without Meta's internal
-          // business context it opens a blank canvas. Land on Suite home with
-          // the connected Page selected; the user starts Create Post there.
-          try {
-            await navigator.clipboard.writeText(caption);
-          } catch {
-            // The caption stays visible on this card if the clipboard is blocked.
+          // Meta offers no deep link that opens its composer with a Page, image
+          // and caption pre-selected, so publishing through the Graph API is the
+          // only handoff that actually carries the creative. It posts publicly,
+          // so it must be confirmed rather than fired on the first click.
+          if (!share.metaPageId) {
+            tab.close();
+            onError("No Facebook Page is connected. Connect one in this project first, then share to Meta.");
+            setIsSharing(null);
+            return;
           }
-          destinationUrl = share.metaPageId
-            ? `https://business.facebook.com/latest/home?asset_id=${encodeURIComponent(share.metaPageId)}`
-            : "https://business.facebook.com/latest/home";
-          confirmation = share.metaPageId
-            ? `Meta Business Suite opened for ${share.metaPageName || "your connected Page"}. Caption copied. Select Create Post, attach this image, paste the caption, review, then publish if you choose.`
-            : "Meta Business Suite opened. Select your Page, choose Create Post, attach this image, paste the copied caption, review, then publish if you choose.";
-          break;
+          tab.close();
+          setConfirmMetaPage(share.metaPageName || "your connected Page");
+          onStatus(`Ready to publish to ${share.metaPageName || "your Facebook Page"}. Confirm below to post it.`);
+          return;
         }
         case "instagram":
         case "tiktok": {
@@ -291,6 +317,31 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
         Share to platform
         <span aria-hidden="true">{showDestinations ? "▴" : "▾"}</span>
       </button>
+      {confirmMetaPage && (
+        <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+          <p className="text-[11px] text-amber-200/90">
+            This publishes this post, with its image and caption, straight to <strong>{confirmMetaPage}</strong>. It goes live immediately.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              onClick={() => void publishToMeta()}
+              disabled={isPublishingMeta}
+              className="rounded-lg bg-primary px-3 py-1.5 text-xs font-bold text-primary-foreground disabled:opacity-60"
+            >
+              {isPublishingMeta ? "Publishing..." : `Publish to ${confirmMetaPage}`}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmMetaPage(null)}
+              disabled={isPublishingMeta}
+              className="rounded-lg border border-border px-3 py-1.5 text-xs font-bold disabled:opacity-60"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
       {showDestinations && (
         <div className="mt-2 rounded-lg border border-border bg-card p-3">
           <p className="mb-2 text-[11px] text-muted-foreground">Choose where to share this post:</p>
@@ -308,7 +359,7 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
             ))}
           </div>
           <p className="mt-2 text-[10px] text-muted-foreground">
-Meta Business Suite produces a clean post with no link card. Facebook, X and LinkedIn show the post as a link preview, so their card displays the share link's domain. Instagram and TikTok require you to attach the image in their app.
+Meta publishes straight to your connected Facebook Page with the image and caption (confirmed first, no link card). Facebook, X and LinkedIn show the post as a link preview, so their card displays the share link's domain. Instagram and TikTok require you to attach the image in their app.
           </p>
         </div>
       )}
