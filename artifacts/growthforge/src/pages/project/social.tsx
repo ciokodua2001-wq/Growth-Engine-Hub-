@@ -164,6 +164,8 @@ interface ShareLink {
   url: string;
   caption: string;
   imageUrl: string | null;
+  metaPageId: string | null;
+  metaPageName: string | null;
 }
 
 const SHARE_DESTINATIONS = ["meta", "facebook", "instagram", "tiktok", "x", "linkedin", "whatsapp"] as const;
@@ -233,16 +235,20 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
           confirmation = "WhatsApp opened with your caption and share link. The post image appears as the link preview.";
           break;
         case "meta": {
-          // Business Suite's composer accepts the media file directly, so the
-          // published post is clean - no third-party link card on the audience's
-          // feed. Caption goes to the clipboard for a single paste.
+          // Do not deep-link to /latest/composer: without Meta's internal
+          // business context it opens a blank canvas. Land on Suite home with
+          // the connected Page selected; the user starts Create Post there.
           try {
             await navigator.clipboard.writeText(caption);
           } catch {
             // The caption stays visible on this card if the clipboard is blocked.
           }
-          destinationUrl = "https://business.facebook.com/latest/composer";
-          confirmation = "Meta Business Suite opened. Caption copied - attach the image from this post and publish there for a clean post.";
+          destinationUrl = share.metaPageId
+            ? `https://business.facebook.com/latest/home?asset_id=${encodeURIComponent(share.metaPageId)}`
+            : "https://business.facebook.com/latest/home";
+          confirmation = share.metaPageId
+            ? `Meta Business Suite opened for ${share.metaPageName || "your connected Page"}. Caption copied. Select Create Post, attach this image, paste the caption, review, then publish if you choose.`
+            : "Meta Business Suite opened. Select your Page, choose Create Post, attach this image, paste the copied caption, review, then publish if you choose.";
           break;
         }
         case "instagram":

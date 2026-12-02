@@ -685,11 +685,17 @@ router.post("/projects/:id/social-posts/:postId/share-link", async (req, res): P
     .where(and(eq(socialPostsTable.id, postId), eq(socialPostsTable.projectId, id)));
   if (!post) { res.status(404).json({ error: "Social post not found" }); return; }
 
+  const [metaConnection] = await db
+    .select({ pageId: metaConnectionsTable.pageId, pageName: metaConnectionsTable.pageName })
+    .from(metaConnectionsTable)
+    .where(eq(metaConnectionsTable.projectId, id))
+    .limit(1);
+
   const caption = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
   const url = buildPublicShareUrl(req, post.id);
   // Serve the image from the same stable, non-expiring endpoint the crawler uses.
   const imageUrl = post.imageUrl ? buildPublicShareImageUrl(req, post.id) : null;
-  res.json({ url, caption, imageUrl });
+  res.json({ url, caption, imageUrl, metaPageId: metaConnection?.pageId ?? null, metaPageName: metaConnection?.pageName ?? null });
 });
 
 router.get("/projects/:id/social-posts/:postId/stats", async (req, res): Promise<void> => {
