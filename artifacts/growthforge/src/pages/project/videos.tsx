@@ -1604,6 +1604,8 @@ export default function ProjectVideos() {
   // Generation controls
   const [mode, setMode]                   = useState<"auto" | "prompt" | "my_script">("auto");
   const [myScript, setMyScript]           = useState("");
+  const [myScriptSaveError, setMyScriptSaveError] = useState<string | null>(null);
+  const [myScriptSaved, setMyScriptSaved] = useState(false);
   const [targetDuration, setTargetDuration] = useState<15 | 30 | 45 | 60 | 90>(45);
   const [blueprintCount, setBlueprintCount] = useState(5);
   const [modalOpen, setModalOpen]         = useState(false);
@@ -1653,7 +1655,7 @@ export default function ProjectVideos() {
   const handleSubmit = (_url: string, instructions: string, locale: string, sampleScript: string): Promise<void> =>
     new Promise((resolve, reject) => {
       generateVideos.mutate(
-        { id: projectId, data: { mode, count: blueprintCount, prompt: mode === "my_script" ? (myScript || undefined) : (instructions || undefined), sampleScript: sampleScript || undefined, targetDuration, targetLocale: locale || undefined, logoAssetId: blueprintLogoId ?? undefined } },
+        { id: projectId, data: { mode, count: blueprintCount, prompt: mode === "my_script" ? (myScript || instructions || sampleScript || undefined) : (instructions || undefined), sampleScript: mode === "my_script" ? undefined : (sampleScript || undefined), targetDuration, targetLocale: locale || undefined, logoAssetId: blueprintLogoId ?? undefined } },
         {
           onSuccess: () => { queryClient.invalidateQueries({ queryKey: getListVideosQueryKey(projectId) }); resolve(); },
           onError: reject,
@@ -1771,29 +1773,47 @@ export default function ProjectVideos() {
               />
             </div>
             {blueprintLogoError && <p role="alert" className="text-[10px] text-red-300">{blueprintLogoError}</p>}
-            <span className="text-[10px] text-white/35">Transparent PNG — composited on the render; leave empty for no logo.</span>
+            <span className="text-[10px] text-white/35">Transparent PNG - composited on the render; leave empty for no logo.</span>
           </div>
           {mode === "my_script" && (
             <div className="flex flex-col gap-0.5">
               <p className="text-[10px] text-muted-foreground font-medium uppercase tracking-wider px-0.5">Your exact dialogue</p>
-              <div className="flex items-center gap-2">
+              <div className="flex items-start gap-2">
                 <textarea
                   value={myScript}
-                  onChange={(e) => setMyScript(e.target.value)}
+                  onChange={(e) => { setMyScript(e.target.value); setMyScriptSaveError(null); setMyScriptSaved(false); }}
                   placeholder="Paste your exact dialogue / narration - GrowthForge adds cinematic direction, never rewrites your words."
-                  className="w-80 h-[38px] px-3 py-2 rounded-xl bg-white/4 border border-white/8 text-xs text-white placeholder:text-white/25 focus:outline-none focus:border-white/20 transition-colors resize-none"
+                  rows={6}
+                  className="w-96 px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-sm text-white placeholder:text-white/30 focus:outline-none focus:border-white/30 transition-colors resize-y"
                 />
                 <button
-                  onClick={() => generateVideos.mutate(
-                    { id: projectId, data: { mode: "my_script", prompt: myScript, targetDuration, logoAssetId: blueprintLogoId ?? undefined } },
-                    { onSuccess: () => queryClient.invalidateQueries({ queryKey: getListVideosQueryKey(projectId) }) },
-                  )}
+                  onClick={() => {
+                    setMyScriptSaveError(null);
+                    setMyScriptSaved(false);
+                    generateVideos.mutate(
+                      { id: projectId, data: { mode: "my_script", prompt: myScript, targetDuration, logoAssetId: blueprintLogoId ?? undefined } },
+                      {
+                        onSuccess: () => {
+                          setMyScript("");
+                          setMyScriptSaved(true);
+                          queryClient.invalidateQueries({ queryKey: getListVideosQueryKey(projectId) });
+                          window.setTimeout(() => setMyScriptSaved(false), 3000);
+                        },
+                        onError: (error: unknown) => {
+                          const msg = error instanceof Error ? error.message : "Could not save your script.";
+                          setMyScriptSaveError(msg.replace(/^HTTP \d+[^:]*:\s*/i, "").trim());
+                        },
+                      },
+                    );
+                  }}
                   disabled={!myScript.trim() || generateVideos.isPending}
                   className="flex items-center gap-2 bg-primary hover:bg-primary/90 disabled:opacity-40 text-primary-foreground font-bold px-4 py-2 rounded-xl text-sm transition-colors"
                 >
-                  <Sparkles className="h-4 w-4" /> Save Script
+                  <Sparkles className="h-4 w-4" /> {generateVideos.isPending ? "Saving..." : "Save Script"}
                 </button>
               </div>
+              {myScriptSaved && <p className="text-xs text-emerald-300 mt-1">Saved ✓ - your blueprint is in the list below.</p>}
+              {myScriptSaveError && <p role="alert" className="text-xs text-red-300 mt-1">{myScriptSaveError}</p>}
             </div>
           )}
           {isTrial ? (
