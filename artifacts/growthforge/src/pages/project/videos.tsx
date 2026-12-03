@@ -1619,7 +1619,7 @@ export default function ProjectVideos() {
 
   // Organisation state
   const [searchQuery,   setSearchQuery]   = useState("");
-  const [filterType,    setFilterType]    = useState<"all" | "promo" | "product" | "social">("all");
+  const [filterType,    setFilterType]    = useState<"all" | "promo" | "product" | "social" | "my_script">("all");
   const [filterStatus,  setFilterStatus]  = useState<"all" | "rendered" | "not_rendered" | "failed">("all");
   const [sortBy,        setSortBy]        = useState<"newest" | "hookStrength" | "engagement">("newest");
   const [showHistory,   setShowHistory]   = useState(false);
@@ -1876,10 +1876,10 @@ export default function ProjectVideos() {
 
             {/* Type filter */}
             <div className="flex rounded-xl border border-white/8 overflow-hidden shrink-0">
-              {(["all", "promo", "product", "social"] as const).map((t) => (
+              {(["all", "promo", "product", "social", "my_script"] as const).map((t) => (
                 <button key={t} onClick={() => setFilterType(t)}
                   className={`px-3 py-2 text-xs font-medium transition-colors ${filterType === t ? "bg-white/12 text-white" : "text-white/40 hover:text-white/60"}`}>
-                  {t === "all" ? "All" : t.charAt(0).toUpperCase() + t.slice(1)}
+                  {t === "all" ? "All" : t === "my_script" ? "My Script" : t.charAt(0).toUpperCase() + t.slice(1)}
                 </button>
               ))}
             </div>
