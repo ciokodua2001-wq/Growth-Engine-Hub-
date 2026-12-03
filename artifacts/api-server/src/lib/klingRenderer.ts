@@ -2,7 +2,6 @@ import pino from "pino";
 import { db } from "@workspace/db";
 import { klingSceneJobsTable, videosTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
-import { withPhysicalContinuity } from "./physicalContinuity.js";
 import type {
   CommercialRenderer,
   CommercialRenderJob,
@@ -125,6 +124,44 @@ function parseCinematicPlan(json: string | null | undefined): CinematicPlan | nu
   }
 }
 
+// Kling's text2video API rejects prompts longer than 2500 characters. The full
+// PHYSICAL_CONTINUITY_RULES (1569 chars) plus SCREEN_SAFE_SUFFIX (319) would
+// leave no room for the actual scene, so we send a condensed constraints block
+// and reserve room for it when fitting the scene description to the limit.
+// Kling caps "prompt size" at 2500. Measure in UTF-8 bytes (the scripts use
+// en-dashes and curly quotes) with a small safety margin.
+const KLING_MAX_PROMPT_BYTES = 2400;
+const KLING_CONSTRAINTS =
+  "Photorealistic, physically accurate motion with real gravity, weight and contact; " +
+  "objects stay supported by a hand or surface and keep a consistent grip; correct human " +
+  "anatomy with exactly two arms, two hands and five fingers per hand, no extra, missing, " +
+  "fused, deformed or floating limbs or hands. No invented logos, brand marks, watermarks, " +
+  "captions, subtitles or legible text. Any screens, phones, dashboards or software interfaces " +
+  "are shown defocused with only soft light and color gradients and no readable content.";
+
+/** Truncate a string to at most maxBytes of UTF-8 without splitting a character. */
+function truncateUtf8(input: string, maxBytes: number): string {
+  if (Buffer.byteLength(input, "utf8") <= maxBytes) return input;
+  let out = "";
+  let bytes = 0;
+  for (const ch of input) {
+    const b = Buffer.byteLength(ch, "utf8");
+    if (bytes + b > maxBytes) break;
+    out += ch;
+    bytes += b;
+  }
+  return out;
+}
+
+/** Fits a scene description plus the fixed constraints into Kling's prompt limit. */
+function fitKlingPrompt(sceneDescription: string): string {
+  const scene = sceneDescription.replace(/\s+/g, " ").trim();
+  const constraintsBytes = Buffer.byteLength(KLING_CONSTRAINTS, "utf8");
+  const budget = Math.max(200, KLING_MAX_PROMPT_BYTES - constraintsBytes - 1);
+  const clipped = truncateUtf8(scene, budget).trimEnd();
+  return truncateUtf8(`${clipped} ${KLING_CONSTRAINTS}`.trim(), KLING_MAX_PROMPT_BYTES);
+}
+
 function buildScenePrompts(
   title: string,
   storyboard: string,
@@ -150,16 +187,14 @@ function buildScenePrompts(
         shot.visualEffects && !["none", "n/a"].includes(shot.visualEffects.toLowerCase())
           ? `Effects: ${shot.visualEffects}.`
           : "",
-        i === 0 ? "Opening frame: one full-frame, single-view cinematic shot. Never start with split-screen, divided panels, a triptych, grid, contact sheet, storyboard, collage, picture-in-picture, or multiple simultaneous views." : "One full-frame cinematic shot.",
-        "Do not invent or render any logo, brand mark, watermark, caption, subtitle, text overlay, or legible written text. Branding is composited only from an explicitly uploaded transparent logo asset after generation.",
+        i === 0
+          ? "Opening frame: one full-frame, single-view cinematic shot; never start with split-screen, divided panels, a triptych, grid, contact sheet, storyboard, collage, picture-in-picture, or multiple simultaneous views."
+          : "One full-frame cinematic shot.",
         "Natural motion, shallow depth of field, professional color grading.",
-        SCREEN_SAFE_SUFFIX,
       ]
         .filter(Boolean)
         .join(" ");
-      // slice() on a string (not the array) was silently capping every scene
-      // prompt at 500 chars - long enough to drop the screen-safety suffix.
-      return withPhysicalContinuity(parts);
+      return fitKlingPrompt(parts);
     });
   }
 
@@ -173,7 +208,7 @@ function buildScenePrompts(
   return Array.from({ length: count }, (_, i) => {
     const scene = base[i % base.length] ?? title;
     const openingGuard = i === 0 ? " Opening frame: a single full-frame cinematic view; never split-screen, divided panels, triptych, grid, collage, or contact sheet." : " One full-frame cinematic shot.";
-    return withPhysicalContinuity(`Cinematic marketing footage, professional grade, 4K quality. ${scene.slice(0, 350)}${openingGuard} Do not invent or render any logos, brand marks, watermarks, captions, subtitles, or legible text. ${SCREEN_SAFE_SUFFIX}`);
+    return fitKlingPrompt(`Cinematic marketing footage, professional grade, 4K quality. ${scene.slice(0, 400)}${openingGuard}`);
   });
 }
 
@@ -349,7 +384,7 @@ export class KlingCommercialRenderer implements CommercialRenderer {
   ): Promise<string> {
     const body: KlingT2VRequest = {
       model_name: KLING_DEFAULT_MODEL,
-      prompt,
+      prompt: truncateUtf8(prompt, KLING_MAX_PROMPT_BYTES),
       negative_prompt: KLING_NEGATIVE_PROMPT,
       duration: KLING_SCENE_DURATION_STR,
       mode: KLING_MODE,
