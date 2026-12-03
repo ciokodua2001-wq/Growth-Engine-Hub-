@@ -149,9 +149,10 @@ function PublishButtons({
 }
 
 // ── Share post ────────────────────────────────────────────────────────────────
-// Each destination is explicitly selectable regardless of the post's generated
-// platform. WhatsApp uses its text composer (not a file share, which drops text
-// in several mobile share targets); the signed URL carries the image preview.
+// Keep this phone-simple: invoke the operating system's native share sheet with
+// the actual image file and full caption. Installed social apps appear there;
+// each target app decides how it accepts the payload. Copy the caption first as
+// a safety net for targets (notably WhatsApp) that discard accompanying text.
 
 interface ShareButtonsProps {
   post: SocialPost;
@@ -161,147 +162,70 @@ interface ShareButtonsProps {
 }
 
 interface ShareLink {
-  url: string;
   caption: string;
   imageUrl: string | null;
-  metaPageId: string | null;
-  metaPageName: string | null;
 }
 
-const SHARE_DESTINATIONS = ["meta", "facebook", "instagram", "tiktok", "x", "linkedin", "whatsapp"] as const;
-type ShareDestination = (typeof SHARE_DESTINATIONS)[number];
-const SHARE_DESTINATION_LABELS: Record<ShareDestination, string> = {
-  meta: "Meta (Facebook Page)",
-  facebook: "Facebook",
-  instagram: "Instagram",
-  tiktok: "TikTok",
-  x: "X",
-  linkedin: "LinkedIn",
-  whatsapp: "WhatsApp",
-};
-
 function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps) {
-  const [isSharing, setIsSharing] = useState<ShareDestination | null>(null);
-  const [showDestinations, setShowDestinations] = useState(false);
-  const [confirmMetaPage, setConfirmMetaPage] = useState<string | null>(null);
-  const [isPublishingMeta, setIsPublishingMeta] = useState(false);
-  const queryClient = useQueryClient();
+  const [isSharing, setIsSharing] = useState(false);
+  const caption = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
 
-  const publishToMeta = async () => {
-    if (isPublishingMeta) return;
-    setIsPublishingMeta(true);
+  const handleShare = async () => {
+    if (isSharing) return;
+    setIsSharing(true);
     try {
-      const response = await fetch(`/api/projects/${projectId}/social-posts/${post.id}/publish`, {
+      const response = await fetch(`/api/projects/${projectId}/social-posts/${post.id}/share-link`, {
         method: "POST",
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ platform: "facebook" }),
       });
-      if (!response.ok) {
-        const detail = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(detail.error || "Meta publishing failed. Please try again.");
+      if (!response.ok) throw new Error("Could not prepare this post for sharing. Please try again.");
+      const share = (await response.json()) as ShareLink;
+      const fullCaption = share.caption || caption;
+
+      // Place the caption on clipboard up front. Some native share targets accept
+      // the image but silently discard text paired with a file; this lets the
+      // user paste it into the destination's caption field without returning.
+      try {
+        await navigator.clipboard.writeText(fullCaption);
+      } catch {
+        // Continue with the native share; clipboard permission varies by browser.
       }
-      setConfirmMetaPage(null);
-      onStatus(`Published to ${confirmMetaPage || "your Facebook Page"}.`);
-      await queryClient.invalidateQueries({ queryKey: getListSocialPostsQueryKey(projectId) });
-    } catch (error) {
-      onError(error instanceof Error ? error.message : "Meta publishing failed.");
-    } finally {
-      setIsPublishingMeta(false);
-    }
-  };
-  const fullText = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
 
-  const getShareLink = async (): Promise<ShareLink> => {
-    const response = await fetch(`/api/projects/${projectId}/social-posts/${post.id}/share-link`, {
-      method: "POST",
-      credentials: "include",
-    });
-    if (!response.ok) throw new Error("Could not prepare the post for sharing. Please try again.");
-    return (await response.json()) as ShareLink;
-  };
-
-  const openDestination = async (destination: ShareDestination) => {
-    if (isSharing) return;
-    setIsSharing(destination);
-    setShowDestinations(false);
-
-    // Open synchronously in the click gesture so popup protection does not
-    // swallow the destination while the signed link is being retrieved.
-    const tab = window.open("about:blank", "_blank");
-    if (!tab) {
-      setIsSharing(null);
-      onError("Your browser blocked the share window. Allow pop-ups for this site and try again.");
-      return;
-    }
-
-    try {
-      const share = await getShareLink();
-      const caption = share.caption || fullText;
-      const encodedUrl = encodeURIComponent(share.url);
-      let destinationUrl: string;
-      let confirmation: string;
-
-      switch (destination) {
-        case "facebook":
-          destinationUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`;
-          confirmation = "Facebook opened with your post preview. Review it, then choose whether to post.";
-          break;
-        case "linkedin":
-          destinationUrl = `https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`;
-          confirmation = "LinkedIn opened with your post preview. Review it, then choose whether to post.";
-          break;
-        case "x":
-          destinationUrl = `https://x.com/intent/post?text=${encodeURIComponent(caption.slice(0, 240))}&url=${encodedUrl}`;
-          confirmation = "X opened with your caption and post preview. Review it, then choose whether to post.";
-          break;
-        case "whatsapp":
-          // Avoid navigator.share({ files, text }): WhatsApp commonly keeps the
-          // photo but discards the text. wa.me's composer reliably prefills it.
-          destinationUrl = `https://wa.me/?text=${encodeURIComponent(`${caption}\n\n${share.url}`)}`;
-          confirmation = "WhatsApp opened with your caption and share link. The post image appears as the link preview.";
-          break;
-        case "meta": {
-          // Meta offers no deep link that opens its composer with a Page, image
-          // and caption pre-selected, so publishing through the Graph API is the
-          // only handoff that actually carries the creative. It posts publicly,
-          // so it must be confirmed rather than fired on the first click.
-          if (!share.metaPageId) {
-            tab.close();
-            onError("No Facebook Page is connected. Connect one in this project first, then share to Meta.");
-            setIsSharing(null);
-            return;
-          }
-          tab.close();
-          setConfirmMetaPage(share.metaPageName || "your connected Page");
-          onStatus(`Ready to publish to ${share.metaPageName || "your Facebook Page"}. Confirm below to post it.`);
+      if (share.imageUrl && typeof navigator.share === "function") {
+        const imageResponse = await fetch(share.imageUrl, { credentials: "include" });
+        if (!imageResponse.ok) throw new Error("Could not load the post image for sharing. Please try again.");
+        const blob = await imageResponse.blob();
+        const mimeType = blob.type || "image/jpeg";
+        const file = new File(
+          [blob],
+          `social-post.${mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : "jpg"}`,
+          { type: mimeType },
+        );
+        const payload: ShareData = { title: "Share post", text: fullCaption, files: [file] };
+        if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
+          await navigator.share(payload);
+          onStatus("Share sheet opened with the image. Caption copied too—paste it into the caption field if your chosen app omits it.");
           return;
         }
-        case "instagram":
-        case "tiktok": {
-          // Neither service offers a web composer URL that can prefill a post.
-          // Put the caption on clipboard and direct users to the right app/page.
-          try {
-            await navigator.clipboard.writeText(caption);
-          } catch {
-            // Keep the user on the app; the full caption remains visible on this card.
-          }
-          destinationUrl = destination === "instagram"
-            ? "https://www.instagram.com/"
-            : "https://www.tiktok.com/upload";
-          confirmation = `${destination === "instagram" ? "Instagram" : "TikTok"} opened. Caption copied; attach the image shown on this post.`;
-          break;
-        }
       }
 
-      tab.opener = null;
-      tab.location.href = destinationUrl;
-      onStatus(confirmation);
+      // Desktop fallback: provide the actual image as a download and preserve
+      // the caption on clipboard. Never open the raw image in a new tab.
+      if (share.imageUrl) {
+        const link = document.createElement("a");
+        link.href = share.imageUrl;
+        link.download = `social-post-${post.id}.jpg`;
+        link.rel = "noopener noreferrer";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      }
+      onStatus("Caption copied and image downloaded. On your phone, Share opens the app chooser with the image attached.");
     } catch (error) {
-      tab.close();
+      if (error instanceof DOMException && error.name === "AbortError") return;
       onError(error instanceof Error ? error.message : "Could not prepare this post for sharing.");
     } finally {
-      setIsSharing(null);
+      setIsSharing(false);
     }
   };
 
@@ -309,60 +233,17 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
     <div className="mt-3">
       <button
         type="button"
-        onClick={() => setShowDestinations((visible) => !visible)}
-        aria-expanded={showDestinations}
-        className="flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-lg bg-primary/15 text-primary border border-primary/25 hover:bg-primary/25 transition-colors"
+        onClick={() => void handleShare()}
+        disabled={isSharing}
+        title="Open your phone's share sheet with the image and caption."
+        className="flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-lg bg-primary/15 text-primary border border-primary/25 hover:bg-primary/25 disabled:opacity-60 disabled:cursor-wait transition-colors"
       >
-        <Share2 className="h-3.5 w-3.5" />
-        Share to platform
-        <span aria-hidden="true">{showDestinations ? "▴" : "▾"}</span>
+        {isSharing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Share2 className="h-3.5 w-3.5" />}
+        {isSharing ? "Preparing share..." : "Share"}
       </button>
-      {confirmMetaPage && (
-        <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
-          <p className="text-[11px] text-amber-200/90">
-            This publishes this post, with its image and caption, straight to <strong>{confirmMetaPage}</strong>. It goes live immediately.
-          </p>
-          <div className="mt-2 flex gap-2">
-            <button
-              type="button"
-              onClick={() => void publishToMeta()}
-              disabled={isPublishingMeta}
-              className="rounded-lg bg-primary px-3 py-1.5 text-xs font-bold text-primary-foreground disabled:opacity-60"
-            >
-              {isPublishingMeta ? "Publishing..." : `Publish to ${confirmMetaPage}`}
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmMetaPage(null)}
-              disabled={isPublishingMeta}
-              className="rounded-lg border border-border px-3 py-1.5 text-xs font-bold disabled:opacity-60"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-      {showDestinations && (
-        <div className="mt-2 rounded-lg border border-border bg-card p-3">
-          <p className="mb-2 text-[11px] text-muted-foreground">Choose where to share this post:</p>
-          <div className="flex flex-wrap gap-2">
-            {SHARE_DESTINATIONS.map((destination) => (
-              <button
-                key={destination}
-                type="button"
-                onClick={() => void openDestination(destination)}
-                disabled={isSharing !== null}
-                className="rounded-lg border border-border bg-secondary/60 px-3 py-2 text-xs font-semibold capitalize hover:border-primary/50 hover:bg-primary/10 disabled:cursor-wait disabled:opacity-50"
-              >
-                {isSharing === destination ? "Opening..." : SHARE_DESTINATION_LABELS[destination]}
-              </button>
-            ))}
-          </div>
-          <p className="mt-2 text-[10px] text-muted-foreground">
-Meta publishes straight to your connected Facebook Page with the image and caption (confirmed first, no link card). Facebook, X and LinkedIn show the post as a link preview, so their card displays the share link's domain. Instagram and TikTok require you to attach the image in their app.
-          </p>
-        </div>
-      )}
+      <p className="mt-2 text-[10px] text-muted-foreground">
+        Choose any installed app in your phone's share sheet. Caption is copied as a backup if an app drops it.
+      </p>
     </div>
   );
 }
