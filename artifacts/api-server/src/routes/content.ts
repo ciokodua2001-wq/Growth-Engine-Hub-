@@ -675,6 +675,28 @@ router.get("/share/social-post/:postId/image", async (req, res): Promise<void> =
  * Issues the share link for the in-app Share button. Kept as an endpoint (rather
  * than a client-computed URL) so the signing secret never reaches the browser.
  */
+/**
+ * Meta's Business Suite composer needs both the Page asset id and the owning
+ * Business portfolio id. A Page access token cannot read the portfolio
+ * (Graph returns no `business` field for it), so the portfolio is configured:
+ * META_PAGE_BUSINESS_IDS as {"<pageId>":"<businessId>"}, or META_BUSINESS_ID
+ * when every Page in this deployment belongs to one portfolio.
+ */
+function resolveMetaBusinessId(pageId: string | null | undefined): string | null {
+  if (!pageId) return null;
+  const map = process.env.META_PAGE_BUSINESS_IDS?.trim();
+  if (map) {
+    try {
+      const parsed = JSON.parse(map) as Record<string, string>;
+      if (parsed[pageId]) return String(parsed[pageId]);
+    } catch {
+      // Malformed map - fall through to the deployment-wide value.
+    }
+  }
+  const fallback = process.env.META_BUSINESS_ID?.trim();
+  return fallback || null;
+}
+
 router.post("/projects/:id/social-posts/:postId/share-link", async (req, res): Promise<void> => {
   const params = UpdateSocialPostParams.safeParse(req.params);
   if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
@@ -695,7 +717,14 @@ router.post("/projects/:id/social-posts/:postId/share-link", async (req, res): P
   const url = buildPublicShareUrl(req, post.id);
   // Serve the image from the same stable, non-expiring endpoint the crawler uses.
   const imageUrl = post.imageUrl ? buildPublicShareImageUrl(req, post.id) : null;
-  res.json({ url, caption, imageUrl, metaPageId: metaConnection?.pageId ?? null, metaPageName: metaConnection?.pageName ?? null });
+  res.json({
+    url,
+    caption,
+    imageUrl,
+    metaPageId: metaConnection?.pageId ?? null,
+    metaPageName: metaConnection?.pageName ?? null,
+    metaBusinessId: resolveMetaBusinessId(metaConnection?.pageId),
+  });
 });
 
 router.get("/projects/:id/social-posts/:postId/stats", async (req, res): Promise<void> => {

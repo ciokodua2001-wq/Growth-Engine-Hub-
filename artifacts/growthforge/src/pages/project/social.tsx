@@ -164,6 +164,8 @@ interface ShareLink {
   url: string;
   caption: string;
   imageUrl: string | null;
+  metaPageId?: string | null;
+  metaBusinessId?: string | null;
 }
 
 const SHARE_DESTINATIONS = ["meta", "facebook", "instagram", "tiktok", "youtube", "whatsapp", "x", "linkedin"] as const;
@@ -229,8 +231,15 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
           status = "LinkedIn opened with the post preview. Review it there before sharing.";
           break;
         case "meta":
-          target = "https://business.facebook.com/latest/home";
-          status = "Meta Business Suite opened and the caption is copied. Create a post there and attach the image shown on this card.";
+          // Business Suite's composer needs the Page asset AND its Business
+          // portfolio id - the same pair Meta appends to its own URLs. Without
+          // the portfolio we can only land on Suite Home.
+          target = share.metaPageId && share.metaBusinessId
+            ? `https://business.facebook.com/latest/composer?asset_id=${encodeURIComponent(share.metaPageId)}&business_id=${encodeURIComponent(share.metaBusinessId)}`
+            : "https://business.facebook.com/latest/home";
+          status = share.metaPageId && share.metaBusinessId
+            ? "Meta Business Suite composer opened. Paste the copied caption, add the image from this post, then review before publishing."
+            : "Meta Business Suite opened and the caption is copied. Create a post there and attach the image shown on this card.";
           break;
         case "instagram":
           target = "https://www.instagram.com/";

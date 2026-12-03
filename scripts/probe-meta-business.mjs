@@ -1,5 +1,7 @@
-// One-off probe: resolve the Business ID behind the connected Facebook Page so
-// the Meta Business Suite composer can be opened with real asset context.
+// Probe which Graph fields expose the Business portfolio behind a Page, using
+// the stored Page token. If one of these resolves, the Meta Business Suite
+// composer can be opened with both asset_id and business_id (the combination
+// Meta itself appends), instead of landing on Suite Home.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -15,22 +17,30 @@ const env = Object.fromEntries(
 );
 
 const dbUrl = env.DATABASE_URL.replace(/\?.*$/, "").replace("&uselibpqcompat=true", "");
-const row = execFileSync("psql", [dbUrl, "-tAc", "select page_id, page_access_token, page_name from meta_connections order by id desc limit 1"], { encoding: "utf8" }).trim();
-const [pageId, encrypted, pageName] = row.split("|");
+const rows = execFileSync("psql", [dbUrl, "-tAc", "select project_id, page_id, page_name, page_access_token from meta_connections order by project_id"], { encoding: "utf8" })
+  .trim()
+  .split("\n")
+  .filter(Boolean);
 
 const key = env.TOKEN_ENCRYPTION_KEY
   ? Buffer.from(env.TOKEN_ENCRYPTION_KEY, "hex")
   : crypto.createHash("sha256").update(env.SESSION_SECRET).digest();
 
-const [iv, tag, payload] = encrypted.split(":");
-const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "hex"));
-decipher.setAuthTag(Buffer.from(tag, "hex"));
-const token = Buffer.concat([decipher.update(Buffer.from(payload, "hex")), decipher.final()]).toString();
+function decrypt(encrypted) {
+  const [iv, tag, payload] = encrypted.split(":");
+  const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "hex"));
+  d.setAuthTag(Buffer.from(tag, "hex"));
+  return Buffer.concat([d.update(Buffer.from(payload, "hex")), d.final()]).toString();
+}
 
-const res = await fetch(
-  `https://graph.facebook.com/v21.0/${pageId}?fields=id,name,business&access_token=${encodeURIComponent(token)}`,
-);
-console.log("PAGE_NAME=" + pageName);
-console.log("PAGE_ID=" + pageId);
-console.log("GRAPH_STATUS=" + res.status);
-console.log("GRAPH_BODY=" + (await res.text()));
+const FIELDS = "id,name,business,owner_business,global_brand_page_name,parent_page";
+
+for (const row of rows) {
+  const [projectId, pageId, pageName, encrypted] = row.split("|");
+  const token = decrypt(encrypted);
+  const res = await fetch(
+    `https://graph.facebook.com/v21.0/${pageId}?fields=${FIELDS}&access_token=${encodeURIComponent(token)}`,
+  );
+  console.log(`project=${projectId} page=${pageId} (${pageName}) status=${res.status}`);
+  console.log("  " + (await res.text()).slice(0, 400));
+}
