@@ -727,6 +727,34 @@ router.post("/projects/:id/social-posts/:postId/share-link", async (req, res): P
   });
 });
 
+/**
+ * Authenticated, same-origin stream of a post's image so the browser can
+ * download/convert it to PNG without hitting CORS on the private storage
+ * signed URL. Project-scoped via the `:id` ownership param.
+ */
+router.get("/projects/:id/social-posts/:postId/image", async (req, res): Promise<void> => {
+  const params = UpdateSocialPostParams.safeParse(req.params);
+  if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
+  const { id, postId } = params.data;
+  const [post] = await db
+    .select({ imageUrl: socialPostsTable.imageUrl })
+    .from(socialPostsTable)
+    .where(and(eq(socialPostsTable.id, postId), eq(socialPostsTable.projectId, id)));
+  if (!post?.imageUrl) { res.status(404).json({ error: "No image for this post" }); return; }
+  try {
+    const upstream = await fetch(post.imageUrl);
+    if (!upstream.ok || !upstream.body) { res.status(502).json({ error: "Could not load the post image" }); return; }
+    res
+      .status(200)
+      .type(upstream.headers.get("content-type") ?? "image/jpeg")
+      .set("Cache-Control", "private, max-age=3600")
+      .set("Content-Disposition", "inline")
+      .send(Buffer.from(await upstream.arrayBuffer()));
+  } catch {
+    res.status(502).json({ error: "Could not load the post image" });
+  }
+});
+
 router.get("/projects/:id/social-posts/:postId/stats", async (req, res): Promise<void> => {
   const params = GetSocialPostStatsParams.safeParse(req.params);
   if (!params.success) { res.status(400).json({ error: params.error.message }); return; }

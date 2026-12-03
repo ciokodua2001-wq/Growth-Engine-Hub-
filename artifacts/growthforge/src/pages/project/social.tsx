@@ -21,13 +21,13 @@ import {
 import type { SocialPost } from "@workspace/api-client-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
-import { Loader2, Share2, Zap, Calendar, Facebook, CheckCircle2, AlertCircle, Link2, Link2Off, Instagram, RefreshCw, ChevronRight, Heart, MessageCircle, Eye, Clock, AtSign, Copy, Check, Pencil } from "lucide-react";
+import { Loader2, Share2, Zap, Calendar, Facebook, CheckCircle2, AlertCircle, Link2, Link2Off, Instagram, RefreshCw, ChevronRight, Heart, MessageCircle, Eye, Clock, AtSign, Copy, Check, Pencil, Download } from "lucide-react";
 import GenerateModal from "@/components/ui/generate-modal";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { useTrialUsage } from "@/hooks/use-trial-usage";
 import { isTrialPlan } from "@/lib/plan-access";
 
-const platforms = ["linkedin", "instagram", "tiktok", "x", "facebook"];
+const platforms = ["linkedin", "instagram", "tiktok", "x", "facebook", "youtube"];
 
 const platformColors: Record<string, { bg: string; text: string; border: string }> = {
   linkedin: { bg: "bg-blue-500/15", text: "text-blue-400", border: "border-blue-500/20" },
@@ -35,6 +35,7 @@ const platformColors: Record<string, { bg: string; text: string; border: string 
   tiktok: { bg: "bg-slate-500/15", text: "text-slate-300", border: "border-slate-500/20" },
   x: { bg: "bg-slate-600/15", text: "text-slate-400", border: "border-slate-600/20" },
   facebook: { bg: "bg-blue-600/15", text: "text-blue-300", border: "border-blue-600/20" },
+  youtube: { bg: "bg-red-500/15", text: "text-red-400", border: "border-red-500/20" },
 };
 
 const SOCIAL_STEPS = [
@@ -148,164 +149,107 @@ function PublishButtons({
   );
 }
 
-// ── Share post ────────────────────────────────────────────────────────────────
-// Explicit platform choices. Link-based services get their own share intent;
-// services without a web image composer open their app with the caption copied
-// and the image still visible on the post card for the user to attach manually.
+// ── Export actions ────────────────────────────────────────────────────────────
+// No platform share hand-off. Instead the user downloads the creative as a true
+// PNG and copies the post text (title + caption + hashtags + CTA) to paste
+// straight into whichever platform they're posting on.
 
-interface ShareButtonsProps {
+/** A short, human headline derived from the caption's first sentence. */
+function derivePostTitle(post: SocialPost): string {
+  const raw = (post.caption ?? "").trim();
+  if (!raw) return `Post #${post.id}`;
+  const firstSentence = raw.split(/(?<=[.!?])\s+/)[0] ?? raw.split("\n")[0] ?? raw;
+  const cleaned = firstSentence.replace(/\s+/g, " ").trim();
+  return cleaned.length > 95 ? `${cleaned.slice(0, 92).trimEnd()}...` : cleaned;
+}
+
+interface ExportActionsProps {
   post: SocialPost;
   projectId: number;
   onStatus: (message: string) => void;
   onError: (message: string) => void;
 }
 
-interface ShareLink {
-  url: string;
-  caption: string;
-  imageUrl: string | null;
-  metaPageId?: string | null;
-  metaBusinessId?: string | null;
-}
+function ExportActions({ post, projectId, onStatus, onError }: ExportActionsProps) {
+  const [downloading, setDownloading] = useState(false);
+  const [copied, setCopied] = useState(false);
 
-const SHARE_DESTINATIONS = ["meta", "facebook", "instagram", "tiktok", "youtube", "whatsapp", "x", "linkedin"] as const;
-type ShareDestination = (typeof SHARE_DESTINATIONS)[number];
-const SHARE_DESTINATION_LABELS: Record<ShareDestination, string> = {
-  meta: "Meta Business Suite",
-  facebook: "Facebook",
-  instagram: "Instagram",
-  tiktok: "TikTok",
-  youtube: "YouTube",
-  whatsapp: "WhatsApp",
-  x: "X",
-  linkedin: "LinkedIn",
-};
+  const title = derivePostTitle(post);
+  const copyBody = [title, post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
 
-function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps) {
-  const [isSharing, setIsSharing] = useState(false);
-  const [showDestinations, setShowDestinations] = useState(false);
-  const [workingOn, setWorkingOn] = useState<ShareDestination | null>(null);
-  const caption = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
-
-  const shareTo = async (destination: ShareDestination) => {
-    if (isSharing) return;
-    setIsSharing(true);
-    setWorkingOn(destination);
-    setShowDestinations(false);
-    const tab = window.open("about:blank", "_blank");
-    if (!tab) {
-      setIsSharing(false);
-      setWorkingOn(null);
-      onError("Your browser blocked the platform window. Allow pop-ups for this site and try again.");
-      return;
-    }
-
+  const copyPost = async () => {
     try {
-      const response = await fetch(`/api/projects/${projectId}/social-posts/${post.id}/share-link`, {
-        method: "POST",
-        credentials: "include",
-      });
-      if (!response.ok) throw new Error("Could not prepare this post for sharing. Please try again.");
-      const share = (await response.json()) as ShareLink;
-      const fullCaption = share.caption || caption;
-      const shareUrl = encodeURIComponent(share.url);
-      const text = encodeURIComponent(fullCaption);
-      let target = "";
-      let status = "";
+      await navigator.clipboard.writeText(copyBody);
+      setCopied(true);
+      onStatus("Post copied - paste it into your platform.");
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      onError("Could not copy - your browser blocked clipboard access.");
+    }
+  };
 
-      switch (destination) {
-        case "facebook":
-          target = `https://www.facebook.com/sharer/sharer.php?u=${shareUrl}`;
-          status = "Facebook opened with the post preview. Review it there before sharing.";
-          break;
-        case "whatsapp":
-          target = `https://wa.me/?text=${encodeURIComponent(`${fullCaption}\n\n${share.url}`)}`;
-          status = "WhatsApp opened with your caption and post link. The image appears as the link preview.";
-          break;
-        case "x":
-          target = `https://x.com/intent/post?text=${text}&url=${shareUrl}`;
-          status = "X opened with your caption and post preview.";
-          break;
-        case "linkedin":
-          target = `https://www.linkedin.com/sharing/share-offsite/?url=${shareUrl}`;
-          status = "LinkedIn opened with the post preview. Review it there before sharing.";
-          break;
-        case "meta":
-          // Verified against the live Business Suite: this is the exact URL
-          // shape Meta's own "Create post" button uses (/latest/composer/ with
-          // BOTH asset_id and business_id, plus the home-create nav params).
-          // /latest/posts/create and /latest/composer-without-trailing-slash
-          // both get bounced by Meta to /latest/home, which is what the user
-          // kept landing on. Keep the trailing slash and the nav params.
-          target = share.metaPageId && share.metaBusinessId
-            ? `https://business.facebook.com/latest/composer/?asset_id=${encodeURIComponent(share.metaPageId)}&business_id=${encodeURIComponent(share.metaBusinessId)}&context_ref=HOME&nav_ref=internal_nav&ref=biz_web_home_create_post`
-            : "https://business.facebook.com/latest/home";
-          status = share.metaPageId && share.metaBusinessId
-            ? "Meta Business Suite Create post opened. Caption is copied - paste it if the composer does not prefill, and attach the image from this post."
-            : "Meta Business Suite opened and the caption is copied. Create a post there and attach the image shown on this card.";
-          break;
-        case "instagram":
-          target = "https://www.instagram.com/";
-          status = "Instagram opened and the caption is copied. Create a post there and attach the image shown on this card.";
-          break;
-        case "tiktok":
-          target = "https://www.tiktok.com/upload";
-          status = "TikTok opened and the caption is copied. Create your post there and attach the image shown on this card.";
-          break;
-        case "youtube":
-          target = "https://studio.youtube.com/";
-          status = "YouTube Studio opened and the caption is copied. Create a Community post there and attach the image shown on this card.";
-          break;
+  const downloadPng = async () => {
+    if (!post.imageUrl) { onError("This post has no image to download."); return; }
+    setDownloading(true);
+    try {
+      const response = await fetch(`/api/projects/${projectId}/social-posts/${post.id}/image`, { credentials: "include" });
+      if (!response.ok) throw new Error("Could not load the post image.");
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const img = new Image();
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error("Could not decode the post image."));
+          img.src = objectUrl;
+        });
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth || 1080;
+        canvas.height = img.naturalHeight || 1080;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("Your browser could not prepare the image.");
+        ctx.drawImage(img, 0, 0);
+        const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+        if (!pngBlob) throw new Error("Could not convert the image to PNG.");
+        const pngUrl = URL.createObjectURL(pngBlob);
+        const a = document.createElement("a");
+        a.href = pngUrl;
+        a.download = `social-post-${post.id}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(pngUrl);
+        onStatus("Image downloaded as PNG.");
+      } finally {
+        URL.revokeObjectURL(objectUrl);
       }
-
-      if (["meta", "instagram", "tiktok", "youtube"].includes(destination)) {
-        await navigator.clipboard.writeText(fullCaption).catch(() => {});
-      }
-      tab.opener = null;
-      tab.location.href = target;
-      onStatus(status);
     } catch (error) {
-      tab.close();
-      onError(error instanceof Error ? error.message : "Could not prepare this post for sharing.");
+      onError(error instanceof Error ? error.message : "Could not download the image.");
     } finally {
-      setIsSharing(false);
-      setWorkingOn(null);
+      setDownloading(false);
     }
   };
 
   return (
-    <div className="mt-3">
+    <div className="mt-3 flex flex-wrap items-center gap-2">
       <button
         type="button"
-        onClick={() => setShowDestinations((visible) => !visible)}
-        aria-expanded={showDestinations}
-        className="flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-lg bg-primary/15 text-primary border border-primary/25 hover:bg-primary/25 transition-colors"
+        onClick={() => void downloadPng()}
+        disabled={downloading || !post.imageUrl}
+        title={!post.imageUrl ? "This post has no image" : "Download the image as a PNG"}
+        className="flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-lg bg-primary/15 text-primary border border-primary/25 hover:bg-primary/25 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
       >
-        <Share2 className="h-3.5 w-3.5" />
-        Share
-        <span aria-hidden="true">{showDestinations ? "▴" : "▾"}</span>
+        {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+        {downloading ? "Preparing..." : "Download PNG"}
       </button>
-      {showDestinations && (
-        <div className="mt-2 rounded-lg border border-border bg-card p-3">
-          <p className="mb-2 text-[11px] text-muted-foreground">Choose a platform:</p>
-          <div className="flex flex-wrap gap-2">
-            {SHARE_DESTINATIONS.map((destination) => (
-              <button
-                key={destination}
-                type="button"
-                onClick={() => void shareTo(destination)}
-                disabled={isSharing}
-                className="rounded-lg border border-border bg-secondary/60 px-3 py-2 text-xs font-semibold hover:border-primary/50 hover:bg-primary/10 disabled:cursor-wait disabled:opacity-50"
-              >
-                {workingOn === destination ? "Preparing..." : SHARE_DESTINATION_LABELS[destination]}
-              </button>
-            ))}
-          </div>
-          <p className="mt-2 text-[10px] text-muted-foreground">
-            Facebook, WhatsApp, X and LinkedIn can open a share preview. Meta Suite, Instagram, TikTok and YouTube open their app/site with the caption copied; attach the image from this post there.
-          </p>
-        </div>
-      )}
+      <button
+        type="button"
+        onClick={() => void copyPost()}
+        className="flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-lg bg-secondary text-foreground border border-border hover:bg-secondary/80 transition-colors"
+      >
+        {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+        {copied ? "Copied!" : "Copy post"}
+      </button>
     </div>
   );
 }
@@ -1180,6 +1124,9 @@ export default function ProjectSocial() {
                       <span className="text-[10px] text-muted-foreground capitalize">{post.status}</span>
                     )}
                   </div>
+                  <h3 className="text-base font-bold text-foreground leading-snug mb-2">
+                    {derivePostTitle(post)}
+                  </h3>
                   {post.imageUrl && (
                     <div className="mb-3 rounded-lg overflow-hidden bg-secondary/30 border border-border/50">
                       <img
@@ -1251,7 +1198,7 @@ export default function ProjectSocial() {
                     onPublished={(p) => showToast("success", `Published to ${p} successfully!`)}
                     onError={(msg) => showToast("error", msg)}
                   />
-                  <ShareButtons
+                  <ExportActions
                     post={post}
                     projectId={projectId}
                     onStatus={(message) => showToast("success", message)}
