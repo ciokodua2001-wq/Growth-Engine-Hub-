@@ -231,14 +231,14 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
           status = "LinkedIn opened with the post preview. Review it there before sharing.";
           break;
         case "meta":
-          // Business Suite's composer needs the Page asset AND its Business
-          // portfolio id - the same pair Meta appends to its own URLs. Without
-          // the portfolio we can only land on Suite Home.
+          // Meta Suite still does not accept a fully populated web composer
+          // from a third-party site. Even with the right ids it often resolves
+          // to Home or an empty entry state, so be honest about the handoff.
           target = share.metaPageId && share.metaBusinessId
             ? `https://business.facebook.com/latest/composer?asset_id=${encodeURIComponent(share.metaPageId)}&business_id=${encodeURIComponent(share.metaBusinessId)}`
             : "https://business.facebook.com/latest/home";
           status = share.metaPageId && share.metaBusinessId
-            ? "Meta Business Suite composer opened. Paste the copied caption, add the image from this post, then review before publishing."
+            ? "Meta Business Suite opened. Caption is copied, but Meta may still land on its home/create flow; attach the image from this post there."
             : "Meta Business Suite opened and the caption is copied. Create a post there and attach the image shown on this card.";
           break;
         case "instagram":
@@ -299,7 +299,7 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
             ))}
           </div>
           <p className="mt-2 text-[10px] text-muted-foreground">
-            Facebook, WhatsApp, X and LinkedIn share a link preview. Meta Suite, Instagram, TikTok and YouTube open their app/site with the caption copied; attach the image from this post there.
+            Facebook, WhatsApp, X and LinkedIn can open a share preview. Meta Suite, Instagram, TikTok and YouTube open their app/site with the caption copied; attach the image from this post there.
           </p>
         </div>
       )}
