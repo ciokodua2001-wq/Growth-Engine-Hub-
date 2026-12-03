@@ -231,14 +231,17 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
           status = "LinkedIn opened with the post preview. Review it there before sharing.";
           break;
         case "meta":
-          // Meta Suite create post flow. Use the posts/create entry point
-          // with both the asset and business portfolio ids. Caption is copied
-          // so the user can paste if the composer does not prefill it.
+          // Verified against the live Business Suite: this is the exact URL
+          // shape Meta's own "Create post" button uses (/latest/composer/ with
+          // BOTH asset_id and business_id, plus the home-create nav params).
+          // /latest/posts/create and /latest/composer-without-trailing-slash
+          // both get bounced by Meta to /latest/home, which is what the user
+          // kept landing on. Keep the trailing slash and the nav params.
           target = share.metaPageId && share.metaBusinessId
-            ? `https://business.facebook.com/latest/posts/create?asset_id=${encodeURIComponent(share.metaPageId)}&business_id=${encodeURIComponent(share.metaBusinessId)}`
+            ? `https://business.facebook.com/latest/composer/?asset_id=${encodeURIComponent(share.metaPageId)}&business_id=${encodeURIComponent(share.metaBusinessId)}&context_ref=HOME&nav_ref=internal_nav&ref=biz_web_home_create_post`
             : "https://business.facebook.com/latest/home";
           status = share.metaPageId && share.metaBusinessId
-            ? "Meta Business Suite Create Post opened. Caption is copied. If the composer does not prefill it, paste the caption and attach the image from this post."
+            ? "Meta Business Suite Create post opened. Caption is copied - paste it if the composer does not prefill, and attach the image from this post."
             : "Meta Business Suite opened and the caption is copied. Create a post there and attach the image shown on this card.";
           break;
         case "instagram":
