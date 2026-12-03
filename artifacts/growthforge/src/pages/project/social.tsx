@@ -149,10 +149,9 @@ function PublishButtons({
 }
 
 // ── Share post ────────────────────────────────────────────────────────────────
-// Keep this phone-simple: invoke the operating system's native share sheet with
-// the actual image file and full caption. Installed social apps appear there;
-// each target app decides how it accepts the payload. Copy the caption first as
-// a safety net for targets (notably WhatsApp) that discard accompanying text.
+// Explicit platform choices. Link-based services get their own share intent;
+// services without a web image composer receive a downloaded image + copied
+// caption so the user can complete the post in that service's app.
 
 interface ShareButtonsProps {
   post: SocialPost;
@@ -162,17 +161,57 @@ interface ShareButtonsProps {
 }
 
 interface ShareLink {
+  url: string;
   caption: string;
   imageUrl: string | null;
 }
 
+const SHARE_DESTINATIONS = ["meta", "facebook", "instagram", "tiktok", "youtube", "whatsapp", "x", "linkedin"] as const;
+type ShareDestination = (typeof SHARE_DESTINATIONS)[number];
+const SHARE_DESTINATION_LABELS: Record<ShareDestination, string> = {
+  meta: "Meta Business Suite",
+  facebook: "Facebook",
+  instagram: "Instagram",
+  tiktok: "TikTok",
+  youtube: "YouTube",
+  whatsapp: "WhatsApp",
+  x: "X",
+  linkedin: "LinkedIn",
+};
+
 function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps) {
   const [isSharing, setIsSharing] = useState(false);
+  const [showDestinations, setShowDestinations] = useState(false);
+  const [workingOn, setWorkingOn] = useState<ShareDestination | null>(null);
   const caption = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
 
-  const handleShare = async () => {
+  const downloadImage = async (imageUrl: string): Promise<void> => {
+    const response = await fetch(imageUrl, { credentials: "include" });
+    if (!response.ok) throw new Error("Could not download the post image. Please try again.");
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = `social-post-${post.id}.${blob.type.includes("png") ? "png" : "jpg"}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+  };
+
+  const shareTo = async (destination: ShareDestination) => {
     if (isSharing) return;
     setIsSharing(true);
+    setWorkingOn(destination);
+    setShowDestinations(false);
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) {
+      setIsSharing(false);
+      setWorkingOn(null);
+      onError("Your browser blocked the platform window. Allow pop-ups for this site and try again.");
+      return;
+    }
+
     try {
       const response = await fetch(`/api/projects/${projectId}/social-posts/${post.id}/share-link`, {
         method: "POST",
@@ -181,51 +220,59 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
       if (!response.ok) throw new Error("Could not prepare this post for sharing. Please try again.");
       const share = (await response.json()) as ShareLink;
       const fullCaption = share.caption || caption;
+      const shareUrl = encodeURIComponent(share.url);
+      const text = encodeURIComponent(fullCaption);
+      let target = "";
+      let status = "";
 
-      // Place the caption on clipboard up front. Some native share targets accept
-      // the image but silently discard text paired with a file; this lets the
-      // user paste it into the destination's caption field without returning.
-      try {
-        await navigator.clipboard.writeText(fullCaption);
-      } catch {
-        // Continue with the native share; clipboard permission varies by browser.
+      switch (destination) {
+        case "facebook":
+          target = `https://www.facebook.com/sharer/sharer.php?u=${shareUrl}`;
+          status = "Facebook opened with the post preview. Review it there before sharing.";
+          break;
+        case "whatsapp":
+          target = `https://wa.me/?text=${encodeURIComponent(`${fullCaption}\n\n${share.url}`)}`;
+          status = "WhatsApp opened with your caption and post link. The image appears as the link preview.";
+          break;
+        case "x":
+          target = `https://x.com/intent/post?text=${text}&url=${shareUrl}`;
+          status = "X opened with your caption and post preview.";
+          break;
+        case "linkedin":
+          target = `https://www.linkedin.com/sharing/share-offsite/?url=${shareUrl}`;
+          status = "LinkedIn opened with the post preview. Review it there before sharing.";
+          break;
+        case "meta":
+          target = "https://business.facebook.com/latest/home";
+          status = "Meta Business Suite opened. The caption is copied and the image downloaded; choose Create Post, attach the image, paste the caption, and review before publishing.";
+          break;
+        case "instagram":
+          target = "https://www.instagram.com/";
+          status = "Instagram opened. The caption is copied and the image downloaded; create a post in Instagram and attach the downloaded image.";
+          break;
+        case "tiktok":
+          target = "https://www.tiktok.com/upload";
+          status = "TikTok opened. The caption is copied and the image downloaded; attach the image in TikTok.";
+          break;
+        case "youtube":
+          target = "https://studio.youtube.com/";
+          status = "YouTube Studio opened. The caption is copied and the image downloaded; use Community to create an image post.";
+          break;
       }
 
-      if (share.imageUrl && typeof navigator.share === "function") {
-        const imageResponse = await fetch(share.imageUrl, { credentials: "include" });
-        if (!imageResponse.ok) throw new Error("Could not load the post image for sharing. Please try again.");
-        const blob = await imageResponse.blob();
-        const mimeType = blob.type || "image/jpeg";
-        const file = new File(
-          [blob],
-          `social-post.${mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : "jpg"}`,
-          { type: mimeType },
-        );
-        const payload: ShareData = { title: "Share post", text: fullCaption, files: [file] };
-        if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
-          await navigator.share(payload);
-          onStatus("Share sheet opened with the image. Caption copied too—paste it into the caption field if your chosen app omits it.");
-          return;
-        }
+      if (["meta", "instagram", "tiktok", "youtube"].includes(destination)) {
+        await navigator.clipboard.writeText(fullCaption).catch(() => {});
+        if (share.imageUrl) await downloadImage(share.imageUrl);
       }
-
-      // Desktop fallback: provide the actual image as a download and preserve
-      // the caption on clipboard. Never open the raw image in a new tab.
-      if (share.imageUrl) {
-        const link = document.createElement("a");
-        link.href = share.imageUrl;
-        link.download = `social-post-${post.id}.jpg`;
-        link.rel = "noopener noreferrer";
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-      }
-      onStatus("Caption copied and image downloaded. On your phone, Share opens the app chooser with the image attached.");
+      tab.opener = null;
+      tab.location.href = target;
+      onStatus(status);
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return;
+      tab.close();
       onError(error instanceof Error ? error.message : "Could not prepare this post for sharing.");
     } finally {
       setIsSharing(false);
+      setWorkingOn(null);
     }
   };
 
@@ -233,17 +280,35 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
     <div className="mt-3">
       <button
         type="button"
-        onClick={() => void handleShare()}
-        disabled={isSharing}
-        title="Open your phone's share sheet with the image and caption."
-        className="flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-lg bg-primary/15 text-primary border border-primary/25 hover:bg-primary/25 disabled:opacity-60 disabled:cursor-wait transition-colors"
+        onClick={() => setShowDestinations((visible) => !visible)}
+        aria-expanded={showDestinations}
+        className="flex items-center gap-2 text-xs font-bold px-3.5 py-2 rounded-lg bg-primary/15 text-primary border border-primary/25 hover:bg-primary/25 transition-colors"
       >
-        {isSharing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Share2 className="h-3.5 w-3.5" />}
-        {isSharing ? "Preparing share..." : "Share"}
+        <Share2 className="h-3.5 w-3.5" />
+        Share
+        <span aria-hidden="true">{showDestinations ? "▴" : "▾"}</span>
       </button>
-      <p className="mt-2 text-[10px] text-muted-foreground">
-        Choose any installed app in your phone's share sheet. Caption is copied as a backup if an app drops it.
-      </p>
+      {showDestinations && (
+        <div className="mt-2 rounded-lg border border-border bg-card p-3">
+          <p className="mb-2 text-[11px] text-muted-foreground">Choose a platform:</p>
+          <div className="flex flex-wrap gap-2">
+            {SHARE_DESTINATIONS.map((destination) => (
+              <button
+                key={destination}
+                type="button"
+                onClick={() => void shareTo(destination)}
+                disabled={isSharing}
+                className="rounded-lg border border-border bg-secondary/60 px-3 py-2 text-xs font-semibold hover:border-primary/50 hover:bg-primary/10 disabled:cursor-wait disabled:opacity-50"
+              >
+                {workingOn === destination ? "Preparing..." : SHARE_DESTINATION_LABELS[destination]}
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-[10px] text-muted-foreground">
+            Facebook, WhatsApp, X and LinkedIn share a link preview. Meta Suite, Instagram, TikTok and YouTube open their app/site with the image downloaded and caption copied for you to attach.
+          </p>
+        </div>
+      )}
     </div>
   );
 }
