@@ -20,11 +20,9 @@ router.param("id", requireProjectOwnershipParam());
 router.get("/video-render-capabilities", async (req, res) => {
   const userId = requireUserId(req, res);
   if (!userId) return;
-  const [user] = await db.select({ isOwner: usersTable.isOwner }).from(usersTable).where(eq(usersTable.id, userId));
-  const rate = Number(process.env.GROK_VIDEO_COST_PER_SECOND_USD);
-  const configured = checkGrokRenderRequirements().ready && Number.isFinite(rate) && rate > 0;
+  const configured = checkRenderRequirements().ready;
   res.setHeader("Cache-Control", "no-store");
-  res.json({ enabled: configured && user?.isOwner === true });
+  res.json({ enabled: configured });
 });
 
 // ── Start a video render ──────────────────────────────────────────────────────
@@ -39,11 +37,11 @@ router.post("/projects/:id/videos/:videoId/render", async (req, res) => {
   }
 
   const requestedProvider = (req.body as { provider?: unknown } | undefined)?.provider;
-  if (requestedProvider !== undefined && requestedProvider !== "grok") {
+  if (requestedProvider !== undefined && requestedProvider !== "kling") {
     res.status(400).json({ error: "The requested video production option is unavailable." });
     return;
   }
-  const provider = "grok" as const;
+  const provider = "kling" as const;
 
   const {
     resolution     = "1080p",
@@ -84,20 +82,7 @@ router.post("/projects/:id/videos/:videoId/render", async (req, res) => {
     return;
   }
 
-  if (provider === "grok") {
-    const [user] = await db.select({ isOwner: usersTable.isOwner }).from(usersTable).where(eq(usersTable.id, userId));
-    const rate = Number(process.env.GROK_VIDEO_COST_PER_SECOND_USD);
-    if (user?.isOwner !== true) {
-      res.status(403).json({ error: "Video production is temporarily unavailable for this account." });
-      return;
-    }
-    if (!Number.isFinite(rate) || rate <= 0) {
-      res.status(503).json({ error: "Video rendering is temporarily unavailable", message: "Please try again later or contact support if this persists." });
-      return;
-    }
-  }
-
-  const { ready, missing } = provider === "grok" ? checkGrokRenderRequirements() : checkRenderRequirements();
+  const { ready, missing } = checkRenderRequirements();
   if (!ready) {
     // Full detail (may reference internal vendors/infra) stays server-side only.
     logger.error({ missing }, "[render] Video rendering unavailable - missing configuration");
@@ -115,9 +100,9 @@ router.post("/projects/:id/videos/:videoId/render", async (req, res) => {
     .where(eq(usersTable.id, userId));
 
   const plan            = user?.plan ?? "trial";
-  // Reserve the full requested runtime; Grok renders are assembled from <=15s segments.
+  // Reserve the full requested runtime; Kling renders are assembled from 5s scenes.
   const selectedDuration = durationSec ?? video.duration ?? 15;
-  const requiredSeconds = provider === "grok" ? Math.min(60, Math.max(1, selectedDuration)) : selectedDuration;
+  const requiredSeconds = Math.min(60, Math.max(1, selectedDuration));
 
   const { allowed, balance, message } = await checkVideoSeconds(userId, plan, requiredSeconds);
   if (!allowed) {
@@ -137,7 +122,7 @@ router.post("/projects/:id/videos/:videoId/render", async (req, res) => {
     renderStatus:       "queued",
     renderResolution:   resolution,
     aspectRatio,
-    ...(provider === "grok" ? { duration: selectedDuration } : {}),
+    duration:           selectedDuration,
     captionsEnabled,
     renderError:        null,
     renderJobId:        null,
@@ -151,23 +136,21 @@ router.post("/projects/:id/videos/:videoId/render", async (req, res) => {
     return;
   }
 
-  if (provider === "grok") {
-    const reserved = await reserveVideoSeconds(
-      userId, requiredSeconds, videoId, projectId,
-      `Grok video render reservation - "${video.title}"`,
-      plan,
-    );
-    if (!reserved) {
-      await db.update(videosTable).set({ renderStatus: "idle" }).where(and(
-        eq(videosTable.id, videoId), eq(videosTable.renderStatus, "queued"),
-      ));
-      res.status(402).json({
-        error: "Insufficient video seconds",
-        message: "Your available video seconds were used by another generation. Refresh your balance and try again.",
-        requiredSeconds,
-      });
-      return;
-    }
+  const reserved = await reserveVideoSeconds(
+    userId, requiredSeconds, videoId, projectId,
+    `Kling video render reservation - "${video.title}"`,
+    plan,
+  );
+  if (!reserved) {
+    await db.update(videosTable).set({ renderStatus: "idle" }).where(and(
+      eq(videosTable.id, videoId), eq(videosTable.renderStatus, "queued"),
+    ));
+    res.status(402).json({
+      error: "Insufficient video seconds",
+      message: "Your available video seconds were used by another generation. Refresh your balance and try again.",
+      requiredSeconds,
+    });
+    return;
   }
 
   startVideoRender(videoId, resolution, aspectRatio as AspectRatio, captionsEnabled, provider);

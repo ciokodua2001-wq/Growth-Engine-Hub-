@@ -231,14 +231,14 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
           status = "LinkedIn opened with the post preview. Review it there before sharing.";
           break;
         case "meta":
-          // Meta Suite still does not accept a fully populated web composer
-          // from a third-party site. Even with the right ids it often resolves
-          // to Home or an empty entry state, so be honest about the handoff.
+          // Meta Suite create post flow. Use the posts/create entry point
+          // with both the asset and business portfolio ids. Caption is copied
+          // so the user can paste if the composer does not prefill it.
           target = share.metaPageId && share.metaBusinessId
-            ? `https://business.facebook.com/latest/composer?asset_id=${encodeURIComponent(share.metaPageId)}&business_id=${encodeURIComponent(share.metaBusinessId)}`
+            ? `https://business.facebook.com/latest/posts/create?asset_id=${encodeURIComponent(share.metaPageId)}&business_id=${encodeURIComponent(share.metaBusinessId)}`
             : "https://business.facebook.com/latest/home";
           status = share.metaPageId && share.metaBusinessId
-            ? "Meta Business Suite opened. Caption is copied, but Meta may still land on its home/create flow; attach the image from this post there."
+            ? "Meta Business Suite Create Post opened. Caption is copied. If the composer does not prefill it, paste the caption and attach the image from this post."
             : "Meta Business Suite opened and the caption is copied. Create a post there and attach the image shown on this card.";
           break;
         case "instagram":

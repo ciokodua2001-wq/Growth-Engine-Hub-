@@ -718,7 +718,7 @@ function RenderPanel({
       {
         id: projectId,
         videoId: video.id,
-        data: { resolution: "1080p" as const, aspectRatio, captionsEnabled: false, provider: "grok" as const, durationSec: Math.min(60, Math.max(1, Math.round(video.duration ?? 45))) },
+        data: { resolution: "1080p" as const, aspectRatio, captionsEnabled: false, provider: "kling" as const, durationSec: Math.min(60, Math.max(1, Math.round(video.duration ?? 45))) },
       },
       {
         onSuccess: () => {

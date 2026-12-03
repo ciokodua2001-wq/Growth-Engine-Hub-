@@ -12,6 +12,7 @@ import { deductVideoSeconds, refundReservedVideoSeconds, refundRefineVideoSecond
 import { GrokCommercialRenderer, GROK_STORAGE_REFERENCE_PREFIX, assembleVideo, assembleSequentialClips } from "./grokRenderer.js";
 import { grokBillableSeconds, GROK_EDIT_MAX_SOURCE_SECONDS } from "./grokRequest.js";
 import { compositeLogoOnVideo } from "./ffmpegAssembler.js";
+import { KlingCommercialRenderer } from "./klingRenderer.js";
 import { objectStorageClient, signObjectURL } from "./objectStorage.js";
 import type { CommercialAspectRatio, CommercialRenderJob, CommercialRenderResult } from "./commercialRenderer.js";
 import { extractNarrationLines } from "./dialogue.js";
@@ -97,7 +98,7 @@ const CLIP_BATCH_SIZE = 5;
 
 // ── API constants ─────────────────────────────────────────────────────────────
 const KLING_BASE_URL = "https://api-singapore.klingai.com";
-const KLING_DEFAULT_MODEL = "kling-v2-5-turbo";
+const KLING_DEFAULT_MODEL = "kling-v2-6";
 const KLING_MODE = "std";
 const KLING_NEGATIVE_PROMPT =
   "blurry, low quality, distorted, ugly, pixelated, amateur, watermark, text overlay, " +
@@ -157,8 +158,10 @@ export function checkGrokRenderRequirements(): RenderRequirementsResult {
 }
 
 export function checkRenderRequirements(): RenderRequirementsResult {
-  // Compatibility shim: legacy readiness callers must never enable Kling.
-  return checkGrokRenderRequirements();
+  const missing: string[] = [];
+  if (!process.env.KLING_API_KEY) missing.push("KLING_API_KEY");
+  if (!process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID) missing.push("DEFAULT_OBJECT_STORAGE_BUCKET_ID");
+  return { ready: missing.length === 0, missing };
 }
 
 // ── Public entry point ────────────────────────────────────────────────────────
@@ -172,7 +175,7 @@ export function startVideoRender(
 ): void {
   const operation = provider === "grok"
     ? runGrokRender(videoId, resolution, aspectRatio)
-    : runRenderPipeline(videoId, resolution, aspectRatio, captionsEnabled);
+    : runKlingRender(videoId, resolution, aspectRatio);
   operation.catch((err) => {
     logger.error({ err, videoId }, "Render pipeline unhandled error");
     void markFailed(videoId, "An unexpected error occurred. Please try again - your credits were not charged.");
@@ -333,6 +336,75 @@ async function runGrokRender(videoId: number, resolution: RenderResolution, aspe
       await refundReservedVideoSeconds(ownerUserId, grokBillableSeconds(video.duration) - chargedDuration, videoId, video.projectId, "Unused Grok reservation returned after shorter completed clip");
     } catch (error) {
       logger.error({ err: error, ownerUserId, videoId }, "Grok clip completed but unused reservation refund failed; reconciliation required");
+    }
+  }
+}
+
+/**
+ * Renders a commercial with Kling 2.6 (the primary video production model).
+ *
+ * KlingCommercialRenderer generates one 5s scene per `ceil(duration/5)`
+ * seconds directly from the Commercial Blueprint, stores each scene, and
+ * returns their signed URLs. This function downloads those scenes, splices
+ * them back into a single MP4 with FFmpeg, and records the result under the
+ * existing commercial-render storage namespace so the media/logo/refine
+ * routes keep working unchanged.
+ */
+async function runKlingRender(videoId: number, resolution: RenderResolution, aspectRatio: AspectRatio): Promise<void> {
+  const [video] = await db.select().from(videosTable).where(eq(videosTable.id, videoId));
+  if (!video) throw new Error(`Video ${videoId} not found`);
+  const [project] = await db.select({ ownerId: projectsTable.ownerId }).from(projectsTable).where(eq(projectsTable.id, video.projectId));
+  const ownerUserId = project?.ownerId ?? null;
+  await db.update(videosTable).set({ renderStatus: "processing", renderResolution: resolution, renderStartedAt: new Date(), renderError: null }).where(eq(videosTable.id, videoId));
+
+  const targetDuration = Math.min(60, Math.max(1, video.duration ?? 15));
+  try {
+    const script = [video.script, video.approvedScript, video.voiceover, video.title].find(value => typeof value === "string" && value.trim().length > 0)?.trim() ?? "";
+    const renderer = new KlingCommercialRenderer();
+    const result = await renderer.render({
+      videoId,
+      resolution,
+      aspectRatio: aspectRatio as CommercialAspectRatio,
+      captionsEnabled: false,
+      script,
+      storyboard: video.storyboard,
+      cinematicPlan: video.cinematicPlan,
+      durationSec: targetDuration,
+      totalDurationSec: targetDuration,
+    });
+
+    const clips: Buffer[] = [];
+    for (const [index, sceneUrl] of result.sceneUrls.entries()) {
+      const res = await fetch(sceneUrl, { signal: AbortSignal.timeout(120_000) });
+      if (!res.ok) throw new Error(`Kling scene ${index + 1} download failed (HTTP ${res.status})`);
+      clips.push(Buffer.from(await res.arrayBuffer()));
+    }
+    if (clips.length === 0) throw new Error("Kling render produced no usable scenes");
+
+    const assembled = await assembleSequentialClips(clips);
+    const bucket = process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID;
+    if (!bucket) throw new Error("Object storage is not configured");
+    const key = `commercial/grok/${videoId}/${Date.now()}-kling-assembled.mp4`;
+    await objectStorageClient.bucket(bucket).file(key).save(assembled, { metadata: { contentType: "video/mp4" } });
+    const videoUrl = `grok-object://${encodeURIComponent(bucket)}/${key.split("/").map(encodeURIComponent).join("/")}`;
+
+    let finalVideoUrl = videoUrl;
+    const blueprintLogoId = blueprintLogoAssetId(video.cinematicPlan);
+    if (blueprintLogoId) {
+      const composited = await applyBlueprintLogo(videoId, video.projectId, blueprintLogoId, videoUrl);
+      if (composited) finalVideoUrl = composited;
+    }
+    await db.update(videosTable).set({ renderStatus: "complete", videoUrl: finalVideoUrl, duration: targetDuration, renderCompletedAt: new Date(), captionsEnabled: false, fidelityStatus: "unverified" }).where(eq(videosTable.id, videoId));
+    logger.info({ videoId, durationSec: targetDuration, scenes: clips.length }, "[kling] Commercial rendered and spliced");
+  } catch (error) {
+    logger.error({ err: error, videoId }, "Kling render failed");
+    await markFailed(videoId, "Kling generation failed; reserved video seconds were returned.");
+    if (ownerUserId) {
+      try {
+        await refundReservedVideoSeconds(ownerUserId, Number.MAX_SAFE_INTEGER, videoId, video.projectId, "Kling generation failed; reservation returned");
+      } catch (refundError) {
+        logger.error({ err: refundError, ownerUserId, videoId }, "Failed to return Kling reservation; reconciliation required");
+      }
     }
   }
 }
