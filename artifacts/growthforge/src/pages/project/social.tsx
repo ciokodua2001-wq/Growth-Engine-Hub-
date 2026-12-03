@@ -150,8 +150,8 @@ function PublishButtons({
 
 // ── Share post ────────────────────────────────────────────────────────────────
 // Explicit platform choices. Link-based services get their own share intent;
-// services without a web image composer receive a downloaded image + copied
-// caption so the user can complete the post in that service's app.
+// services without a web image composer open their app with the caption copied
+// and the image still visible on the post card for the user to attach manually.
 
 interface ShareButtonsProps {
   post: SocialPost;
@@ -184,20 +184,6 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
   const [showDestinations, setShowDestinations] = useState(false);
   const [workingOn, setWorkingOn] = useState<ShareDestination | null>(null);
   const caption = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
-
-  const downloadImage = async (imageUrl: string): Promise<void> => {
-    const response = await fetch(imageUrl, { credentials: "include" });
-    if (!response.ok) throw new Error("Could not download the post image. Please try again.");
-    const blob = await response.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = `social-post-${post.id}.${blob.type.includes("png") ? "png" : "jpg"}`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
-  };
 
   const shareTo = async (destination: ShareDestination) => {
     if (isSharing) return;
@@ -244,25 +230,24 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
           break;
         case "meta":
           target = "https://business.facebook.com/latest/home";
-          status = "Meta Business Suite opened. The caption is copied and the image downloaded; choose Create Post, attach the image, paste the caption, and review before publishing.";
+          status = "Meta Business Suite opened and the caption is copied. Create a post there and attach the image shown on this card.";
           break;
         case "instagram":
           target = "https://www.instagram.com/";
-          status = "Instagram opened. The caption is copied and the image downloaded; create a post in Instagram and attach the downloaded image.";
+          status = "Instagram opened and the caption is copied. Create a post there and attach the image shown on this card.";
           break;
         case "tiktok":
           target = "https://www.tiktok.com/upload";
-          status = "TikTok opened. The caption is copied and the image downloaded; attach the image in TikTok.";
+          status = "TikTok opened and the caption is copied. Create your post there and attach the image shown on this card.";
           break;
         case "youtube":
           target = "https://studio.youtube.com/";
-          status = "YouTube Studio opened. The caption is copied and the image downloaded; use Community to create an image post.";
+          status = "YouTube Studio opened and the caption is copied. Create a Community post there and attach the image shown on this card.";
           break;
       }
 
       if (["meta", "instagram", "tiktok", "youtube"].includes(destination)) {
         await navigator.clipboard.writeText(fullCaption).catch(() => {});
-        if (share.imageUrl) await downloadImage(share.imageUrl);
       }
       tab.opener = null;
       tab.location.href = target;
@@ -305,7 +290,7 @@ function ShareButtons({ post, projectId, onStatus, onError }: ShareButtonsProps)
             ))}
           </div>
           <p className="mt-2 text-[10px] text-muted-foreground">
-            Facebook, WhatsApp, X and LinkedIn share a link preview. Meta Suite, Instagram, TikTok and YouTube open their app/site with the image downloaded and caption copied for you to attach.
+            Facebook, WhatsApp, X and LinkedIn share a link preview. Meta Suite, Instagram, TikTok and YouTube open their app/site with the caption copied; attach the image from this post there.
           </p>
         </div>
       )}
