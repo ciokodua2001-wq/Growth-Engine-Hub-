@@ -183,7 +183,7 @@ export function startVideoRender(
 }
 
 function cleanDialogueLine(raw: string): string {
-  return (raw ?? "").replace(/^['"“”]+|['"”]+$/g, "").trim();
+  return (raw ?? "").replace(/^['"""]+|['""]+$/g, "").trim();
 }
 
 /**
@@ -351,6 +351,66 @@ async function runGrokRender(videoId: number, resolution: RenderResolution, aspe
  * routes keep working unchanged.
  */
 async function runKlingRender(videoId: number, resolution: RenderResolution, aspectRatio: AspectRatio): Promise<void> {
+  // ── Voiceover helpers ──────────────────────────────────────────────────────
+  /** Pull the spoken actor lines (in shot order) from the cinematic plan. */
+  function extractDialogue(cinematicPlan: string | null | undefined): string {
+    if (!cinematicPlan) return "";
+    try {
+      const plan = JSON.parse(cinematicPlan) as { shots?: Array<{ dialogue?: string }> };
+      return (plan.shots ?? [])
+        .map(s => (s.dialogue ?? "").trim())
+        .filter(Boolean)
+        .join(" ");
+    } catch {
+      return "";
+    }
+  }
+
+  /** Character description used to pick a matching narration voice. */
+  function planCharacterDescription(cinematicPlan: string | null | undefined): string | null {
+    if (!cinematicPlan) return null;
+    try {
+      const plan = JSON.parse(cinematicPlan) as { characterDescription?: string };
+      return plan.characterDescription ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Concatenate scene clips and mux a voiceover track, padding the VO with silence to the full duration. */
+  async function assembleClipsWithVoiceover(clips: Buffer[], voiceoverBuffer: Buffer, durationSec: number): Promise<Buffer> {
+    if (clips.length === 0) throw new Error("Cannot assemble without clips");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kling-vo-"));
+    try {
+      const clipPaths = clips.map((clip, i) => {
+        const p = path.join(dir, `clip-${i}.mp4`);
+        fs.writeFileSync(p, clip);
+        return p;
+      });
+      const voPath = path.join(dir, "voiceover.mp3");
+      fs.writeFileSync(voPath, voiceoverBuffer);
+      const listPath = path.join(dir, "clips.txt");
+      fs.writeFileSync(listPath, clipPaths.map(p => `file '${p.replace(/'/g, "'\\''")}'`).join("\n") + "\n");
+      const outputPath = path.join(dir, "output.mp4");
+      await runFFmpeg([
+        "-y", "-f", "concat", "-safe", "0", "-i", listPath,
+        "-i", voPath,
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-af", "apad",
+        "-t", String(durationSec),
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k",
+        "-movflags", "+faststart",
+        outputPath,
+      ]);
+      const out = fs.readFileSync(outputPath);
+      if (!out.length) throw new Error("Assembled video with voiceover is empty");
+      return out;
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
   const [video] = await db.select().from(videosTable).where(eq(videosTable.id, videoId));
   if (!video) throw new Error(`Video ${videoId} not found`);
   const [project] = await db.select({ ownerId: projectsTable.ownerId }).from(projectsTable).where(eq(projectsTable.id, video.projectId));
@@ -381,7 +441,24 @@ async function runKlingRender(videoId: number, resolution: RenderResolution, asp
     }
     if (clips.length === 0) throw new Error("Kling render produced no usable scenes");
 
-    const assembled = await assembleSequentialClips(clips);
+    // Add spoken narration from the blueprint's dialogue lines so the commercial
+    // isn't silent. Voiceover is best-effort: if TTS is unavailable or has no
+    // dialogue to read, fall back to the existing silent splice.
+    let assembled = await assembleSequentialClips(clips);
+    const dialogue = extractDialogue(video.cinematicPlan);
+    if (dialogue) {
+      try {
+        const voiceName = resolveVoiceName(planCharacterDescription(video.cinematicPlan));
+        const voiceoverUrl = await generateGoogleVoiceover(dialogue, voiceName);
+        const voRes = await fetch(voiceoverUrl, { signal: AbortSignal.timeout(60_000) });
+        if (voRes.ok) {
+          const voiceoverBuffer = Buffer.from(await voRes.arrayBuffer());
+          assembled = await assembleClipsWithVoiceover(clips, voiceoverBuffer, targetDuration);
+        }
+      } catch (voiceoverError) {
+        logger.warn({ err: voiceoverError, videoId }, "Voiceover failed; using silent Kling assembly");
+      }
+    }
     const bucket = process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID;
     if (!bucket) throw new Error("Object storage is not configured");
     const key = `commercial/grok/${videoId}/${Date.now()}-kling-assembled.mp4`;
