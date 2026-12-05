@@ -71,11 +71,11 @@ interface SeoStrategyRow { id: number; projectId: number; status: string; strate
 /* ─── Helpers ────────────────────────────────────────────────── */
 
 const STEPS = [
-  "Analyzing business context…",
-  "Researching traditional SEO opportunities…",
-  "Mapping keyword landscape…",
-  "Building GEO strategy for AI search platforms…",
-  "Generating 90-day roadmap…",
+  "Analyzing business context...",
+  "Researching traditional SEO opportunities...",
+  "Mapping keyword landscape...",
+  "Building GEO strategy for AI search platforms...",
+  "Generating 90-day roadmap...",
 ];
 
 function ScoreBadge({ score, size = "md" }: { score: number; size?: "sm" | "md" | "lg" }) {
@@ -169,7 +169,7 @@ function GeneratingState() {
         <div className="absolute inset-0 rounded-full border-2 border-t-[#00E676] border-r-transparent border-b-transparent border-l-transparent animate-spin" />
       </div>
       <div className="text-center space-y-2">
-        <p className="text-white font-bold text-lg">Working on it…</p>
+        <p className="text-white font-bold text-lg">Working on it...</p>
         <AnimatePresence mode="wait">
           <motion.p key={step} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
             className="text-white/40 text-sm">
@@ -182,7 +182,7 @@ function GeneratingState() {
           <div key={i} className={`h-1.5 rounded-full transition-all duration-500 ${i <= step ? "w-6 bg-[#00E676]" : "w-1.5 bg-white/15"}`} />
         ))}
       </div>
-      <p className="text-white/20 text-xs">This takes 20–30 seconds</p>
+      <p className="text-white/20 text-xs">This takes 20-30 seconds</p>
     </div>
   );
 }
@@ -314,7 +314,7 @@ function StrategyDisplay({ data, onRegenerate, plan }: { data: SeoStrategyRow; o
       </Section>
 
       {/* GEO Strategy */}
-      <Section title="GEO — Generative Engine Optimization (AI Search)" icon={Bot} color="#00D4FF">
+      <Section title="GEO - Generative Engine Optimization (AI Search)" icon={Bot} color="#00D4FF">
         {s.geoStrategy && (
           <div className="space-y-5 mt-3">
             {/* Readiness */}
@@ -519,7 +519,7 @@ function SeoStrategyTab({ projectId, plan }: { projectId: number; plan: string }
     return (
       <div className="flex items-center justify-center py-20 gap-3 text-white/30">
         <RefreshCw className="w-5 h-5 animate-spin" />
-        <span>Loading strategy…</span>
+        <span>Loading strategy...</span>
       </div>
     );
   }
@@ -549,7 +549,7 @@ function SeoStrategyTab({ projectId, plan }: { projectId: number; plan: string }
           className="inline-flex items-center gap-2 px-6 py-3 rounded-xl text-sm font-bold text-black transition-all hover:scale-[1.02] disabled:opacity-50"
           style={{ background: "#00E676" }}>
           <Zap className="w-4 h-4" />
-          {generateMutation.isPending ? "Generating…" : "Generate SEO Strategy"}
+          {generateMutation.isPending ? "Generating..." : "Generate SEO Strategy"}
         </button>
         <p className="text-white/20 text-xs">Requires completed website analysis · Takes ~25 seconds</p>
       </div>
@@ -1006,13 +1006,13 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
           </button>
         </div>
 
-        {/* ── Sitemap URL — always visible, computed from projectId ── */}
+        {/* ── Sitemap URL - always visible, computed from projectId ── */}
         {(() => {
-          const sitemapUrl = `https://usegrowthforge.com/sitemap.xml`;
+          const sitemapUrl = sitemapData?.sitemapUrl ?? `${window.location.origin}/api/sitemap/${projectId}/sitemap.xml`;
           return (
             <div className="mb-6 p-5 rounded-2xl border border-[#00E676]/30 bg-[#00E676]/5">
               <p className="text-[#00E676] font-black text-xs uppercase tracking-wider mb-3 flex items-center gap-2">
-                <SearchCheck className="w-4 h-4" /> Your Sitemap URL — Paste This into Google &amp; Bing (not the XML below)
+                <SearchCheck className="w-4 h-4" /> Your Sitemap URL - Paste This into Google &amp; Bing (not the XML below)
               </p>
               <div className="flex items-center gap-3">
                 <code className="flex-1 text-white font-mono text-sm bg-black/50 px-4 py-3 rounded-xl border border-white/10 select-all overflow-x-auto whitespace-nowrap">
@@ -1051,7 +1051,7 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
             </div>
             
             <div className="rounded-2xl border border-white/10 bg-black/60 overflow-hidden relative shadow-2xl">
-              <button onClick={() => { navigator.clipboard.writeText(sitemapData.xml); toast({description: "XML copied — but submit the URL above to Google, not this XML"}); }} className="absolute top-4 right-4 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold backdrop-blur-sm transition-colors border border-white/10 z-10">
+              <button onClick={() => { navigator.clipboard.writeText(sitemapData.xml); toast({description: "XML copied - but submit the URL above to Google, not this XML"}); }} className="absolute top-4 right-4 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold backdrop-blur-sm transition-colors border border-white/10 z-10">
                 <Copy className="w-3.5 h-3.5" /> Copy XML
               </button>
               <pre className="p-6 overflow-x-auto text-xs text-[#00D4FF] font-mono leading-relaxed h-96">
@@ -1180,18 +1180,18 @@ function SeoCoachTab({ projectId, plan }: { projectId: number; plan: string }) {
     const type = (action.type ?? "external") as string;
     const meta = (action.metadata ?? {}) as Record<string, string>;
 
-    // Navigation-only actions — instant, no loading state
+    // Navigation-only actions - instant, no loading state
     if (type === "meta_tags") { setLocation(`${baseTabPath()}?tab=meta`); return; }
     if (type === "schema" || type === "sitemap") { setLocation(`${baseTabPath()}?tab=schema`); return; }
     if (type === "social") { setLocation(`/projects/${projectId}/campaigns`); return; }
     if (type === "gsc") { window.open("https://search.google.com/search-console/", "_blank"); return; }
     if (type === "external") {
-      // Only open a URL if the AI provided one — never fall back to an unrelated tool.
+      // Only open a URL if the AI provided one - never fall back to an unrelated tool.
       if (meta.externalUrl) window.open(meta.externalUrl, "_blank");
       return;
     }
 
-    // Async actions — show loading state
+    // Async actions - show loading state
     setExecState(p => ({ ...p, [i]: "loading" }));
 
     if (type === "blog_post") {
@@ -1244,7 +1244,7 @@ function SeoCoachTab({ projectId, plan }: { projectId: number; plan: string }) {
     const state = execState[i] ?? "idle";
     const result = execResult[i] ?? {};
 
-    // External actions without a URL have nothing to open — suppress the button entirely.
+    // External actions without a URL have nothing to open - suppress the button entirely.
     if (type === "external" && !meta.externalUrl) return null;
 
     if (state === "done" && type === "comparison_page" && result.slug) {
@@ -1321,7 +1321,7 @@ function SeoCoachTab({ projectId, plan }: { projectId: number; plan: string }) {
         }}
       >
         {isLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : cfg.icon}
-        {isLoading ? (type === "comparison_page" ? "Building page…" : "Generating…") : cfg.label}
+        {isLoading ? (type === "comparison_page" ? "Building page..." : "Generating...") : cfg.label}
       </button>
     );
   };
@@ -1382,13 +1382,13 @@ function SeoCoachTab({ projectId, plan }: { projectId: number; plan: string }) {
       <div className="space-y-4 pt-4">
         <h3 className="text-lg font-bold text-white mb-2 px-2 text-white/50">Your Actions for the Week</h3>
 
-        {/* Banner: plan was generated before "Do It Now" existed — prompt user to refresh */}
+        {/* Banner: plan was generated before "Do It Now" existed - prompt user to refresh */}
         {actions.length > 0 && actions.every((a: any) => !a.type) && (
           <div className="p-4 rounded-xl bg-[#00D4FF]/10 border border-[#00D4FF]/20 flex items-center justify-between gap-4 mb-2">
             <div className="flex items-start gap-3">
               <Zap className="w-5 h-5 text-[#00D4FF] shrink-0 mt-0.5" />
               <div>
-                <p className="text-sm font-bold text-[#00D4FF]">"Do It Now" buttons are ready — your plan needs a refresh</p>
+                <p className="text-sm font-bold text-[#00D4FF]">"Do It Now" buttons are ready - your plan needs a refresh</p>
                 <p className="text-xs text-[#00D4FF]/70 mt-1">This plan was generated before GrowthForge could execute actions automatically. Get a fresh plan and every action will have a button that generates the content directly inside GrowthForge.</p>
               </div>
             </div>
