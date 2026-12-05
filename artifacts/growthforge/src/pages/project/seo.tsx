@@ -7,7 +7,7 @@ import {
   Globe, Bot, TrendingUp, MapPin, Shield, Link as LinkIcon, Lightbulb,
   AlertTriangle, CheckCircle2, Target, Calendar, Star, ExternalLink,
   FileText, Code2, ListTree, Presentation, Copy, Trash2, Clock,
-  Plus
+  Plus, Download
 } from "lucide-react";
 
 import { 
@@ -1459,6 +1459,67 @@ export default function ProjectSeo() {
   const isOwner = hasPlanBypass(currentUserData);
   const plan = isOwner ? "pro" : (project?.plan ?? "trial");
 
+  const { toast } = useToast();
+  const [downloadingSeoHead, setDownloadingSeoHead] = useState(false);
+
+  const downloadSeoHead = async () => {
+    setDownloadingSeoHead(true);
+    try {
+      const [metaRes, schemaRes] = await Promise.all([
+        fetch(`/api/projects/${id}/seo/meta-tags`, { credentials: "include" }),
+        fetch(`/api/projects/${id}/seo/schema`, { credentials: "include" }),
+      ]);
+      const metaData = metaRes.ok ? await metaRes.json() : null;
+      const schemaData = schemaRes.ok ? await schemaRes.json() : null;
+
+      const pages: any[] = metaData?.pages ?? [];
+      const schemas: any[] = schemaData?.schemas ?? [];
+
+      if (pages.length === 0 && schemas.length === 0) {
+        toast({ variant: "destructive", description: "Generate Meta Tags and Schema first, then export." });
+        return;
+      }
+
+      const sections: string[] = [];
+      sections.push("<!-- ============================================ -->");
+      sections.push("<!-- SEO HEAD - paste into your site's <head> -->");
+      sections.push("<!-- Meta tags are per-page (see comments); schema blocks are site-wide. -->");
+      sections.push("<!-- ============================================ -->");
+
+      if (pages.length > 0) {
+        sections.push("\n<!-- ── META TAGS (place each block on its matching page) ── -->");
+        for (const p of pages) {
+          sections.push(`<!-- ${p.pageName ?? "Page"} -->`);
+          sections.push(p.htmlSnippet ?? "");
+        }
+      }
+
+      if (schemas.length > 0) {
+        sections.push("\n<!-- ── SCHEMA MARKUP - JSON-LD (site-wide) ── -->");
+        for (const s of schemas) {
+          sections.push(`<!-- ${s.type ?? "Schema"} -->`);
+          sections.push(s.jsonLd ?? "");
+        }
+      }
+
+      const content = sections.filter((s) => s.trim().length > 0).join("\n") + "\n";
+      const blob = new Blob([content], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "seo-head.html";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast({ description: "seo-head.html downloaded" });
+    } catch (err) {
+      toast({ variant: "destructive", description: err instanceof Error ? err.message : "Export failed" });
+    } finally {
+      setDownloadingSeoHead(false);
+    }
+  };
+
   const handleTabChange = (tab: string) => {
     setLocation(`${window.location.pathname}?tab=${tab}`);
   };
@@ -1484,10 +1545,20 @@ export default function ProjectSeo() {
             Dominate traditional search and AI discovery engines (ChatGPT, Perplexity, Gemini).
           </p>
         </div>
-        <a href="https://search.google.com/search-console/" target="_blank" rel="noopener noreferrer"
-          className="hidden sm:flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-white/50 bg-white/5 border border-white/10 hover:bg-white/10 hover:text-white transition-all shadow-sm">
-          <ExternalLink className="w-3.5 h-3.5" /> Google Search Console
-        </a>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={downloadSeoHead}
+            disabled={downloadingSeoHead}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-black bg-[#00E676] hover:bg-[#00E676]/90 transition-all shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
+          >
+            <Download className="w-3.5 h-3.5" />
+            {downloadingSeoHead ? "Exporting..." : "Download SEO Head"}
+          </button>
+          <a href="https://search.google.com/search-console/" target="_blank" rel="noopener noreferrer"
+            className="hidden sm:flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-white/50 bg-white/5 border border-white/10 hover:bg-white/10 hover:text-white transition-all shadow-sm">
+            <ExternalLink className="w-3.5 h-3.5" /> Google Search Console
+          </a>
+        </div>
       </div>
 
       {/* Tabbed interface */}
