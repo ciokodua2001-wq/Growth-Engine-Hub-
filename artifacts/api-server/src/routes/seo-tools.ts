@@ -75,7 +75,7 @@ The article must:
 - Include a strong introduction that hooks the reader in the first 2 sentences
 - Have 4-6 H2 subheadings that include LSI (related) keywords
 - End with a clear call-to-action that fits ${businessName}'s business
-- Be written for humans first, search engines second — no keyword stuffing
+- Be written for humans first, search engines second - no keyword stuffing
 
 Return ONLY valid JSON (no markdown, no code fences):
 {
@@ -256,7 +256,7 @@ router.post(
 
 ${renderGroundingBlock(ctx)}
 
-Generate exactly 3 JSON-LD schema blocks for ${businessName} (website: ${websiteUrl}): Organization, WebSite, and the single most relevant third type for this business (e.g. LocalBusiness, SoftwareApplication, Product, or Service — pick one).
+Generate exactly 3 JSON-LD schema blocks for ${businessName} (website: ${websiteUrl}): Organization, WebSite, and the single most relevant third type for this business (e.g. LocalBusiness, SoftwareApplication, Product, or Service - pick one).
 
 For each schema provide one short installation note per platform (1 sentence max).
 
@@ -394,7 +394,7 @@ Return ONLY valid JSON (no markdown, no code fences):
           set: { xml, pageCount: pages.length, updatedAt: new Date() },
         });
 
-      // Use hardcoded canonical host — req.hostname returns "localhost" behind the proxy
+      // Use hardcoded canonical host - req.hostname returns "localhost" behind the proxy
       const canonicalHost = process.env["CANONICAL_HOST"] ?? "usegrowthforge.com";
       const sitemapUrl = `https://${canonicalHost}/api/sitemap/${id}/sitemap.xml`;
 
@@ -413,7 +413,7 @@ Return ONLY valid JSON (no markdown, no code fences):
 );
 
 /* ─────────────────────────────────────────────────────────────────────────
-   GET stored sitemap — authenticated, returns JSON with xml + sitemapUrl
+   GET stored sitemap - authenticated, returns JSON with xml + sitemapUrl
 ───────────────────────────────────────────────────────────────────────── */
 
 router.get("/projects/:id/seo/sitemap", async (req, res): Promise<void> => {
@@ -432,7 +432,7 @@ router.get("/projects/:id/seo/sitemap", async (req, res): Promise<void> => {
 });
 
 /* ─────────────────────────────────────────────────────────────────────────
-   Public sitemap endpoint — no auth required, served as application/xml
+   Public sitemap endpoint - no auth required, served as application/xml
    URL: GET /api/sitemap/:projectId/sitemap.xml
    Submit this URL directly to Google Search Console / Bing Webmaster Tools.
 ───────────────────────────────────────────────────────────────────────── */
@@ -490,6 +490,12 @@ router.post(
 
     const businessName = ctx.project.name ?? "GrowthForge";
     const canonicalHost = "usegrowthforge.com";
+    // The comparison page promotes the BUSINESS, so its CTAs must point at the
+    // business's own site, never GrowthForge's domain (unrelated to the visitor,
+    // and possibly not launched). This needs no access to the user's website -
+    // it is only an outbound link.
+    const rawSite = (ctx.project.websiteUrl ?? "").trim();
+    const siteUrl = (rawSite ? (/^https?:\/\//i.test(rawSite) ? rawSite : `https://${rawSite}`) : `https://${canonicalHost}`).replace(/\/$/, "");
 
     const prompt = `You are an elite SEO copywriter. Write a complete competitor comparison landing page for ${businessName} vs ${competitor}.
 
@@ -499,7 +505,7 @@ The page must be 900-1200 words total across all sections. Be specific about wha
 
 Return ONLY valid JSON (no markdown, no code fences):
 {
-  "title": "<page title: '${businessName} vs ${competitor}: [compelling angle]' — 50-60 chars>",
+  "title": "<page title: '${businessName} vs ${competitor}: [compelling angle]' - 50-60 chars>",
   "metaDescription": "<150-160 chars, includes both brand names and a benefit>",
   "hero": {
     "headline": "<H1: powerful comparison headline>",
@@ -511,7 +517,7 @@ Return ONLY valid JSON (no markdown, no code fences):
   },
   "whatCompetitorCant": {
     "heading": "What ${competitor} Can't Do",
-    "body": "<2-3 paragraphs on ${competitor}'s gaps — no competitor analysis, no campaign strategy, no [relevant features ${businessName} has]>",
+    "body": "<2-3 paragraphs on ${competitor}'s gaps - no competitor analysis, no campaign strategy, no [relevant features ${businessName} has]>",
     "bullets": ["<gap 1>", "<gap 2>", "<gap 3>", "<gap 4>"]
   },
   "whatWeDoInstead": {
@@ -531,7 +537,7 @@ Return ONLY valid JSON (no markdown, no code fences):
     ]
   },
   "cta": {
-    "headline": "<punchy CTA headline — max 10 words>",
+    "headline": "<punchy CTA headline - max 10 words>",
     "button": "<button text>",
     "subtext": "<1 sentence under the button>"
   }
@@ -556,7 +562,7 @@ Return ONLY valid JSON (no markdown, no code fences):
 
       // Build HTML from the structured content.
       // canonicalPageUrl goes inside the HTML <canonical> and og:url tags (always production).
-      // viewablePageUrl is returned to the frontend for the "View Page" button — in dev it uses
+      // viewablePageUrl is returned to the frontend for the "View Page" button - in dev it uses
       // the Replit dev domain so the link actually resolves; in prod it matches the canonical.
       const canonicalPageUrl = `https://${canonicalHost}/api/compare/${id}/${slug}`;
       const devDomain = process.env["REPLIT_DEV_DOMAIN"];
@@ -637,11 +643,11 @@ Return ONLY valid JSON (no markdown, no code fences):
 <body>
   <div style="border-bottom:1px solid rgba(255,255,255,0.08);padding:16px 24px">
     <div style="max-width:1100px;margin:0 auto;display:flex;align-items:center;justify-content:space-between">
-      <a href="https://${canonicalHost}" style="display:flex;align-items:center;gap:10px;font-weight:800;font-size:18px;color:#fff;text-decoration:none">
+      <a href="${esc(siteUrl)}" style="display:flex;align-items:center;gap:10px;font-weight:800;font-size:18px;color:#fff;text-decoration:none">
         <div style="width:28px;height:28px;border-radius:8px;background:rgba(0,230,118,0.2);display:flex;align-items:center;justify-content:center">⚡</div>
         ${esc(businessName)}
       </a>
-      <a href="https://${canonicalHost}/sign-up" style="padding:8px 20px;background:#00E676;color:#000;font-weight:700;border-radius:10px;font-size:14px">Try Free</a>
+      <a href="${esc(siteUrl)}" style="padding:8px 20px;background:#00E676;color:#000;font-weight:700;border-radius:10px;font-size:14px">Try Free</a>
     </div>
   </div>
 
@@ -676,7 +682,7 @@ Return ONLY valid JSON (no markdown, no code fences):
     </section>
 
     <section>
-      <h2 style="text-align:center;margin-bottom:24px">${esc(businessName)} vs ${esc(competitor)} — Side-by-Side</h2>
+      <h2 style="text-align:center;margin-bottom:24px">${esc(businessName)} vs ${esc(competitor)} - Side-by-Side</h2>
       <div class="card" style="padding:0;overflow:hidden">
         <table>
           <thead class="tbl-head">
@@ -693,7 +699,7 @@ Return ONLY valid JSON (no markdown, no code fences):
 
     <div class="cta-section">
       <h2>${esc(cta.headline) || `Ready to switch to ${esc(businessName)}?`}</h2>
-      <a href="https://${canonicalHost}/sign-up" class="cta-btn">${esc(cta.button) || "Start Free Trial"}</a>
+      <a href="${esc(siteUrl)}" class="cta-btn">${esc(cta.button) || "Start Free Trial"}</a>
       <p class="cta-sub">${esc(cta.subtext)}</p>
     </div>
   </main>
@@ -768,7 +774,7 @@ router.post(
     const businessName = ctx.project.name ?? "this business";
     const weekOf = new Date().toISOString().split("T")[0] ?? "today";
 
-    const prompt = `You are a personal SEO coach and watchdog for ${businessName}. Your job is to tell the business owner EXACTLY what to do this week to improve their search rankings — no fluff, no generalities.
+    const prompt = `You are a personal SEO coach and watchdog for ${businessName}. Your job is to tell the business owner EXACTLY what to do this week to improve their search rankings - no fluff, no generalities.
 
 ${renderGroundingBlock(ctx)}
 
@@ -777,15 +783,15 @@ ${doneItems}
 
 Today's date: ${weekOf}
 
-Generate a highly specific, actionable weekly SEO action plan. Be direct and personal — like a coach who knows their business. Tell them WHY each action matters in plain language, HOW to do it step by step, and what result to expect.
+Generate a highly specific, actionable weekly SEO action plan. Be direct and personal - like a coach who knows their business. Tell them WHY each action matters in plain language, HOW to do it step by step, and what result to expect.
 
-CRITICAL: Every action MUST include a "type" and "metadata" field so GrowthForge can execute it automatically for the user — no manual steps.
+CRITICAL: Every action MUST include a "type" and "metadata" field so GrowthForge can execute it automatically for the user - no manual steps.
 
 Return ONLY valid JSON (no markdown, no code fences):
 {
   "weekOf": "${weekOf}",
   "headline": "<motivating 1-sentence summary of this week's focus>",
-  "summary": "<2-3 sentence coach message to the business owner — personal, direct, encouraging>",
+  "summary": "<2-3 sentence coach message to the business owner - personal, direct, encouraging>",
   "progressNote": "<honest assessment of where they stand>",
   "actions": [
     {
@@ -807,7 +813,7 @@ Return ONLY valid JSON (no markdown, no code fences):
   ]
 }
 
-Type guide — pick the most specific type for each action:
+Type guide - pick the most specific type for each action:
 - "blog_post" → action involves writing/publishing a blog article (GrowthForge will generate it)
 - "comparison_page" → action involves creating a competitor comparison landing page (GrowthForge will build and publish it)
 - "meta_tags" → action involves updating meta titles or descriptions
@@ -819,7 +825,7 @@ Type guide — pick the most specific type for each action:
 
 Requirements:
 - 5-7 actions total, at least 2 marked CRITICAL
-- Every action must be specific to ${businessName} — no generic advice
+- Every action must be specific to ${businessName} - no generic advice
 - Mix quick wins (< 1 hour) with medium tasks (1-3 hours)
 - ALWAYS include at least one blog_post action and one comparison_page action if competitors are known
 - metadata fields not relevant to the type can be omitted`;
