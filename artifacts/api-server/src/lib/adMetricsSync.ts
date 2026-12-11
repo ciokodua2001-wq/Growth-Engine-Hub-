@@ -133,10 +133,12 @@ export async function syncGoogleMetrics(projectId: number): Promise<number> {
     metricsById[String(r.campaign?.id ?? "")] = r.metrics;
   }
 
-  const statusMap: Record<string, string> = {
-    ENABLED: "active",
-    PAUSED: "paused",
-    REMOVED: "completed",
+  // google-ads-api returns enums as NUMBERS, not GAQL enum names.
+  // CampaignStatus: 2=ENABLED, 3=PAUSED, 4=REMOVED.
+  const statusMap: Record<number, string> = {
+    2: "active",
+    3: "paused",
+    4: "completed",
   };
 
   let synced = 0;
@@ -154,11 +156,12 @@ export async function syncGoogleMetrics(projectId: number): Promise<number> {
     const cpc = Number(m?.average_cpc ?? 0) / 1_000_000;
     const roas = spent > 0 ? (conversions * 50) / spent : null;
 
-    const channelType = String(c?.advertising_channel_type ?? "");
+    // AdvertisingChannelType: 2=SEARCH, 3=DISPLAY, 6=VIDEO.
+    const channelType = Number(c?.advertising_channel_type ?? 0);
     const platform =
-      channelType === "SEARCH" ? "Google Search" :
-      channelType === "DISPLAY" ? "Google Display" :
-      channelType === "VIDEO" ? "YouTube" :
+      channelType === 2 ? "Google Search" :
+      channelType === 3 ? "Google Display" :
+      channelType === 6 ? "YouTube" :
       "Google";
 
     const budgetMicros = Number(row.campaign_budget?.amount_micros ?? 0);
@@ -169,7 +172,7 @@ export async function syncGoogleMetrics(projectId: number): Promise<number> {
       externalId,
       name: String(c?.name ?? "Unknown Campaign"),
       platform,
-      status: statusMap[String(c?.status ?? "")] ?? "draft",
+      status: statusMap[Number(c?.status ?? 0)] ?? "draft",
       spent: spent.toFixed(2),
       impressions: Math.round(impressions),
       clicks: Math.round(clicks),
