@@ -6,7 +6,7 @@
  * endpoints), applies deterministic, guardrail-bounded rules, and writes an
  * audit trail. It works for BOTH Google Ads and Meta Ads.
  *
- * Safety model (deliberately conservative — these are real ad accounts):
+ * Safety model (deliberately conservative - these are real ad accounts):
  *  - Global kill switch: AUTONOMOUS_OPTIMIZER_ENABLED !== "true" => no-op.
  *  - Mode: AUTONOMOUS_OPTIMIZER_MODE = "observe" (default) records only
  *    recommendations; "act" applies real status/budget mutations.
@@ -52,7 +52,8 @@ export type AutonomousAction =
   | "INCREASE_BUDGET"
   | "DECREASE_BUDGET"
   | "PAUSE"
-  | "RESUME";
+  | "RESUME"
+  | "SET_BUDGET";
 
 export interface Guardrails {
   /** Hard floor for any daily budget (USD). */
@@ -88,7 +89,7 @@ export interface CampaignSnapshot {
   id: number;
   projectId: number;
   externalId: string | null;
-  /** "google_ads" | "meta" — the platform discriminator on the campaigns table. */
+  /** "google_ads" | "meta" - the platform discriminator on the campaigns table. */
   source: string;
   status: string;
   budget: number | null;
@@ -133,7 +134,7 @@ export function computeBudgetStep(
 }
 
 /**
- * Deterministic decision engine (pure — no I/O).
+ * Deterministic decision engine (pure - no I/O).
  *
  * Rules, evaluated in priority order:
  *  1. Paused + historical performance => RESUME (recommendation-only, never
@@ -166,7 +167,7 @@ export function evaluateCampaign(
     if (hasHistoricalPerformance) {
       return {
         action: "RESUME",
-        reason: `paused campaign previously generated ${historicalConversions} conversions (spent $${historicalSpent.toFixed(2)}) — recommend resume for manual authorization`,
+        reason: `paused campaign previously generated ${historicalConversions} conversions (spent $${historicalSpent.toFixed(2)}) - recommend resume for manual authorization`,
         beforeBudget: budget,
         afterBudget: budget,
         beforeStatus: "paused",
@@ -194,9 +195,19 @@ export function evaluateCampaign(
     };
   }
   if (budget == null || budget <= 0) {
+    if (spent > 0) {
+      return {
+        action: "SET_BUDGET",
+        reason: `spent $${spent.toFixed(2)} with no daily budget configured - set one to bring this spend under guardrails`,
+        beforeBudget: budget,
+        afterBudget: budget,
+        beforeStatus: snapshot.status,
+        afterStatus: snapshot.status,
+      };
+    }
     return {
       action: "NOOP",
-      reason: "no daily budget configured",
+      reason: "no daily budget configured and no spend",
       beforeBudget: budget,
       afterBudget: budget,
       beforeStatus: snapshot.status,
@@ -345,7 +356,7 @@ async function applyMetaDecision(
     const after = decision.afterBudget;
     if (after == null || after <= 0) throw new Error("Budget decision has no valid target");
     const adSetId = await queryMetaAdSetId(accessToken, campaignId);
-    if (!adSetId) throw new Error("Meta ad set not found for campaign — cannot update budget");
+    if (!adSetId) throw new Error("Meta ad set not found for campaign - cannot update budget");
     await updateMetaAdSetBudget(accessToken, adSetId, dollarsToCents(after));
   }
 }
@@ -504,7 +515,8 @@ export async function runAutonomousCycle(): Promise<void> {
 
     // Observe mode (and RESUME, which is recommendation-only): record and move on.
     const isResume = decision.action === "RESUME";
-    if (!applyEnabled || isResume) {
+    const isSetBudget = decision.action === "SET_BUDGET";
+    if (!applyEnabled || isResume || isSetBudget) {
       await recordAutonomousAction({
         projectId: row.projectId,
         platform,
@@ -513,7 +525,7 @@ export async function runAutonomousCycle(): Promise<void> {
         action: decision.action,
         mode,
         before,
-        after: isResume ? { ...after, requiresAuthorization: true } : after,
+        after: isResume || isSetBudget ? { ...after, requiresAuthorization: true } : after,
         status: "success",
       });
       continue;
@@ -523,7 +535,7 @@ export async function runAutonomousCycle(): Promise<void> {
     if (!row.externalId) {
       logger.warn(
         { projectId: row.projectId, internalId: row.id },
-        "Autonomous optimizer: campaign has no external id — cannot apply",
+        "Autonomous optimizer: campaign has no external id - cannot apply",
       );
       continue;
     }
@@ -534,7 +546,7 @@ export async function runAutonomousCycle(): Promise<void> {
     if (!account) {
       logger.warn(
         { projectId: row.projectId, provider },
-        "Autonomous optimizer: no connected account — cannot apply",
+        "Autonomous optimizer: no connected account - cannot apply",
       );
       continue;
     }
