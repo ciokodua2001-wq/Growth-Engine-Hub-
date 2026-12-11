@@ -397,10 +397,12 @@ function parseCaptionOptions(body: Record<string, unknown>): { preset: CaptionPr
 }
 
 function assertCaptionsReviewable(video: { transcriptStatus?: string | null; dialogueTranscript?: unknown }): string | null {
-  const reviewed = (video.transcriptStatus === "ready" || video.transcriptStatus === "accepted")
-    && Array.isArray(video.dialogueTranscript)
-    && video.dialogueTranscript.length > 0;
-  if (!reviewed) return "Captions require a reviewed transcript. Transcribe the actual audio and review/correct the transcript (including timing) before exporting captions.";
+  // A reviewed/transcribed transcript (transcriptStatus ready|accepted) is
+  // preferred, but the caption preview is built from this same dialogueTranscript,
+  // so any timed dialogue is burnable. Require only that a timing array exists -
+  // otherwise the preview works while "Apply" 422s, which is what users hit.
+  const hasTranscript = Array.isArray(video.dialogueTranscript) && video.dialogueTranscript.length > 0;
+  if (!hasTranscript) return "Captions need a timed transcript. Generate the video's dialogue (or transcribe the audio) before exporting captions.";
   const UNCLEAR_RE = /\[(?:unclear|inaudible|mumbled|\?)\]/i;
   const unclearCount = (video.dialogueTranscript as Array<{ text?: string }>).filter(s => UNCLEAR_RE.test(s?.text ?? "")).length;
   if (unclearCount > 0) return `${unclearCount} caption segment(s) contain uncertain transcription (marked [unclear]). Open the caption editor, replay the audio, and correct or accept the wording before exporting.`;

@@ -726,7 +726,7 @@ const CaptionEditor = forwardRef<CaptionEditorHandle, Props>(function CaptionEdi
   }, [apiBase, localTranscript, invalidateExportCache]);
 
   // ── Post-render FFmpeg caption burn (no AI) ────────────────────────────────
-  const handleApplyCaptions = useCallback(async (opts?: { baseOverride?: number | null }): Promise<number | null> => {
+  const handleApplyCaptions = useCallback(async (opts?: { baseOverride?: number | null; autoDownload?: boolean }): Promise<number | null> => {
     if (exportBusy) return exportAssemblyId;
     // baseOverride lets the parent chain captions onto an assembly it applied
     // moments ago (e.g. a just-burned logo) without waiting for this component
@@ -757,6 +757,16 @@ const CaptionEditor = forwardRef<CaptionEditorHandle, Props>(function CaptionEdi
       // contains: a burn onto null starts from the untouched render, so it can
       // never carry a logo even if an earlier chain did.
       onExported?.({ assemblyId: payload.assemblyId, videoUrl: payload.url, baseAssemblyId: base });
+      // Deliver the file immediately so a single click yields the rendered
+      // captioned video (the user already saw the style in the preview).
+      if (opts?.autoDownload !== false) {
+        try {
+          const anchor = document.createElement("a");
+          anchor.href = `${apiBase}/assemblies/${payload.assemblyId}/download`;
+          anchor.download = `${title ?? "growthforge-video"}-captioned.mp4`;
+          anchor.click();
+        } catch { /* non-fatal - the Download button remains available */ }
+      }
       return payload.assemblyId as number;
     } catch (error) {
       setExportError(error instanceof Error ? error.message : "Caption export failed. Please try again.");
@@ -764,7 +774,7 @@ const CaptionEditor = forwardRef<CaptionEditorHandle, Props>(function CaptionEdi
     } finally {
       setExportBusy(false);
     }
-  }, [apiBase, baseAssemblyId, captionPreset, captionX, captionY, captionScale, exportBusy, exportUrl, exportAssemblyId, onExported]);
+  }, [apiBase, baseAssemblyId, captionPreset, captionX, captionY, captionScale, exportBusy, exportUrl, exportAssemblyId, onExported, title]);
 
   const handleDownload = useCallback(() => {
     if (!exportAssemblyId) return;

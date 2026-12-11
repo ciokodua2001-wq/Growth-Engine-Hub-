@@ -660,7 +660,7 @@ function RenderPanel({
         latest = id;
       }
       if (desired.captions && !overlays.captions) {
-        const id = await captionEditorRef.current?.applyCaptions({ baseOverride: latest });
+        const id = await captionEditorRef.current?.applyCaptions({ baseOverride: latest, autoDownload: false });
         if (id == null) throw new Error("Could not burn the captions. Check the caption panel for the reason and try again.");
         overlays = { logo: overlays.logo, captions: true };
         latest = id;
