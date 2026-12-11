@@ -63,6 +63,89 @@ router.get("/projects/:id/campaigns", async (req, res): Promise<void> => {
   })));
 });
 
+// ── AI Campaign Strategist ───────────────────────────────────────────────────
+// Day-one, grounded campaign opportunities derived from the business analysis.
+// Works WITHOUT a connected ad account. A short in-memory cache avoids
+// regenerating (and re-billing) on every page load; pass ?refresh=1 to force a
+// fresh plan. Recommendations are strictly grounded - no invented statistics,
+// audience sizes, forecasts, or expected returns.
+const strategistCache = new Map<number, { data: unknown; expiresAt: number }>();
+const STRATEGIST_TTL_MS = 30 * 60 * 1000;
+
+router.get("/projects/:id/campaigns/strategist", requireActiveSubscription, async (req, res): Promise<void> => {
+  const params = ListCampaignsParams.safeParse(req.params);
+  if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
+  const projectId = params.data.id;
+
+  if (!req.isPlatformOwner && !meetsMinPlan(req.project?.plan ?? "trial", "get-going")) {
+    res.status(403).json({ error: "AI Campaign Strategist is available on the Get-Going plan and higher." });
+    return;
+  }
+
+  const forceRefresh = String((req.query as Record<string, unknown>).refresh ?? "") === "1";
+  const cached = strategistCache.get(projectId);
+  if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+    res.json(cached.data);
+    return;
+  }
+
+  const ctx = await getGroundingContext(projectId);
+  if (!ctx) {
+    res.status(409).json({ error: "Run your business analysis first - the strategist needs your market context to recommend campaigns." });
+    return;
+  }
+
+  const businessName = ctx.project.name ?? "this business";
+  const prompt = `You are a senior growth marketing strategist for ${businessName}. Using ONLY the business context below, propose the 3 highest-leverage campaigns this business should run NOW. Every recommendation must be executable through a platform that can generate ad copy, social posts, email, and short video commercials.
+
+${renderGroundingBlock(ctx)}
+
+Return ONLY valid JSON (no markdown, no code fences):
+{
+  "strategicInsight": "<2-3 sentences: the single most important growth priority right now, grounded in the business context>",
+  "opportunities": [
+    {
+      "title": "<short punchy campaign name>",
+      "platform": "<Google Search | Meta Ads | YouTube | TikTok | Email>",
+      "campaignType": "<Lead generation | Customer acquisition | Awareness and consideration | Retention>",
+      "priority": "High | Medium | Low",
+      "description": "<1-2 sentences: who to target and what the campaign does>",
+      "suggestedBudgetMin": <integer USD per day, low end of a test range>,
+      "suggestedBudgetMax": <integer USD per day, high end of a test range>,
+      "primaryKpi": "<e.g. Cost per signup, Cost per lead, Click-through rate>",
+      "testDurationDays": <integer number of days>,
+      "funnelStage": "Awareness | Consideration | Conversion | Retention",
+      "creativeFormat": "<e.g. 15-second commercial, Product demonstration, Search ad copy, Carousel>",
+      "why": "<1-2 sentences grounded in the business context and competitors>"
+    }
+  ]
+}
+
+HARD RULES:
+- Ground EVERYTHING in the business context above. NEVER invent competitor statistics, audience sizes, conversion rates, revenue forecasts, ROI, or expected returns.
+- Budgets are SUGGESTED TEST RANGES (USD/day) only and are hypothetical - never imply guaranteed performance.
+- Exactly 3 opportunities, ordered by priority (High first); at least one must be High.
+- Recommend only channels this platform can execute: paid ad copy, social posts, email, short video commercials.`;
+
+  try {
+    const result = await generateJson<Record<string, unknown>>({
+      system: "You are a senior growth marketing strategist. Return only valid JSON. Ground every recommendation in the provided business context and never invent statistics, forecasts, or guaranteed returns.",
+      prompt,
+    });
+    const raw = result as { strategicInsight?: unknown; opportunities?: unknown };
+    const opportunities = Array.isArray(raw.opportunities) ? raw.opportunities : [];
+    const payload = {
+      strategicInsight: typeof raw.strategicInsight === "string" ? raw.strategicInsight : "",
+      opportunities,
+      generatedAt: new Date().toISOString(),
+    };
+    strategistCache.set(projectId, { data: payload, expiresAt: Date.now() + STRATEGIST_TTL_MS });
+    res.json(payload);
+  } catch {
+    res.status(502).json({ error: "Could not generate a campaign strategy right now. Please try again." });
+  }
+});
+
 // Autonomous optimizer decisions (recommendations + applied actions, cross-platform).
 router.get("/projects/:id/autonomous/decisions", async (req, res): Promise<void> => {
   const projectId = req.project!.id;
@@ -476,7 +559,7 @@ router.post("/projects/:id/reports", requireActiveSubscription, async (req, res)
       const insights = await generateJson<{ summary: string; recommendations: string }>({
         system:
           "You are a marketing performance analyst. Write a report summary and recommendations that are " +
-          "specific to the business described, referencing its real products/audience/positioning — not " +
+          "specific to the business described, referencing its real products/audience/positioning - not " +
           "generic marketing platitudes. Respond with ONLY a single JSON object, no prose.",
         prompt: `${renderGroundingBlock(ctx)}
 
@@ -550,7 +633,7 @@ async function classifyAgentIntent(
 
   const contextBlock = ctx
     ? renderGroundingBlock(ctx)
-    : "No business analysis has been run yet for this project — you do not have business context.";
+    : "No business analysis has been run yet for this project - you do not have business context.";
 
   try {
     const result = await generateJsonFast<AgentClassification>({
@@ -558,7 +641,7 @@ async function classifyAgentIntent(
         "You are Forge, the AI marketing assistant inside GrowthForge AI, a marketing OS that turns a business " +
         "website into a full AI marketing department. You chat naturally with the user AND can trigger content " +
         "generation actions. Classify the user's latest message into exactly one intent and respond as Forge " +
-        "would — friendly, concise, action-oriented. If the message is casual conversation, a question, or " +
+        "would - friendly, concise, action-oriented. If the message is casual conversation, a question, or " +
         "doesn't clearly request one of the actions below, use intent 'chat' and just answer/chat normally. " +
         "Respond with ONLY a single JSON object, no prose.",
       prompt: `Business context:
@@ -571,15 +654,15 @@ Latest user message: "${userMessage}"
 
 Available actions (only choose one of these if the user is clearly asking for it, otherwise use "chat"):
 - "competitors": discover/analyze competitors
-- "social_posts": write social media post(s) — infer platforms (linkedin/instagram/tiktok/x/facebook, default linkedin if unspecified) and how many per platform (default 2, cap 10)
-- "emails": write an email campaign — infer type (welcome/sales/nurture/reactivation, default welcome)
-- "videos": write video blueprint(s)/script(s) — infer count (default 3, cap 9) and type (promo/product/social, optional)
-- "ads": write ad creative(s) — infer platform (Meta/Google/LinkedIn/TikTok, default Meta) and count (default 3, cap 6)
+- "social_posts": write social media post(s) - infer platforms (linkedin/instagram/tiktok/x/facebook, default linkedin if unspecified) and how many per platform (default 2, cap 10)
+- "emails": write an email campaign - infer type (welcome/sales/nurture/reactivation, default welcome)
+- "videos": write video blueprint(s)/script(s) - infer count (default 3, cap 9) and type (promo/product/social, optional)
+- "ads": write ad creative(s) - infer platform (Meta/Google/LinkedIn/TikTok, default Meta) and count (default 3, cap 6)
 
 Return JSON:
 {
   "intent": "chat" | "competitors" | "social_posts" | "emails" | "videos" | "ads",
-  "responseMessage": "Forge's reply to the user. If intent is an action, WRITE THIS AS IF THE ACTION ALREADY SUCCEEDED (e.g. 'Done! I've written 6 LinkedIn posts...') — describe what was created and where to find it in the app (Social Media Hub / Email Marketing / Video Studio / Competitor Intelligence / Ad Creative Engine). If intent is 'chat', just write Forge's natural reply.",
+  "responseMessage": "Forge's reply to the user. If intent is an action, WRITE THIS AS IF THE ACTION ALREADY SUCCEEDED (e.g. 'Done! I've written 6 LinkedIn posts...') - describe what was created and where to find it in the app (Social Media Hub / Email Marketing / Video Studio / Competitor Intelligence / Ad Creative Engine). If intent is 'chat', just write Forge's natural reply.",
   "quotaAmount": integer (only meaningful if intent is an action: for social_posts this is platforms.length * perPlatform total posts; for competitors/emails/videos/ads this is 1),
   "socialParams": { "platforms": ["linkedin"], "perPlatform": 2 },
   "emailParams": { "type": "welcome" },
@@ -593,7 +676,7 @@ Only include the params object relevant to the chosen intent; you may omit or nu
     req.log.error({ err }, "Agent intent classification failed");
     return {
       intent: "chat",
-      responseMessage: "I had trouble processing that — could you try rephrasing?",
+      responseMessage: "I had trouble processing that - could you try rephrasing?",
       quotaAmount: 1,
     };
   }
@@ -705,7 +788,7 @@ router.post("/projects/:id/agent/chat", requireActiveSubscription, async (req, r
         responseContent = classification.responseMessage;
       } catch (err) {
         req.log.error({ err }, "Agent action generation failed");
-        responseContent = "I ran into an issue generating that just now — mind trying again in a moment?";
+        responseContent = "I ran into an issue generating that just now - mind trying again in a moment?";
       }
     }
   }
@@ -736,7 +819,7 @@ router.get("/projects/:id/agent/history", async (req, res): Promise<void> => {
   res.json(messages.map(m => ({ ...m, createdAt: m.createdAt.toISOString() })));
 });
 
-// AI Campaign Builder — generates coordinated multi-channel content from a single goal + theme
+// AI Campaign Builder - generates coordinated multi-channel content from a single goal + theme
 // Plan gate: Get-Going+ only. Quota: counts against social_posts, email_campaigns, and ads.
 router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (req, res): Promise<void> => {
   const params = ListCampaignsParams.safeParse(req.params);
@@ -766,7 +849,7 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
     return;
   }
 
-  const campaignPrompt = `Campaign goal: ${goal.trim()}. Campaign theme: "${theme.trim()}". Generate content that is part of this coordinated campaign — all pieces should feel unified with a consistent message and brand voice.`;
+  const campaignPrompt = `Campaign goal: ${goal.trim()}. Campaign theme: "${theme.trim()}". Generate content that is part of this coordinated campaign - all pieces should feel unified with a consistent message and brand voice.`;
 
   const SOCIAL_COUNT = 4;
   const EMAIL_COUNT = 1;

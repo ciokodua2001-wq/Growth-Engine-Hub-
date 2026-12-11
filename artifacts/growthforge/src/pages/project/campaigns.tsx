@@ -135,7 +135,7 @@ function GoogleAdsPanel({ projectId }: { projectId: number }) {
   if (loading) {
     return (
       <div className="mb-6 p-4 rounded-xl border border-border bg-card/50 flex items-center gap-3 text-muted-foreground text-sm">
-        <Loader2 className="h-4 w-4 animate-spin shrink-0" /> Checking Google Ads connection…
+        <Loader2 className="h-4 w-4 animate-spin shrink-0" /> Checking Google Ads connection...
       </div>
     );
   }
@@ -660,11 +660,11 @@ const CAMPAIGN_CHANNELS = [
   { id: "ads", label: "Ad Creatives", desc: "Meta ad copy & creatives (3 ads)" },
 ];
 
-function AICampaignBuilderModal({ projectId, onClose, onBuilt }: { projectId: number; onClose: () => void; onBuilt: () => void }) {
+function AICampaignBuilderModal({ projectId, onClose, onBuilt, initialGoal, initialTheme, initialChannels }: { projectId: number; onClose: () => void; onBuilt: () => void; initialGoal?: string; initialTheme?: string; initialChannels?: string[] }) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [goal, setGoal] = useState("Product Launch");
-  const [theme, setTheme] = useState("");
-  const [channels, setChannels] = useState<string[]>(["social", "email", "ads"]);
+  const [goal, setGoal] = useState(initialGoal ?? "Product Launch");
+  const [theme, setTheme] = useState(initialTheme ?? "");
+  const [channels, setChannels] = useState<string[]>(initialChannels ?? ["social", "email", "ads"]);
   const [isBuilding, setIsBuilding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CampaignBuilderResult | null>(null);
@@ -733,7 +733,7 @@ function AICampaignBuilderModal({ projectId, onClose, onBuilt }: { projectId: nu
               <div>
                 <label className="text-sm font-bold mb-2 block">Campaign Theme <span className="text-primary">*</span></label>
                 <input type="text" value={theme} onChange={e => setTheme(e.target.value)}
-                  placeholder='e.g. "Spring Sale — 30% off everything"'
+                  placeholder='e.g. "Spring Sale - 30% off everything"'
                   className="w-full bg-secondary border border-border rounded-xl px-4 py-2.5 text-sm placeholder-muted-foreground focus:outline-none focus:border-primary/40 transition-colors" />
                 <p className="text-xs text-muted-foreground mt-1.5">The central message that unifies all your campaign content</p>
               </div>
@@ -776,7 +776,7 @@ function AICampaignBuilderModal({ projectId, onClose, onBuilt }: { projectId: nu
                   <CheckCircle2 className="h-4 w-4 text-emerald-400" />
                   <span className="text-sm font-bold text-emerald-400">Campaign Created!</span>
                 </div>
-                <p className="text-xs text-muted-foreground">"{result.campaign.name}" — content is ready across your selected channels.</p>
+                <p className="text-xs text-muted-foreground">"{result.campaign.name}" - content is ready across your selected channels.</p>
               </div>
               {result.socialPosts.length > 0 && (
                 <div className="p-3 rounded-xl bg-secondary/50 border border-border">
@@ -817,7 +817,7 @@ function AICampaignBuilderModal({ projectId, onClose, onBuilt }: { projectId: nu
               </button>
               <button onClick={handleBuild} disabled={channels.length === 0 || isBuilding}
                 className="flex items-center gap-2 bg-primary hover:bg-primary/90 disabled:opacity-50 text-primary-foreground font-bold px-5 py-2.5 rounded-xl text-sm transition-colors">
-                {isBuilding ? <><Loader2 className="h-4 w-4 animate-spin" /> Building…</> : <><Wand2 className="h-4 w-4" /> Build Campaign</>}
+                {isBuilding ? <><Loader2 className="h-4 w-4 animate-spin" /> Building...</> : <><Wand2 className="h-4 w-4" /> Build Campaign</>}
               </button>
             </>
           )}
@@ -877,7 +877,7 @@ function parseDecision(d: AutonomousDecision) {
     if (after.reason) reason = after.reason;
     if (after.budget != null) budget = after.budget;
     if (after.requiresAuthorization === true) requiresAuthorization = true;
-  } catch { /* malformed JSON — keep defaults */ }
+  } catch { /* malformed JSON - keep defaults */ }
   return { action, reason, budget, isRecommendation, requiresAuthorization };
 }
 
@@ -905,7 +905,7 @@ function AutonomousDecisionsPanel({ projectId }: { projectId: number }) {
         </Link>
       </div>
       {isLoading ? (
-        <div className="text-sm text-muted-foreground flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</div>
+        <div className="text-sm text-muted-foreground flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Loading...</div>
       ) : decisions.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           No autonomous decisions yet. Enable Autonomous Mode in Settings and mark a connected campaign for optimization to see recommendations here.
@@ -940,12 +940,216 @@ function AutonomousDecisionsPanel({ projectId }: { projectId: number }) {
   );
 }
 
+// ── AI Campaign Strategist ──────────────────────────────────────────────────
+// Day-one, grounded campaign opportunities built from the business analysis.
+// Works WITHOUT a connected ad account, and every card turns into real campaign
+// assets via the AI Builder ("Build complete campaign").
+
+interface StrategistOpportunity {
+  title: string;
+  platform: string;
+  campaignType?: string;
+  priority?: string;
+  description: string;
+  suggestedBudgetMin?: number;
+  suggestedBudgetMax?: number;
+  primaryKpi?: string;
+  testDurationDays?: number;
+  funnelStage?: string;
+  creativeFormat?: string;
+  why?: string;
+}
+
+interface StrategistResponse {
+  strategicInsight?: string;
+  opportunities?: StrategistOpportunity[];
+  generatedAt?: string;
+}
+
+const PRIORITY_STYLES: Record<string, string> = {
+  high: "bg-red-500/10 text-red-400 border-red-500/20",
+  medium: "bg-amber-500/10 text-amber-400 border-amber-500/20",
+  low: "bg-slate-500/10 text-slate-300 border-slate-500/20",
+};
+
+// Map a strategist opportunity onto the AI Builder's goal/theme/channels so
+// "Build complete campaign" produces an actual campaign blueprint + assets.
+export function opportunityToBuilderSeed(opp: StrategistOpportunity): { goal: string; theme: string; channels: string[] } {
+  const platform = (opp.platform ?? "").toLowerCase();
+  const type = (opp.campaignType ?? "").toLowerCase();
+  const stage = (opp.funnelStage ?? "").toLowerCase();
+  const goal = /lead|signup|acquisition/.test(type) ? "Lead Generation"
+    : /retention/.test(type) || /retention/.test(stage) ? "Customer Retention"
+    : /awareness|consideration/.test(type) || /awareness|consideration/.test(stage) ? "Brand Awareness"
+    : "Product Launch";
+  const channels: string[] = [];
+  if (/meta|instagram|facebook|tiktok|social/.test(platform)) channels.push("social", "ads");
+  else if (/youtube|video/.test(platform)) channels.push("ads", "social");
+  else if (/email/.test(platform)) channels.push("email");
+  else channels.push("ads");
+  const theme = `${opp.title}${opp.description ? `: ${opp.description}` : ""}`.slice(0, 280);
+  return { goal, theme, channels: Array.from(new Set(channels)) };
+}
+
+function AICampaignStrategistPanel({ projectId, onBuild }: { projectId: number; onBuild: (opp: StrategistOpportunity) => void }) {
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery<StrategistResponse>({
+    queryKey: ["campaign-strategist", projectId],
+    queryFn: async () => {
+      const r = await fetch(`/api/projects/${projectId}/campaigns/strategist`, { credentials: "include" });
+      const j = (await r.json().catch(() => ({}))) as StrategistResponse & { error?: string };
+      if (!r.ok) throw new Error(j.error || "Could not load campaign strategy");
+      return j;
+    },
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const opportunities = data?.opportunities ?? [];
+  const needsAnalysis = isError && /analysis/i.test((error as Error)?.message ?? "");
+
+  const fmtBudget = (opp: StrategistOpportunity) => {
+    const lo = opp.suggestedBudgetMin;
+    const hi = opp.suggestedBudgetMax;
+    if (lo == null && hi == null) return null;
+    if (lo != null && hi != null && lo !== hi) return `$${lo}-${hi}/day`;
+    const val = lo ?? hi;
+    return val != null ? `$${val}/day` : null;
+  };
+
+  return (
+    <div className="p-5 rounded-xl bg-card border border-border mb-4">
+      <div className="flex items-start justify-between gap-3 mb-3">
+        <div>
+          <h2 className="font-bold flex items-center gap-2">
+            <Wand2 className="h-4 w-4 text-primary" /> AI Campaign Strategist
+          </h2>
+          <p className="text-xs text-muted-foreground mt-0.5">Personalized growth opportunities for your business</p>
+        </div>
+        <button
+          onClick={() => refetch()}
+          disabled={isFetching}
+          className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} /> Refresh
+        </button>
+      </div>
+
+      {isLoading ? (
+        <div className="text-sm text-muted-foreground flex items-center gap-2 py-6 justify-center">
+          <Loader2 className="h-4 w-4 animate-spin" /> Analyzing your business to find the highest-impact campaigns...
+        </div>
+      ) : needsAnalysis ? (
+        <div className="rounded-lg border border-amber-400/25 bg-amber-400/5 p-3 text-sm">
+          <p className="text-amber-100/90">Run your business analysis first - the strategist needs your market context to recommend campaigns.</p>
+          <Link href={`/projects/${projectId}/analysis`} className="inline-flex items-center gap-1 mt-2 text-xs font-semibold text-primary hover:underline">
+            Go to Analysis <ChevronRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+      ) : isError ? (
+        <div className="text-sm text-red-300 flex items-center justify-between gap-3">
+          <span className="flex items-center gap-1.5"><AlertCircle className="h-4 w-4 shrink-0" /> {(error as Error)?.message || "Could not load your campaign strategy."}</span>
+          <button onClick={() => refetch()} className="text-xs font-semibold text-foreground underline">Try again</button>
+        </div>
+      ) : opportunities.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No opportunities yet. Click Refresh to generate your campaign strategy.</p>
+      ) : (
+        <div className="space-y-4">
+          {data?.strategicInsight && (
+            <div className="rounded-lg border border-primary/20 bg-primary/5 p-3">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-primary mb-1">Strategic insight</p>
+              <p className="text-sm text-foreground/90 leading-relaxed">{data.strategicInsight}</p>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Recommended campaigns</p>
+            <span className="text-[10px] text-muted-foreground">{opportunities.length} opportunit{opportunities.length === 1 ? "y" : "ies"}</span>
+          </div>
+
+          {opportunities.map((opp, i) => {
+            const budget = fmtBudget(opp);
+            const pr = (opp.priority ?? "").toLowerCase();
+            return (
+              <div key={`${opp.title}-${i}`} className="rounded-xl border border-border p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-sm">{opp.title}</h3>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      {opp.platform}{opp.campaignType ? ` · ${opp.campaignType}` : ""}
+                    </p>
+                  </div>
+                  {opp.priority && (
+                    <span className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded border ${PRIORITY_STYLES[pr] ?? PRIORITY_STYLES.low}`}>
+                      {opp.priority} priority
+                    </span>
+                  )}
+                </div>
+
+                <p className="text-sm text-foreground/80 mt-2 leading-relaxed">{opp.description}</p>
+
+                <div className="grid grid-cols-2 gap-x-4 gap-y-2 mt-3">
+                  {budget && (
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Suggested test budget</p>
+                      <p className="text-sm font-bold">{budget}</p>
+                    </div>
+                  )}
+                  {opp.primaryKpi && (
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Primary KPI</p>
+                      <p className="text-sm font-bold">{opp.primaryKpi}</p>
+                    </div>
+                  )}
+                  {opp.testDurationDays != null && (
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Test duration</p>
+                      <p className="text-sm font-bold">{opp.testDurationDays} days</p>
+                    </div>
+                  )}
+                  {opp.funnelStage && (
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Funnel stage</p>
+                      <p className="text-sm font-bold">{opp.funnelStage}</p>
+                    </div>
+                  )}
+                  {opp.creativeFormat && (
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Creative format</p>
+                      <p className="text-sm font-bold">{opp.creativeFormat}</p>
+                    </div>
+                  )}
+                </div>
+
+                {opp.why && (
+                  <p className="text-xs text-muted-foreground mt-2 leading-relaxed"><span className="font-semibold text-foreground/70">Why:</span> {opp.why}</p>
+                )}
+
+                <button
+                  onClick={() => onBuild(opp)}
+                  className="mt-3 w-full flex items-center justify-center gap-2 bg-primary/15 hover:bg-primary/25 text-primary border border-primary/20 font-bold px-4 py-2.5 rounded-xl text-sm transition-colors"
+                >
+                  <Wand2 className="h-4 w-4" /> Build complete campaign
+                </button>
+              </div>
+            );
+          })}
+
+          <p className="text-[10px] text-muted-foreground/70 leading-relaxed">
+            Budgets are hypothetical suggested test ranges, not validated forecasts. GrowthForge never invents competitor statistics, audience sizes or expected returns.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function ProjectCampaigns() {
   const params = useParams<{ projectId: string }>();
   const projectId = parseInt(params.projectId, 10);
   const [showModal, setShowModal] = useState(false);
   const [showBuilder, setShowBuilder] = useState(false);
   const [showActivity, setShowActivity] = useState(false);
+  const [builderSeed, setBuilderSeed] = useState<{ goal: string; theme: string; channels: string[] } | null>(null);
   const queryClient = useQueryClient();
   const updateCampaign = useUpdateCampaign();
   const toggleAutonomous = (campaignId: number, value: boolean) => {
@@ -992,7 +1196,7 @@ export default function ProjectCampaigns() {
             <History className="h-4 w-4" /> Activity
           </button>
           <button
-            onClick={() => setShowBuilder(true)}
+            onClick={() => { setBuilderSeed(null); setShowBuilder(true); }}
             className="flex items-center gap-2 bg-primary/15 hover:bg-primary/25 text-primary border border-primary/20 font-bold px-4 py-2.5 rounded-xl text-sm transition-colors"
           >
             <Wand2 className="h-4 w-4" /> AI Builder
@@ -1006,7 +1210,10 @@ export default function ProjectCampaigns() {
         </div>
       </div>
 
-      <AutonomousDecisionsPanel projectId={projectId} />
+      <AICampaignStrategistPanel
+        projectId={projectId}
+        onBuild={(opp) => { setBuilderSeed(opportunityToBuilderSeed(opp)); setShowBuilder(true); }}
+      />
 
       <GoogleAdsPanel projectId={projectId} />
       <MetaAdsPanel projectId={projectId} />
@@ -1051,11 +1258,11 @@ export default function ProjectCampaigns() {
 
                 <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
                   {[
-                    { label: "Impressions", value: campaign.impressions?.toLocaleString() ?? "—" },
-                    { label: "Clicks",      value: campaign.clicks?.toLocaleString() ?? "—" },
-                    { label: "Conversions", value: campaign.conversions?.toLocaleString() ?? "—" },
-                    { label: "CTR",         value: campaign.ctr != null ? `${Number(campaign.ctr).toFixed(2)}%` : "—" },
-                    { label: "CPC",         value: campaign.cpc != null ? `$${Number(campaign.cpc).toFixed(2)}` : "—" },
+                    { label: "Impressions", value: campaign.impressions?.toLocaleString() ?? "-" },
+                    { label: "Clicks",      value: campaign.clicks?.toLocaleString() ?? "-" },
+                    { label: "Conversions", value: campaign.conversions?.toLocaleString() ?? "-" },
+                    { label: "CTR",         value: campaign.ctr != null ? `${Number(campaign.ctr).toFixed(2)}%` : "-" },
+                    { label: "CPC",         value: campaign.cpc != null ? `$${Number(campaign.cpc).toFixed(2)}` : "-" },
                   ].map(({ label, value }) => (
                     <div key={label} className="text-center">
                       <div className="text-base font-bold">{value}</div>
@@ -1086,7 +1293,7 @@ export default function ProjectCampaigns() {
                         <Bot className="h-3.5 w-3.5 text-primary" /> Autonomous optimization
                       </div>
                       <div className="text-xs text-muted-foreground mt-0.5">
-                        {campaign.autonomousOptimization ? "AI adjusts budget/status within guardrails" : "Off — you control all changes"}
+                        {campaign.autonomousOptimization ? "AI adjusts budget/status within guardrails" : "Off - you control all changes"}
                       </div>
                     </div>
                     <button
@@ -1136,10 +1343,14 @@ export default function ProjectCampaigns() {
           canUseBuilder ? (
             <AICampaignBuilderModal
               projectId={projectId}
-              onClose={() => setShowBuilder(false)}
+              initialGoal={builderSeed?.goal}
+              initialTheme={builderSeed?.theme}
+              initialChannels={builderSeed?.channels}
+              onClose={() => { setShowBuilder(false); setBuilderSeed(null); }}
               onBuilt={() => {
                 void queryClient.invalidateQueries({ queryKey: getListCampaignsQueryKey(projectId) });
                 setShowBuilder(false);
+                setBuilderSeed(null);
               }}
             />
           ) : (
