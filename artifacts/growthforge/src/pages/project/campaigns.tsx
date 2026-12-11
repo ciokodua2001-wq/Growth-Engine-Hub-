@@ -871,6 +871,14 @@ interface StrategistResponse {
   generatedAt?: string;
 }
 
+interface PublishSeed {
+  name?: string;
+  budget?: string | number;
+  finalUrl?: string;
+  headline?: string;
+  description?: string;
+}
+
 const PRIORITY_STYLES: Record<string, string> = {
   high: "bg-red-500/10 text-red-400 border-red-500/20",
   medium: "bg-amber-500/10 text-amber-400 border-amber-500/20",
@@ -1071,6 +1079,51 @@ export default function ProjectCampaigns() {
   const trialLocked = isTrialPlan(project?.plan, currentUser);
   const canUseBuilder = meetsMinPlanClient(project?.plan, "get-going", currentUser);
 
+  // Publish handoff: take an AI-built campaign straight into the Google/Meta
+  // validate/publish modals, pre-filled with its generated creative.
+  const [publishTarget, setPublishTarget] = useState<{ platform: "google" | "meta"; seed: PublishSeed } | null>(null);
+  const googleStatusQuery = useQuery<{ connected: boolean }>({
+    queryKey: ["google-ads-status", projectId],
+    queryFn: async () => {
+      const r = await fetch(`/api/projects/${projectId}/google-ads/status`, { credentials: "include" });
+      if (!r.ok) throw new Error("status");
+      return r.json();
+    },
+    refetchOnWindowFocus: false,
+  });
+  const metaStatusQuery = useQuery<{ connected: boolean }>({
+    queryKey: ["meta-ads-status", projectId],
+    queryFn: async () => {
+      const r = await fetch(`/api/projects/${projectId}/meta-ads/status`, { credentials: "include" });
+      if (!r.ok) throw new Error("status");
+      return r.json();
+    },
+    refetchOnWindowFocus: false,
+  });
+  const adCreativesQuery = useQuery<Array<{ headline: string; description?: string | null }>>({
+    queryKey: ["ads", projectId],
+    queryFn: async () => {
+      const r = await fetch(`/api/projects/${projectId}/ads`, { credentials: "include" });
+      if (!r.ok) return [];
+      return r.json();
+    },
+    refetchOnWindowFocus: false,
+  });
+  const openPublisher = (platform: "google" | "meta", campaign: { name: string }) => {
+    const ad = adCreativesQuery.data?.[0];
+    const headlineMax = platform === "google" ? 30 : 25;
+    const descriptionMax = platform === "google" ? 90 : 125;
+    setPublishTarget({
+      platform,
+      seed: {
+        name: campaign.name.slice(0, 120),
+        finalUrl: project?.websiteUrl ?? "",
+        headline: (ad?.headline ?? "").slice(0, headlineMax),
+        description: (ad?.description ?? "").slice(0, descriptionMax),
+      },
+    });
+  };
+
   if (trialLocked) {
     return (
       <div className="p-4 sm:p-6 md:p-8 w-full">
@@ -1162,11 +1215,24 @@ export default function ProjectCampaigns() {
                 </div>
 
                 {(campaign as { source?: string }).source === "ai_builder" && (
-                  <div className="flex flex-wrap items-center gap-3 mb-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2 mb-3 text-xs">
                     <span className="text-muted-foreground">Generated content:</span>
                     <Link href={`/projects/${projectId}/social`} className="text-primary hover:underline">Social posts</Link>
                     <Link href={`/projects/${projectId}/ads`} className="text-primary hover:underline">Ad creatives</Link>
                     <Link href={`/projects/${projectId}/email`} className="text-primary hover:underline">Email</Link>
+                    <span className="text-muted-foreground/40">·</span>
+                    <button
+                      onClick={() => openPublisher("google", campaign)}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#4285F4]/30 bg-[#4285F4]/10 text-[#4285F4] font-semibold hover:bg-[#4285F4]/20 transition-colors"
+                    >
+                      <Send className="h-3.5 w-3.5" /> Publish to Google Ads
+                    </button>
+                    <button
+                      onClick={() => openPublisher("meta", campaign)}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#1877F2]/30 bg-[#1877F2]/10 text-[#1877F2] font-semibold hover:bg-[#1877F2]/20 transition-colors"
+                    >
+                      <Send className="h-3.5 w-3.5" /> Publish to Meta Ads
+                    </button>
                   </div>
                 )}
                 <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
@@ -1248,6 +1314,24 @@ export default function ProjectCampaigns() {
           </button>
         </div>
       )}
+
+      {publishTarget && (publishTarget.platform === "google" ? (
+        <PublishGoogleAdsModal
+          projectId={projectId}
+          isConnected={!!googleStatusQuery.data?.connected}
+          initial={publishTarget.seed}
+          onClose={() => setPublishTarget(null)}
+          onPublished={() => void queryClient.invalidateQueries({ queryKey: getListCampaignsQueryKey(projectId) })}
+        />
+      ) : (
+        <PublishMetaAdsModal
+          projectId={projectId}
+          isConnected={!!metaStatusQuery.data?.connected}
+          initial={publishTarget.seed}
+          onClose={() => setPublishTarget(null)}
+          onPublished={() => void queryClient.invalidateQueries({ queryKey: getListCampaignsQueryKey(projectId) })}
+        />
+      ))}
 
       {showModal && <NewCampaignModal projectId={projectId} onClose={() => setShowModal(false)} />}
       {showActivity && <AuditHistoryModal projectId={projectId} onClose={() => setShowActivity(false)} />}

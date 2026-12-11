@@ -19,18 +19,19 @@ interface AdPlatformAction {
 
 // ── Publish / Validate Modal ──────────────────────────────────────────────────
 
-export function PublishGoogleAdsModal({ projectId, isConnected, onClose, onPublished }: {
+export function PublishGoogleAdsModal({ projectId, isConnected, onClose, onPublished, initial }: {
   projectId: number;
   isConnected: boolean;
   onClose: () => void;
   onPublished: () => void;
+  initial?: { name?: string; budget?: string | number; finalUrl?: string; headline?: string; description?: string };
 }) {
   const { toast } = useToast();
-  const [name, setName] = useState("");
-  const [budget, setBudget] = useState("");
-  const [finalUrl, setFinalUrl] = useState("");
-  const [headline, setHeadline] = useState("");
-  const [description, setDescription] = useState("");
+  const [name, setName] = useState(initial?.name ?? "");
+  const [budget, setBudget] = useState(initial?.budget != null ? String(initial.budget) : "");
+  const [finalUrl, setFinalUrl] = useState(initial?.finalUrl ?? "");
+  const [headline, setHeadline] = useState(initial?.headline ?? "");
+  const [description, setDescription] = useState(initial?.description ?? "");
 
   const submitMutation = useMutation({
     mutationFn: async (validateOnly: boolean) => {
