@@ -51,7 +51,7 @@ export async function syncGoogleMetrics(projectId: number): Promise<number> {
     throw new Error("GOOGLE_ADS_DEVELOPER_TOKEN not configured");
   }
   if (!account.refreshToken) {
-    throw new Error("No refresh token — please reconnect your Google Ads account.");
+    throw new Error("No refresh token - please reconnect your Google Ads account.");
   }
 
   // Auto-discover customer ID if missing.
@@ -104,6 +104,10 @@ export async function syncGoogleMetrics(projectId: number): Promise<number> {
   `);
 
   // Historical (365-day) performance as a fallback for paused/idle campaigns.
+  // GAQL has no LAST_365_DAYS literal - Google rejects `DURING LAST_365_DAYS`
+  // with INVALID_VALUE_WITH_DURING_OPERATOR - so use an explicit BETWEEN range.
+  const histEnd = new Date().toISOString().slice(0, 10);
+  const histStart = new Date(Date.now() - 364 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const historicalRows = await customer.query(`
     SELECT
       campaign.id,
@@ -114,7 +118,7 @@ export async function syncGoogleMetrics(projectId: number): Promise<number> {
       metrics.ctr,
       metrics.average_cpc
     FROM campaign
-    WHERE segments.date DURING LAST_365_DAYS
+    WHERE segments.date BETWEEN '${histStart}' AND '${histEnd}'
       AND campaign.status != REMOVED
     ORDER BY metrics.impressions DESC
     LIMIT 500
@@ -245,7 +249,7 @@ export async function syncMetaMetrics(projectId: number): Promise<number> {
   if (!recentInsightsRes.ok) throw new Error(`Insights fetch failed: ${await recentInsightsRes.text()}`);
   const recentInsightsData = (await recentInsightsRes.json()) as { data?: MetaInsight[] };
 
-  // All-time (maximum) insights — historical performance incl. paused campaigns.
+  // All-time (maximum) insights - historical performance incl. paused campaigns.
   const lifetimeInsightsUrl = new URL(`${META_GRAPH}/${account.customerId}/insights`);
   lifetimeInsightsUrl.searchParams.set("level", "campaign");
   lifetimeInsightsUrl.searchParams.set("fields", "campaign_id,campaign_name,impressions,clicks,spend,ctr,cpc,actions");
