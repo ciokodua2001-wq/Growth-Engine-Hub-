@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Loader2, X, Send, Pause, Play, History, DollarSign, CheckCircle2, AlertCircle, ShieldCheck } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
@@ -65,6 +65,31 @@ export function PublishMetaAdsModal({ projectId, isConnected, onClose, onPublish
     onError: (err) => toast({ title: "Validation failed", description: String(err), variant: "destructive" }),
   });
 
+  const refineMutation = useMutation({
+    mutationFn: async () => {
+      const r = await fetch(`/api/projects/${projectId}/ads/platform-copy`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ platform: "meta", context: name }),
+      });
+      const d = await r.json() as { error?: string; headline?: string; description?: string };
+      if (!r.ok) throw new Error(d.error ?? "Could not generate ad copy");
+      return d;
+    },
+    onSuccess: (d) => {
+      if (d.headline) setHeadline(d.headline);
+      if (d.description) setDescription(d.description);
+    },
+    onError: (err) => toast({ title: "Could not auto-fit copy", description: String(err), variant: "destructive" }),
+  });
+
+  // Auto-fit once when opened from the AI-built campaign handoff.
+  useEffect(() => {
+    if (initial?.headline || initial?.description) refineMutation.mutate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const canSubmit = name.trim() && Number(budget) > 0 && finalUrl.trim() && headline.trim() && description.trim();
 
   return (
@@ -98,6 +123,16 @@ export function PublishMetaAdsModal({ projectId, isConnected, onClose, onPublish
           <Field label="Landing page URL">
             <input value={finalUrl} onChange={(e) => setFinalUrl(e.target.value)} placeholder="https://example.com" className={inputCls} />
           </Field>
+          <div className="flex items-center justify-end -mt-1">
+            <button
+              type="button"
+              onClick={() => refineMutation.mutate()}
+              disabled={refineMutation.isPending}
+              className="flex items-center gap-1 text-xs font-semibold text-primary hover:underline disabled:opacity-50"
+            >
+              {refineMutation.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <span>✨</span>} Auto-fit copy to limits
+            </button>
+          </div>
           <Field label={`Headline / link title (${headline.length}/25)`}>
             <input value={headline} onChange={(e) => setHeadline(e.target.value)} placeholder="25 characters max" maxLength={25} className={inputCls} />
           </Field>

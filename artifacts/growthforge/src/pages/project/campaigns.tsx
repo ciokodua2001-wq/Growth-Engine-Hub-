@@ -879,6 +879,14 @@ interface PublishSeed {
   description?: string;
 }
 
+function truncateAtWord(text: string | null | undefined, max: number): string {
+  const t = (text ?? "").trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const lastSpace = cut.lastIndexOf(" ");
+  return (lastSpace > 0 ? cut.slice(0, lastSpace) : cut).replace(/[.,;:!?-]+$/, "").trim();
+}
+
 const PRIORITY_STYLES: Record<string, string> = {
   high: "bg-red-500/10 text-red-400 border-red-500/20",
   medium: "bg-amber-500/10 text-amber-400 border-amber-500/20",
@@ -1118,8 +1126,8 @@ export default function ProjectCampaigns() {
       seed: {
         name: campaign.name.slice(0, 120),
         finalUrl: project?.websiteUrl ?? "",
-        headline: (ad?.headline ?? "").slice(0, headlineMax),
-        description: (ad?.description ?? "").slice(0, descriptionMax),
+        headline: truncateAtWord(ad?.headline, headlineMax),
+        description: truncateAtWord(ad?.description, descriptionMax),
       },
     });
   };

@@ -146,6 +146,57 @@ HARD RULES:
   }
 });
 
+// Generate ad copy written to a platform's exact character limits (complete
+// phrases, never mid-word cuts) so the publish handoff pre-fills ready-to-run
+// copy instead of slicing a longer headline.
+function fitToLimit(text: string, max: number): string {
+  const t = (text ?? "").trim().replace(/\s+/g, " ");
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const lastSpace = cut.lastIndexOf(" ");
+  return (lastSpace > 0 ? cut.slice(0, lastSpace) : cut).replace(/[.,;:!?-]+$/, "").trim();
+}
+
+router.post("/projects/:id/ads/platform-copy", requireActiveSubscription, async (req, res): Promise<void> => {
+  const params = ListCampaignsParams.safeParse(req.params);
+  if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
+  const projectId = params.data.id;
+  const body = (req.body ?? {}) as { platform?: unknown; context?: unknown };
+  const platform = body.platform === "meta" ? "meta" : "google";
+  const context = typeof body.context === "string" ? body.context.trim().slice(0, 300) : "";
+  const hMax = platform === "google" ? 30 : 25;
+  const dMax = platform === "google" ? 90 : 125;
+
+  const ctx = await getGroundingContext(projectId);
+  if (!ctx) { res.status(409).json({ error: "Complete your business analysis first - ad copy needs your market context." }); return; }
+
+  const platformLabel = platform === "google" ? "Google Search" : "Meta Ads";
+  const prompt = `Write ONE high-converting ${platformLabel} ad for ${ctx.project.name}, grounded in the business context below${context ? `, for this campaign: "${context}"` : ""}.
+
+${renderGroundingBlock(ctx)}
+
+Return ONLY valid JSON:
+{ "headline": "a COMPLETE punchy phrase, ${hMax} characters or fewer", "description": "a COMPLETE sentence or two, ${dMax} characters or fewer" }
+
+HARD RULES:
+- headline MUST be ${hMax} characters or fewer; description MUST be ${dMax} characters or fewer.
+- Never truncate mid-word and never end on a dangling word. Write copy that fits the limit naturally.
+- No surrounding quotes, no ellipsis, no emojis.`;
+
+  try {
+    const result = await generateJson<{ headline?: unknown; description?: unknown }>({
+      system: "You write ad copy that fits exact character limits with complete phrases. Return only valid JSON.",
+      prompt,
+    });
+    const headline = fitToLimit(typeof result.headline === "string" ? result.headline : "", hMax);
+    const description = fitToLimit(typeof result.description === "string" ? result.description : "", dMax);
+    if (!headline) { res.status(502).json({ error: "Could not generate ad copy. Please try again." }); return; }
+    res.json({ headline, description });
+  } catch {
+    res.status(502).json({ error: "Could not generate ad copy. Please try again." });
+  }
+});
+
 // Autonomous optimizer decisions (recommendations + applied actions, cross-platform).
 router.get("/projects/:id/autonomous/decisions", async (req, res): Promise<void> => {
   const projectId = req.project!.id;
