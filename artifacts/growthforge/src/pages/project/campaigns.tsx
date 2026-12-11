@@ -40,6 +40,34 @@ interface AdStatus {
   account: { customerId: string | null; accountName: string | null; accountEmail: string | null; lastSyncAt: string | null } | null;
 }
 
+function ConnectGoogleAdsGuide({ onClose, onStart }: { onClose: () => void; onStart: () => void }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={onClose}>
+      <div className="w-full max-w-md p-6 rounded-2xl bg-card border border-border" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="font-bold text-lg">Connect Google Ads</h3>
+          <button onClick={onClose} className="text-muted-foreground hover:text-white transition-colors"><X className="h-5 w-5" /></button>
+        </div>
+        <div className="space-y-3">
+          <div className="p-3 rounded-xl bg-[#4285F4]/10 border border-[#4285F4]/20 text-sm">
+            <p className="font-semibold text-[#4285F4]">Next, Google will ask you to choose an account.</p>
+            <p className="mt-1 text-foreground/90">Pick the Google account you use to sign in to <strong>Google Ads</strong> (ads.google.com) - the one that manages your ad campaigns.</p>
+          </div>
+          <ol className="space-y-2 text-xs text-muted-foreground list-decimal list-inside">
+            <li>This is <strong className="text-foreground/80">not</strong> your GrowthForge login - it's your Google account.</li>
+            <li>It must have a Google Ads account (a 10-digit Customer ID). If you've never run ads before, create the account at ads.google.com first.</li>
+            <li>After you authorize, we'll ask for that 10-digit Customer ID so we publish to the right account.</li>
+          </ol>
+        </div>
+        <div className="mt-5 flex items-center gap-3">
+          <button onClick={onClose} className="flex-1 py-3 rounded-xl bg-secondary hover:bg-secondary/80 border border-border font-bold text-sm transition-colors">Cancel</button>
+          <button onClick={onStart} className="flex-1 py-3 rounded-xl bg-[#4285F4] hover:bg-[#4285F4]/90 text-white font-bold text-sm transition-colors">Continue to Google</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function GoogleAdsPanel({ projectId }: { projectId: number }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -109,6 +137,7 @@ function GoogleAdsPanel({ projectId }: { projectId: number }) {
   });
 
   const [showPublish, setShowPublish] = useState(false);
+  const [showConnectGuide, setShowConnectGuide] = useState(false);
   const [customerIdInput, setCustomerIdInput] = useState("");
   const setCustomerIdMutation = useMutation({
     mutationFn: async (cid: string) => {
@@ -293,7 +322,7 @@ function GoogleAdsPanel({ projectId }: { projectId: number }) {
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <button
-          onClick={() => connectMutation.mutate()}
+          onClick={() => setShowConnectGuide(true)}
           disabled={connectMutation.isPending}
           className="flex-1 min-w-[200px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#4285F4] hover:bg-[#4285F4]/90 text-white text-sm font-bold transition-colors disabled:opacity-50"
         >
@@ -317,6 +346,12 @@ function GoogleAdsPanel({ projectId }: { projectId: number }) {
             void queryClient.invalidateQueries({ queryKey: getListCampaignsQueryKey(projectId) });
             statusQuery.refetch();
           }}
+        />
+      )}
+      {showConnectGuide && (
+        <ConnectGoogleAdsGuide
+          onClose={() => setShowConnectGuide(false)}
+          onStart={() => { setShowConnectGuide(false); connectMutation.mutate(); }}
         />
       )}
     </div>
