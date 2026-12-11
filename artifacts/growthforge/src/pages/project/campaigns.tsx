@@ -776,25 +776,34 @@ function AICampaignBuilderModal({ projectId, onClose, onBuilt, initialGoal, init
                   <CheckCircle2 className="h-4 w-4 text-emerald-400" />
                   <span className="text-sm font-bold text-emerald-400">Campaign Created!</span>
                 </div>
-                <p className="text-xs text-muted-foreground">"{result.campaign.name}" - content is ready across your selected channels.</p>
+                <p className="text-xs text-muted-foreground">"{result.campaign.name}" - content is ready. Open the hubs below to view and edit every asset.</p>
               </div>
               {result.socialPosts.length > 0 && (
-                <div className="p-3 rounded-xl bg-secondary/50 border border-border">
-                  <p className="text-xs font-bold mb-1">{result.socialPosts.length} Social Posts →  Social Media Hub</p>
-                  <p className="text-xs text-muted-foreground line-clamp-2">{result.socialPosts[0]?.caption}</p>
-                </div>
+                <Link href={`/projects/${projectId}/social`} className="block p-3 rounded-xl bg-secondary/50 border border-border hover:border-primary/40 hover:bg-secondary transition-colors">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-bold">{result.socialPosts.length} Social Posts → Social Media</p>
+                    <span className="text-xs font-semibold text-primary">View →</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground line-clamp-2 mt-1">{result.socialPosts[0]?.caption}</p>
+                </Link>
               )}
               {result.emails.length > 0 && (
-                <div className="p-3 rounded-xl bg-secondary/50 border border-border">
-                  <p className="text-xs font-bold mb-1">Email Campaign → Email Marketing</p>
-                  <p className="text-xs text-muted-foreground">{result.emails[0]?.subject}</p>
-                </div>
+                <Link href={`/projects/${projectId}/email`} className="block p-3 rounded-xl bg-secondary/50 border border-border hover:border-primary/40 hover:bg-secondary transition-colors">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-bold">Email Campaign → Email Marketing</p>
+                    <span className="text-xs font-semibold text-primary">View →</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">{result.emails[0]?.subject}</p>
+                </Link>
               )}
               {result.ads.length > 0 && (
-                <div className="p-3 rounded-xl bg-secondary/50 border border-border">
-                  <p className="text-xs font-bold mb-1">{result.ads.length} Ad Creatives → Ad Studio</p>
-                  <p className="text-xs text-muted-foreground">{result.ads[0]?.headline}</p>
-                </div>
+                <Link href={`/projects/${projectId}/ads`} className="block p-3 rounded-xl bg-secondary/50 border border-border hover:border-primary/40 hover:bg-secondary transition-colors">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-bold">{result.ads.length} Ad Creatives → Ad Studio</p>
+                    <span className="text-xs font-semibold text-primary">View →</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">{result.ads[0]?.headline}</p>
+                </Link>
               )}
             </div>
           )}
@@ -1067,7 +1076,7 @@ export default function ProjectCampaigns() {
       <div className="p-4 sm:p-6 md:p-8 w-full">
         <div className="mb-8">
           <h1 className="text-3xl font-black tracking-tight">Campaign Manager</h1>
-          <p className="text-muted-foreground mt-1">AI-managed campaigns with autonomous optimization</p>
+          <p className="text-muted-foreground mt-1">AI campaign strategist, builder and optimizer</p>
         </div>
         <TrialGate
           featureName="Campaign Manager"
@@ -1082,7 +1091,7 @@ export default function ProjectCampaigns() {
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 mb-6">
         <div>
           <h1 className="text-3xl font-black tracking-tight">Campaign Manager</h1>
-          <p className="text-muted-foreground mt-1">AI-managed campaigns with autonomous optimization</p>
+          <p className="text-muted-foreground mt-1">AI campaign strategist, builder and optimizer</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap justify-end">
           <button
@@ -1152,6 +1161,14 @@ export default function ProjectCampaigns() {
                   )}
                 </div>
 
+                {(campaign as { source?: string }).source === "ai_builder" && (
+                  <div className="flex flex-wrap items-center gap-3 mb-3 text-xs">
+                    <span className="text-muted-foreground">Generated content:</span>
+                    <Link href={`/projects/${projectId}/social`} className="text-primary hover:underline">Social posts</Link>
+                    <Link href={`/projects/${projectId}/ads`} className="text-primary hover:underline">Ad creatives</Link>
+                    <Link href={`/projects/${projectId}/email`} className="text-primary hover:underline">Email</Link>
+                  </div>
+                )}
                 <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
                   {[
                     { label: "Impressions", value: campaign.impressions?.toLocaleString() ?? "-" },
