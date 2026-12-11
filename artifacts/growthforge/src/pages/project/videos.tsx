@@ -441,6 +441,9 @@ function RenderPanel({
   const [refineInstruction, setRefineInstruction] = useState("");
   const [refineBusy, setRefineBusy] = useState(false);
   const [refineError, setRefineError] = useState<string | null>(null);
+  // Launch flag: hide the "Refine a part" segment-editor for now. Flip to true
+  // to bring it back - the handler/state below are intentionally kept intact.
+  const SHOW_REFINE_SECTION = false;
   // Latest post-render assembly id, so caption + logo can be chained onto the
   // same completed render (logo then captions, or captions then logo) without
   // ever re-rendering media or calling a model.
@@ -824,7 +827,7 @@ function RenderPanel({
       )}
 
       {/* Refine a part - edit a single window via xAI video editing (no full re-render). */}
-      {currentStatus === "complete" && currentVideoUrl && (
+      {SHOW_REFINE_SECTION && currentStatus === "complete" && currentVideoUrl && (
         <div className="rounded-xl border border-[#FFB300]/25 bg-[#1a1405] p-4 space-y-3">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-[#FFB300]" />
