@@ -1209,24 +1209,26 @@ function ImageStudio({ projectId, isTrial }: { projectId: number; isTrial: boole
           {generatedUrls.length > 0 ? (
             <div className="grid grid-cols-2 gap-2">
               {generatedUrls.slice(0, 8).map((url, i) => (
-                <div key={`${url}-${i}`} className="relative group rounded-xl overflow-hidden border border-white/8 aspect-video bg-white/3">
+                <div key={`${url}-${i}`} className="relative rounded-xl overflow-hidden border border-white/8 aspect-video bg-white/3">
                   <img src={url} alt={`Generated ${i + 1}`} className="w-full h-full object-cover" />
-                  <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
+                  {/* Always-visible action bar - the download control must never
+                      hide behind a hover state (there is no hover on touch). */}
+                  <div className="absolute inset-x-0 bottom-0 p-2 flex items-center justify-between gap-2 bg-gradient-to-t from-black/85 via-black/40 to-transparent">
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         void downloadFile(url, `growthforge-image-${i + 1}.png`);
                       }}
-                      className="p-2 rounded-lg bg-white/20 hover:bg-white/30 transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#00D4FF] text-black text-xs font-bold hover:opacity-90 transition-opacity shadow-lg"
                     >
-                      <Download className="w-3.5 h-3.5 text-white" />
+                      <Download className="w-3.5 h-3.5" /> Download
                     </button>
                     <a
                       href={url}
                       target="_blank"
                       rel="noreferrer"
-                      className="p-2 rounded-lg bg-white/20 hover:bg-white/30 transition-colors"
+                      className="p-1.5 rounded-lg bg-white/20 hover:bg-white/30 text-white transition-colors"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <ExternalLink className="w-3.5 h-3.5 text-white" />
