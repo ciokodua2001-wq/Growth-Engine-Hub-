@@ -1099,6 +1099,22 @@ function AICampaignStrategistPanel({ projectId, onBuild }: { projectId: number; 
   );
 }
 
+function AutonomousRecommendationBanner({ recommendation }: { recommendation: { action: string; reason: string } | undefined }) {
+  if (!recommendation) return null;
+  return (
+    <div className="mt-4 p-3 rounded-lg border border-primary/20 bg-primary/5">
+      <div className="flex items-center gap-2 mb-1">
+        <Bot className="h-3.5 w-3.5 text-primary" />
+        <span className="text-xs font-bold text-primary">AI recommendation</span>
+        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-primary/15 text-primary uppercase">
+          {recommendation.action.replace(/_/g, " ")}
+        </span>
+      </div>
+      <p className="text-xs text-muted-foreground leading-relaxed">{recommendation.reason}</p>
+    </div>
+  );
+}
+
 export default function ProjectCampaigns() {
   const params = useParams<{ projectId: string }>();
   const projectId = parseInt(params.projectId, 10);
@@ -1152,6 +1168,27 @@ export default function ProjectCampaigns() {
     },
     refetchOnWindowFocus: false,
   });
+  const autonomousDecisionsQuery = useQuery<{
+    decisions: Array<{ campaignId: string | null; afterState: string }>;
+  }>({
+    queryKey: ["autonomous-decisions", projectId],
+    queryFn: async () => {
+      const r = await fetch(`/api/projects/${projectId}/autonomous/decisions`, { credentials: "include" });
+      if (!r.ok) return { decisions: [] };
+      return r.json();
+    },
+    refetchOnWindowFocus: false,
+  });
+  const recommendations = new Map<string, { action: string; reason: string }>();
+  for (const d of autonomousDecisionsQuery.data?.decisions ?? []) {
+    if (!d.campaignId || recommendations.has(d.campaignId)) continue;
+    try {
+      const parsed = JSON.parse(d.afterState) as { action?: string; reason?: string };
+      if (parsed.action && parsed.action !== "NOOP") {
+        recommendations.set(d.campaignId, { action: parsed.action, reason: parsed.reason ?? "" });
+      }
+    } catch { /* ignore malformed JSON */ }
+  }
   const openPublisher = (platform: "google" | "meta", campaign: { name: string }) => {
     const ad = adCreativesQuery.data?.[0];
     const headlineMax = platform === "google" ? 30 : 25;
@@ -1307,6 +1344,10 @@ export default function ProjectCampaigns() {
                     </div>
                   </div>
                 )}
+
+                <AutonomousRecommendationBanner
+                  recommendation={recommendations.get((campaign as { externalId?: string | null }).externalId ?? "")}
+                />
 
                 {(campaign as { source?: string }).source === "google_ads" || (campaign as { source?: string }).source === "meta" ? (
                   <div className="mt-4 pt-4 border-t border-border flex items-center justify-between gap-4">
