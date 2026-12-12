@@ -13,6 +13,7 @@ import { GrokCommercialRenderer, GROK_STORAGE_REFERENCE_PREFIX, assembleVideo, a
 import { grokBillableSeconds, GROK_EDIT_MAX_SOURCE_SECONDS } from "./grokRequest.js";
 import { compositeLogoOnVideo } from "./ffmpegAssembler.js";
 import { KlingCommercialRenderer } from "./klingRenderer.js";
+import { MinimaxCommercialRenderer } from "./minimaxRenderer.js";
 import { objectStorageClient, signObjectURL } from "./objectStorage.js";
 import type { CommercialAspectRatio, CommercialRenderJob, CommercialRenderResult } from "./commercialRenderer.js";
 import { extractNarrationLines } from "./dialogue.js";
@@ -171,11 +172,13 @@ export function startVideoRender(
   resolution: RenderResolution,
   aspectRatio: AspectRatio = "16:9",
   captionsEnabled = false,
-  provider: "kling" | "grok" = "kling",
+  provider: "kling" | "grok" | "minimax" = "kling",
 ): void {
-  const operation = provider === "grok"
-    ? runGrokRender(videoId, resolution, aspectRatio)
-    : runKlingRender(videoId, resolution, aspectRatio);
+  const operation = provider === "minimax"
+    ? runMinimaxRender(videoId, resolution, aspectRatio)
+    : provider === "grok"
+      ? runGrokRender(videoId, resolution, aspectRatio)
+      : runKlingRender(videoId, resolution, aspectRatio);
   operation.catch((err) => {
     logger.error({ err, videoId }, "Render pipeline unhandled error");
     void markFailed(videoId, "An unexpected error occurred. Please try again - your credits were not charged.");
@@ -336,6 +339,63 @@ async function runGrokRender(videoId: number, resolution: RenderResolution, aspe
       await refundReservedVideoSeconds(ownerUserId, grokBillableSeconds(video.duration) - chargedDuration, videoId, video.projectId, "Unused Grok reservation returned after shorter completed clip");
     } catch (error) {
       logger.error({ err: error, ownerUserId, videoId }, "Grok clip completed but unused reservation refund failed; reconciliation required");
+    }
+  }
+}
+
+/**
+ * Renders a commercial with MiniMax H3 Lite (WaveSpeed) - the active provider
+ * when ACTIVE_VIDEO_PROVIDER=minimax. The renderer handles segment splitting,
+ * generation, and splicing; this wrapper owns DB status, logo compositing, and
+ * wallet refunds.
+ */
+async function runMinimaxRender(videoId: number, resolution: RenderResolution, aspectRatio: AspectRatio): Promise<void> {
+  const [video] = await db.select().from(videosTable).where(eq(videosTable.id, videoId));
+  if (!video) throw new Error(`Video ${videoId} not found`);
+  const [project] = await db.select({ ownerId: projectsTable.ownerId }).from(projectsTable).where(eq(projectsTable.id, video.projectId));
+  const ownerUserId = project?.ownerId ?? null;
+  await db.update(videosTable).set({ renderStatus: "processing", renderResolution: resolution, renderStartedAt: new Date(), renderError: null }).where(eq(videosTable.id, videoId));
+
+  const targetDuration = Math.min(60, Math.max(1, video.duration ?? 15));
+  try {
+    const script = [video.script, video.approvedScript, video.voiceover, video.title].find(v => typeof v === "string" && v.trim().length > 0)?.trim() ?? "";
+    const renderer = new MinimaxCommercialRenderer();
+    const result = await renderer.render({
+      videoId,
+      resolution,
+      aspectRatio: aspectRatio as CommercialAspectRatio,
+      captionsEnabled: false,
+      script,
+      storyboard: video.storyboard,
+      cinematicPlan: video.cinematicPlan,
+      durationSec: targetDuration,
+      totalDurationSec: targetDuration,
+    });
+
+    let finalVideoUrl = result.videoUrl;
+    const blueprintLogoId = blueprintLogoAssetId(video.cinematicPlan);
+    if (blueprintLogoId) {
+      const composited = await applyBlueprintLogo(videoId, video.projectId, blueprintLogoId, result.videoUrl);
+      if (composited) finalVideoUrl = composited;
+    }
+    await db.update(videosTable).set({
+      renderStatus: "complete",
+      videoUrl: finalVideoUrl,
+      duration: targetDuration,
+      renderCompletedAt: new Date(),
+      captionsEnabled: false,
+      fidelityStatus: "unverified",
+    }).where(eq(videosTable.id, videoId));
+    logger.info({ videoId, durationSec: targetDuration }, "[minimax] Commercial rendered and stored");
+  } catch (error) {
+    logger.error({ err: error, videoId }, "MiniMax render failed");
+    await markFailed(videoId, "Video generation failed; reserved video seconds were returned.");
+    if (ownerUserId) {
+      try {
+        await refundReservedVideoSeconds(ownerUserId, Number.MAX_SAFE_INTEGER, videoId, video.projectId, "MiniMax generation failed; reservation returned");
+      } catch (refundError) {
+        logger.error({ err: refundError, ownerUserId, videoId }, "Failed to return MiniMax reservation; reconciliation required");
+      }
     }
   }
 }

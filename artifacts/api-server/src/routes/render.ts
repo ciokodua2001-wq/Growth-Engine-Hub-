@@ -6,6 +6,8 @@ import { requireUserId, requireProjectOwnershipParam } from "../lib/authz.js";
 import { signObjectURL } from "../lib/objectStorage.js";
 import { GROK_STORAGE_REFERENCE_PREFIX } from "../lib/grokRenderer.js";
 import { checkRenderRequirements, checkGrokRenderRequirements, startVideoRender, startVideoRefine, type RenderResolution, type AspectRatio } from "../lib/videoRenderPipeline.js";
+import { getActiveVideoProvider } from "../lib/videoProviderConfig.js";
+import { checkMinimaxRequirements } from "../lib/minimaxRenderer.js";
 import { checkVideoSeconds, reserveVideoSeconds, deductRefineVideoSeconds } from "../lib/videoWallet.js";
 import { grokBillableSeconds, GROK_EDIT_MAX_SOURCE_SECONDS } from "../lib/grokRequest.js";
 import pino from "pino";
@@ -20,7 +22,7 @@ router.param("id", requireProjectOwnershipParam());
 router.get("/video-render-capabilities", async (req, res) => {
   const userId = requireUserId(req, res);
   if (!userId) return;
-  const configured = checkRenderRequirements().ready;
+  const configured = (getActiveVideoProvider() === "minimax" ? checkMinimaxRequirements() : checkRenderRequirements()).ready;
   res.setHeader("Cache-Control", "no-store");
   res.json({ enabled: configured });
 });
@@ -36,12 +38,9 @@ router.post("/projects/:id/videos/:videoId/render", async (req, res) => {
     return;
   }
 
-  const requestedProvider = (req.body as { provider?: unknown } | undefined)?.provider;
-  if (requestedProvider !== undefined && requestedProvider !== "kling") {
-    res.status(400).json({ error: "The requested video production option is unavailable." });
-    return;
-  }
-  const provider = "kling" as const;
+  // ACTIVE_VIDEO_PROVIDER selects the production model (minimax is the current
+  // primary; kling remains the fallback for any unset/unknown value).
+  const provider: "kling" | "minimax" = getActiveVideoProvider() === "minimax" ? "minimax" : "kling";
 
   const {
     resolution     = "1080p",
@@ -82,7 +81,7 @@ router.post("/projects/:id/videos/:videoId/render", async (req, res) => {
     return;
   }
 
-  const { ready, missing } = checkRenderRequirements();
+  const { ready, missing } = provider === "minimax" ? checkMinimaxRequirements() : checkRenderRequirements();
   if (!ready) {
     // Full detail (may reference internal vendors/infra) stays server-side only.
     logger.error({ missing }, "[render] Video rendering unavailable - missing configuration");

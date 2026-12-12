@@ -4,6 +4,8 @@ import * as path from "path";
 import pino from "pino";
 import { objectStorageClient, signObjectURL } from "./objectStorage.js";
 import { extractLastFramePng } from "./wanFfmpeg.js";
+import { assembleSequentialClips } from "./grokRenderer.js";
+import type { CommercialRenderer, CommercialRenderJob, CommercialRenderResult, CommercialRendererCapabilities } from "./commercialRenderer.js";
 import { db, klingSceneJobsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 
@@ -290,4 +292,133 @@ let _instance: MinimaxRenderer | null = null;
 export function getMinimaxRenderer(): MinimaxRenderer {
   if (!_instance) _instance = new MinimaxRenderer();
   return _instance;
+}
+
+// ── Whole-video commercial renderer (the "Produce video" path) ────────────────
+
+async function downloadToBuffer(url: string): Promise<Buffer> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(180_000) });
+  if (!res.ok) throw new Error(`MiniMax clip download HTTP ${res.status}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+const NO_TEXT_RULE =
+  "CRITICAL: There is absolutely no text, lettering, numerals, logo, watermark, sign, label, caption, subtitle, or interface graphics anywhere in the frame. Every screen or device is blank, dark, or softly out of focus with no readable content.";
+
+interface CinematicShot {
+  duration?: number;
+  environment?: string; subjectAction?: string; objectSupport?: string; objectHandling?: string;
+  facialExpression?: string; bodyMovement?: string; cameraMovement?: string; lensStyle?: string;
+  lighting?: string; visualEffects?: string; transition?: string; dialogue?: string;
+}
+
+interface CinematicPlanShape {
+  visualStyle?: string; characterDescription?: string; environment?: string; lighting?: string;
+  cameraLanguage?: string; performanceDirection?: string; shots?: CinematicShot[];
+}
+
+function parseCinematicPlan(raw?: string | null): CinematicPlanShape | null {
+  if (!raw) return null;
+  try { return JSON.parse(raw) as CinematicPlanShape; } catch { return null; }
+}
+
+/** Build a single full-frame segment prompt from the cinematic plan + script. */
+function buildMinimaxCommercialPrompt(job: CommercialRenderJob, segmentIndex: number, segmentCount: number): string {
+  const plan = parseCinematicPlan(job.cinematicPlan);
+  const parts: string[] = [];
+  if (segmentCount > 1) parts.push(`This is clip ${segmentIndex + 1} of ${segmentCount} of one continuous commercial.`);
+  if (plan) {
+    const fields: Array<[string, string | undefined]> = [
+      ["Visual style", plan.visualStyle], ["Character", plan.characterDescription],
+      ["Environment", plan.environment], ["Lighting", plan.lighting],
+      ["Camera language", plan.cameraLanguage], ["Performance", plan.performanceDirection],
+    ];
+    for (const [label, value] of fields) {
+      if (typeof value === "string" && value.trim()) parts.push(`${label}: ${value.trim()}`);
+    }
+    const segStart = job.segmentStartSec ?? 0;
+    const segEnd = segStart + (job.durationSec ?? 15);
+    const shots = plan.shots ?? [];
+    const rawTotal = shots.reduce((sum, s) => sum + (Number.isFinite(s.duration) && s.duration! > 0 ? s.duration! : 0), 0);
+    const scale = rawTotal > 0 && job.totalDurationSec ? job.totalDurationSec / rawTotal : 1;
+    let cursor = 0;
+    const shotLines: string[] = [];
+    shots.forEach((shot, i) => {
+      const d = (Number.isFinite(shot.duration) && shot.duration! > 0 ? shot.duration! : 5) * scale;
+      const start = cursor; const end = start + d; cursor = end;
+      if (end <= segStart || start >= segEnd) return;
+      const shotFields: Array<[string, string | undefined]> = [
+        ["Environment", shot.environment], ["Subject action", shot.subjectAction],
+        ["Prop support", shot.objectSupport], ["Prop handling", shot.objectHandling],
+        ["Facial expression", shot.facialExpression], ["Body movement", shot.bodyMovement],
+        ["Camera movement", shot.cameraMovement], ["Lens", shot.lensStyle],
+        ["Lighting", shot.lighting], ["Visual effects", shot.visualEffects], ["Transition", shot.transition],
+      ];
+      const present = shotFields.filter(([, v]) => typeof v === "string" && v.trim()) as Array<[string, string]>;
+      if (present.length) shotLines.push(`Shot ${i + 1}:\n${present.map(([l, v]) => `${l}: ${v.trim()}`).join("\n")}`);
+    });
+    if (shotLines.length) parts.push(shotLines.join("\n\n"));
+  }
+  if (job.script && job.script.trim()) parts.push(`Narration / dialogue context: ${job.script.trim()}`);
+  else if (job.storyboard && job.storyboard.trim()) parts.push(`Storyboard: ${job.storyboard.trim()}`);
+  parts.push("Generate ONE single full-frame continuous cinematic shot filling the entire frame. Never create split-screen, grids, panels, contact sheets, or picture-in-picture.");
+  parts.push(NO_TEXT_RULE);
+  return parts.join("\n\n").slice(0, 7000);
+}
+
+/**
+ * Whole-video renderer for the Commercial Studio "Produce video" flow.
+ * Splits the target duration into <=15s MiniMax H3 Lite segments, generates
+ * each via WaveSpeed, then splices them back into one MP4 stored under the same
+ * grok-object:// reference scheme the media/logo/refine routes already resolve.
+ */
+export class MinimaxCommercialRenderer implements CommercialRenderer {
+  readonly name = "MinimaxCommercialRenderer";
+  readonly description = "MiniMax H3 Lite (WaveSpeed) text-to-video commercial generation";
+  readonly capabilities: CommercialRendererCapabilities = {
+    supportsVoiceover: false,
+    supportsFootage: true,
+    supportsCaptions: false,
+    maxResolution: "1080p",
+  };
+
+  isAvailable(): boolean {
+    return Boolean(process.env.WAVESPEED_AI_API_KEY && process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID);
+  }
+
+  async render(job: CommercialRenderJob): Promise<CommercialRenderResult> {
+    if (!this.isAvailable()) throw new Error("MiniMax video generation is not configured");
+    const bucket = process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID;
+    if (!bucket) throw new Error("Object storage is not configured");
+
+    const targetDurationSec = Math.min(60, Math.max(1, Math.round(job.durationSec ?? 15)));
+    const segmentCount = Math.ceil(targetDurationSec / 15);
+    const clips: Buffer[] = [];
+    let cursor = 0;
+
+    for (let i = 0; i < segmentCount; i++) {
+      const segStart = i * 15;
+      const segDuration = Math.min(15, Math.max(4, targetDurationSec - segStart));
+      const prompt = buildMinimaxCommercialPrompt(
+        { ...job, segmentStartSec: segStart, segmentIndex: i + 1, segmentCount, durationSec: segDuration, totalDurationSec: targetDurationSec },
+        i,
+        segmentCount,
+      );
+      logger.info({ videoId: job.videoId, segment: i + 1, segmentCount, segDuration }, "[MinimaxRenderer] Submitting commercial segment");
+      const taskId = await submitT2V(prompt, job.aspectRatio, segDuration);
+      const result = await pollResult(taskId);
+      const url = extractVideoUrl(result.outputs);
+      if (!url) throw new Error("MiniMax commercial segment completed with no video URL");
+      clips.push(await downloadToBuffer(url));
+      cursor += segDuration;
+    }
+    if (clips.length === 0) throw new Error("MiniMax render produced no usable clips");
+
+    const assembled = await assembleSequentialClips(clips);
+    const key = `commercial/minimax/${job.videoId}/${Date.now()}-assembled.mp4`;
+    await objectStorageClient.bucket(bucket).file(key).save(assembled, { metadata: { contentType: "video/mp4" } });
+    const videoUrl = `grok-object://${encodeURIComponent(bucket)}/${key.split("/").map(encodeURIComponent).join("/")}`;
+    logger.info({ videoId: job.videoId, clips: clips.length, durationSec: cursor, bytes: assembled.length }, "[MinimaxRenderer] Commercial assembled and stored");
+    return { videoUrl, durationSec: cursor, sceneJobIds: [] };
+  }
 }
