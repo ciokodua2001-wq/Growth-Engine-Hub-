@@ -10,6 +10,7 @@ import { getActiveVideoProvider } from "./videoProviderConfig.js";
 import { getWanRenderer } from "./wanRenderer.js";
 import { getVeoRenderer, VEO_SCENE_DURATION_SEC } from "./veoRenderer.js";
 import { getOmniRenderer, OMNI_SCENE_DURATION_SEC } from "./omniRenderer.js";
+import { getMinimaxRenderer, MINIMAX_SCENE_DURATION_SEC } from "./minimaxRenderer.js";
 import type { CommercialSceneType, KlingSceneJob } from "@workspace/db";
 import { extractDialogueLines, distributeDialogue } from "./dialogue.js";
 import { formatCinematicShotPlan, withPhysicalContinuity } from "./physicalContinuity.js";
@@ -180,7 +181,7 @@ interface KlingApiResponse {
  * "n-g dot quantivarian dot com", but Omni's native-audio voice read the
  * ambiguous two-letter subdomain "ng." as "n." (it dropped the g). Dots are
  * expanded to " dot " and 1-2 letter labels are spelled out letter-by-letter;
- * longer labels are left as words. Applied ONLY to the spoken prompt — the
+ * longer labels are left as words. Applied ONLY to the spoken prompt - the
  * stored narrationLine (used for captions) keeps the real domain verbatim.
  */
 function ttsSafeSpeech(text: string): string {
@@ -644,6 +645,58 @@ export class SceneManager {
     }
   }
 
+  private async processSceneViaMinimax(scene: KlingSceneJob): Promise<void> {
+    try {
+      const renderer = getMinimaxRenderer();
+      const result = await renderer.renderScene({
+        sceneJobId: scene.id,
+        videoId: scene.videoId,
+        sceneIndex: scene.sceneIndex,
+        prompt: withPhysicalContinuity(scene.prompt),
+        aspectRatio: scene.aspectRatio,
+        durationSec: MINIMAX_SCENE_DURATION_SEC,
+        newSceneCut: scene.newSceneCut,
+        sourceFrameUrl: scene.sourceFrameUrl,
+      });
+
+      await db
+        .update(klingSceneJobsTable)
+        .set({
+          status: "succeed",
+          videoUrl: result.videoUrl,
+          durationSec: result.durationSec,
+          updatedAt: new Date(),
+        })
+        .where(eq(klingSceneJobsTable.id, scene.id));
+
+      // Feed this clip's last frame forward for a future continuity scene.
+      if (result.lastFrameUrl) {
+        await db
+          .update(klingSceneJobsTable)
+          .set({ sourceFrameUrl: result.lastFrameUrl, updatedAt: new Date() })
+          .where(
+            and(
+              eq(klingSceneJobsTable.videoId, scene.videoId),
+              eq(klingSceneJobsTable.sceneIndex, scene.sceneIndex + 1),
+              eq(klingSceneJobsTable.newSceneCut, false),
+            ),
+          );
+      }
+
+      logger.info(
+        { sceneJobId: scene.id, sceneIndex: scene.sceneIndex, videoUrl: result.videoUrl },
+        "[SceneManager] Scene rendered via MiniMax provider",
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error(
+        { err: msg, sceneJobId: scene.id, sceneIndex: scene.sceneIndex },
+        "[SceneManager] MiniMax render failed - marking scene failed (no automatic fallback by design)",
+      );
+      await this.markSceneFailed(scene.id, `MiniMax render failed: ${msg}`);
+    }
+  }
+
   /** Renders a scene as an 8-second native-audio clip with Gemini Omni Flash. */
   private async processSceneViaOmni(scene: KlingSceneJob): Promise<void> {
     try {
@@ -1008,7 +1061,7 @@ The Kling prompt (klingPrompt) is the VISUAL description only - do NOT include a
 - Structured: [style]. [environment]. [subject action]. [camera]. [lighting]. [mood]. No text, no signs, no writing.
 
 Additionally provide two audio fields per scene (Kling v2.6 Native Audio):
-- narrationLine: What is SPOKEN in this scene - a short, punchy marketing line (10-18 words max) that is SPECIFIC to the actual business (use its real name, product, or value proposition from the business context). The spoken line MUST be fully delivered by ~7.0 seconds of the 8-second clip, so the final ~1 second is ambient only (no spoken words) — scene transitions are crossfaded and must never cut a word mid-sentence. Progress the story across the 6 scenes: Hook grabs attention, Problem names the pain, Solution introduces the product, Benefits gives the result, Proof builds trust, CTA closes with the business name and action (e.g. "Try GrowthForge free at usegrowthforge.com").
+- narrationLine: What is SPOKEN in this scene - a short, punchy marketing line (10-18 words max) that is SPECIFIC to the actual business (use its real name, product, or value proposition from the business context). The spoken line MUST be fully delivered by ~7.0 seconds of the 8-second clip, so the final ~1 second is ambient only (no spoken words) - scene transitions are crossfaded and must never cut a word mid-sentence. Progress the story across the 6 scenes: Hook grabs attention, Problem names the pain, Solution introduces the product, Benefits gives the result, Proof builds trust, CTA closes with the business name and action (e.g. "Try GrowthForge free at usegrowthforge.com").
 - audioMood: Ambient sound + music style that matches this scene's energy and business type (e.g. "busy city street ambience, upbeat corporate jazz", "quiet office hum, minimal piano score", "crowd cheering, energetic hip-hop beat"). 2-3 descriptive phrases only.
 
 Return ONLY valid JSON in this exact shape:
@@ -1057,7 +1110,7 @@ Generate exactly ${targetSceneCount} scenes. Make every scene visually distinct 
     });
 
     // The prompt asks for {"scenes": [...]}, but with responseMimeType set the
-    // model sometimes returns the bare array. Accept both shapes — rejecting a
+    // model sometimes returns the bare array. Accept both shapes - rejecting a
     // usable response here turned it into a customer-facing 500.
     const scenesList = Array.isArray(result) ? result : result?.scenes;
     if (!Array.isArray(scenesList) || scenesList.length === 0) {
@@ -1170,6 +1223,8 @@ export function checkSceneManagerRequirements(): { ready: boolean; missing: stri
     ? Boolean(process.env.KLING_API_KEY)
     : provider === "wan"
       ? Boolean(process.env.VAST_AI_API_KEY && process.env.VAST_AI_ENDPOINT_ID)
+      : provider === "minimax"
+        ? Boolean(process.env.WAVESPEED_AI_API_KEY)
       : Boolean(process.env.GOOGLE_GENAI_API_KEY);
   if (!providerReady) missing.push(`credentials for selected video provider (${provider})`);
 

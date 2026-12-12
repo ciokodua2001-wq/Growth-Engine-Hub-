@@ -9,7 +9,7 @@ export type KlingSceneJobStatus = "pending" | "submitted" | "processing" | "succ
 // audio/video); "kling" = the original Kling AI API. There is deliberately NO
 // automatic per-scene fallback between providers - an operator flips
 // ACTIVE_VIDEO_PROVIDER explicitly.
-export type VideoRenderProvider = "wan" | "veo" | "omni" | "kling";
+export type VideoRenderProvider = "wan" | "veo" | "omni" | "kling" | "minimax";
 
 export type CommercialSceneType =
   | "hook"
