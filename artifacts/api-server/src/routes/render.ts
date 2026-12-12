@@ -212,7 +212,8 @@ router.get("/projects/:id/videos/:videoId/media", async (req, res) => {
   if (slash <= 0) { res.status(404).json({ error: "Video not found" }); return; }
   const bucket = decodeURIComponent(storedRef.slice(0, slash));
   const key = storedRef.slice(slash + 1).split("/").map(decodeURIComponent).join("/");
-  if (bucket !== process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID || !key.startsWith(`commercial/grok/${videoId}/`)) {
+  const allowedPrefixes = [`commercial/grok/${videoId}/`, `commercial/minimax/${videoId}/`];
+  if (bucket !== process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID || !allowedPrefixes.some(p => key.startsWith(p))) {
     res.status(404).json({ error: "Video not found" });
     return;
   }

@@ -188,7 +188,8 @@ async function resolveCompletedVideoUrl(projectId: number, videoId: number, stor
     const slash = ref.indexOf("/");
     const bucketName = decodeURIComponent(ref.slice(0, slash));
     const objectName = ref.slice(slash + 1).split("/").map(decodeURIComponent).join("/");
-    if (slash <= 0 || bucketName !== process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID || !objectName.startsWith(`commercial/grok/${videoId}/`)) {
+    const allowedPrefixes = [`commercial/grok/${videoId}/`, `commercial/minimax/${videoId}/`];
+    if (slash <= 0 || bucketName !== process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID || !allowedPrefixes.some(p => objectName.startsWith(p))) {
       throw new Error("Stored video reference is invalid");
     }
     return signObjectURL({ bucketName, objectName, method: "GET", ttlSec: 300 });
