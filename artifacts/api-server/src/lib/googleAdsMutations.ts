@@ -31,6 +31,33 @@ function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+/**
+ * Build distinct RSA headlines/descriptions. Google rejects duplicate asset
+ * text (DUPLICATE_ASSET), so single-string inputs are expanded into distinct
+ * variants within the character limits (headline 30, description 90).
+ */
+export function buildRsaCopy(headline: string, description: string): { headlines: string[]; descriptions: string[] } {
+  const hBase = headline.trim().slice(0, 30);
+  const dBase = (description.trim() || hBase).slice(0, 90);
+
+  const distinct = (base: string, count: number, maxLen: number, templates: Array<(t: string) => string>): string[] => {
+    const out: string[] = [];
+    const push = (v: string) => {
+      const t = v.trim().slice(0, maxLen).trim();
+      if (t && !out.includes(t) && out.length < count) out.push(t);
+    };
+    push(base);
+    for (const tpl of templates) { if (out.length < count) push(tpl(base)); }
+    let n = 2;
+    while (out.length < count) { push(`${base.slice(0, Math.max(1, maxLen - 4))} ${n}`); n++; }
+    return out;
+  };
+
+  const headlines = distinct(hBase, 3, 30, [t => `Get ${t}`, t => `${t} Today`, t => `Try ${t}`]);
+  const descriptions = distinct(dBase, 2, 90, [t => `Learn more: ${t}`, t => `${t} - learn more`]);
+  return { headlines, descriptions };
+}
+
 export async function createCampaignBudget(
   customer: AdsCustomer,
   name: string,
@@ -63,6 +90,7 @@ export async function createCampaign(
       campaign_budget: opts.budgetResourceName,
       bidding_strategy_type: "MANUAL_CPC",
       manual_cpc: { enhanced_cpc_enabled: false },
+      contains_eu_political_advertising: "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING",
       start_date: todayIsoDate(),
       end_date: "2037-12-30", // Google Ads sentinel for "no end date"
     },
@@ -100,8 +128,7 @@ export async function createResponsiveSearchAd(
   customer: AdsCustomer,
   opts: { adGroupResourceName: string; headline: string; description: string; finalUrl: string; validateOnly?: boolean },
 ): Promise<string> {
-  const headlines = [opts.headline, opts.headline, opts.headline];
-  const descriptions = [opts.description, opts.description || opts.headline];
+  const { headlines, descriptions } = buildRsaCopy(opts.headline, opts.description);
 
   const resp = await customer.adGroupAds.create([
     {
@@ -161,8 +188,7 @@ export async function validateSearchCampaignDryRun(
   const adGroupResourceName = `customers/${customerId}/adGroups/-3`;
   const adResourceName = `customers/${customerId}/adGroupAds/-4`;
 
-  const headlines = [input.headline, input.headline, input.headline];
-  const descriptions = [input.description, input.description || input.headline];
+  const { headlines, descriptions } = buildRsaCopy(input.headline, input.description);
 
   await customer.mutateResources(
     [
@@ -188,6 +214,7 @@ export async function validateSearchCampaignDryRun(
           campaign_budget: budgetResourceName,
           bidding_strategy_type: "MANUAL_CPC",
           manual_cpc: { enhanced_cpc_enabled: false },
+          contains_eu_political_advertising: "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING",
           start_date: todayIsoDate(),
           end_date: "2037-12-30",
         },
