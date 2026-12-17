@@ -5,7 +5,7 @@ import { connectedAdAccountsTable, campaignsTable, adPlatformActionsTable } from
 import { eq, and, desc } from "drizzle-orm";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { appOrigin, oauthRedirectUri } from "../lib/appOrigin.js";
-import { dollarsToMicros, resourceId, createCampaignBudget, createCampaign, createAdGroup, createResponsiveSearchAd, updateCampaignStatus, updateCampaignBudgetAmount, queryCampaignBudgetResourceName } from "../lib/googleAdsMutations.js";
+import { dollarsToMicros, resourceId, createCampaignBudget, createCampaign, createAdGroup, createResponsiveSearchAd, validateSearchCampaignDryRun, updateCampaignStatus, updateCampaignBudgetAmount, queryCampaignBudgetResourceName } from "../lib/googleAdsMutations.js";
 import { syncGoogleMetrics } from "../lib/adMetricsSync.js";
 
 const router: IRouter = Router();
@@ -110,7 +110,7 @@ router.get("/projects/:id/google-ads/auth-url", async (req, res): Promise<void> 
   res.json({ url: `${GOOGLE_AUTH_URL}?${params.toString()}` });
 });
 
-// ── OAuth Callback (public — Google redirects here) ────────────────────────────
+// ── OAuth Callback (public - Google redirects here) ────────────────────────────
 
 router.get("/auth/google-ads/callback", async (req: Request, res: Response): Promise<void> => {
   const { code, state, error } = req.query as Record<string, string>;
@@ -156,7 +156,7 @@ router.get("/auth/google-ads/callback", async (req: Request, res: Response): Pro
         const customers = await listAccessibleCustomersViaSDK(tokens.refresh_token);
         customerId = customers[0] ?? null;
       } catch {
-        // Non-fatal — user can enter manually
+        // Non-fatal - user can enter manually
       }
     }
 
@@ -336,6 +336,26 @@ router.post("/projects/:id/google-ads/campaigns", requireActiveSubscription, asy
 
   try {
     const customer = makeClient().Customer({ customer_id: account.customerId, refresh_token: account.refreshToken });
+
+    if (validateOnly) {
+      // One atomic validate_only mutate with temporary negative resource IDs;
+      // Google only accepts temporary IDs within a single request.
+      const validated = await validateSearchCampaignDryRun(customer, account.customerId, {
+        name, budgetAmountMicros: dollarsToMicros(budgetAmount), headline, description, finalUrl, status,
+      });
+      await logAdAction({
+        projectId,
+        customerId: account.customerId,
+        actionType: "CAMPAIGN_VALIDATED_DRY_RUN",
+        afterState: { ...validated, status, budgetAmount },
+      });
+      res.json({
+        validated: true,
+        dryRun: true,
+        message: `Google Ads API validate_only dry-run passed for "${name}". Payload verified by Google. $0 spent.`,
+      });
+      return;
+    }
 
     const budgetResourceName = await createCampaignBudget(customer, `${name} Budget`, dollarsToMicros(budgetAmount), { validateOnly });
     const budgetId = resourceId(budgetResourceName);

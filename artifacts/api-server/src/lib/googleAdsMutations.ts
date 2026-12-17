@@ -123,6 +123,110 @@ export async function createResponsiveSearchAd(
   return resourceName;
 }
 
+export interface SearchCampaignDryRunInput {
+  name: string;
+  budgetAmountMicros: number;
+  headline: string;
+  description: string;
+  finalUrl: string;
+  status: "ENABLED" | "PAUSED";
+}
+
+export interface SearchCampaignDryRunResult {
+  budgetResourceName: string;
+  campaignResourceName: string;
+  adGroupResourceName: string;
+  adResourceName: string;
+}
+
+/**
+ * Validate a full Search campaign chain (budget -> campaign -> ad group ->
+ * responsive search ad) against the live Google Ads API in ONE atomic
+ * GoogleAdsService.mutate request using validate_only + temporary negative
+ * resource IDs.
+ *
+ * Google only accepts temporary resource IDs within the same request, so the
+ * four create operations must be sent together. (The previous per-step
+ * validate_only calls chained fake `customers/dry-run/...` resource names,
+ * which Google rejects with BAD_RESOURCE_ID: "'dry-run' part of the resource
+ * name is invalid.")
+ */
+export async function validateSearchCampaignDryRun(
+  customer: AdsCustomer,
+  customerId: string,
+  input: SearchCampaignDryRunInput,
+): Promise<SearchCampaignDryRunResult> {
+  const budgetResourceName = `customers/${customerId}/campaignBudgets/-1`;
+  const campaignResourceName = `customers/${customerId}/campaigns/-2`;
+  const adGroupResourceName = `customers/${customerId}/adGroups/-3`;
+  const adResourceName = `customers/${customerId}/adGroupAds/-4`;
+
+  const headlines = [input.headline, input.headline, input.headline];
+  const descriptions = [input.description, input.description || input.headline];
+
+  await customer.mutateResources(
+    [
+      {
+        entity: "campaign_budget",
+        operation: "create",
+        resource: {
+          resource_name: budgetResourceName,
+          name: `${input.name} Budget`,
+          amount_micros: input.budgetAmountMicros,
+          delivery_method: "STANDARD",
+          explicitly_shared: false,
+        },
+      },
+      {
+        entity: "campaign",
+        operation: "create",
+        resource: {
+          resource_name: campaignResourceName,
+          name: input.name,
+          status: input.status,
+          advertising_channel_type: "SEARCH",
+          campaign_budget: budgetResourceName,
+          bidding_strategy_type: "MANUAL_CPC",
+          manual_cpc: { enhanced_cpc_enabled: false },
+          start_date: todayIsoDate(),
+          end_date: "2037-12-30",
+        },
+      },
+      {
+        entity: "ad_group",
+        operation: "create",
+        resource: {
+          resource_name: adGroupResourceName,
+          name: `${input.name} Ad Group`,
+          status: "ENABLED",
+          campaign: campaignResourceName,
+          type: "SEARCH_STANDARD",
+          cpc_bid_micros: 100_000,
+        },
+      },
+      {
+        entity: "ad_group_ad",
+        operation: "create",
+        resource: {
+          ad_group: adGroupResourceName,
+          status: "ENABLED",
+          ad: {
+            final_urls: [input.finalUrl],
+            type: "RESPONSIVE_SEARCH_AD",
+            responsive_search_ad: {
+              headlines: headlines.map((text) => ({ text })),
+              descriptions: descriptions.map((text) => ({ text })),
+            },
+          },
+        },
+      },
+    ],
+    { validate_only: true },
+  );
+
+  return { budgetResourceName, campaignResourceName, adGroupResourceName, adResourceName };
+}
+
 export async function updateCampaignStatus(
   customer: AdsCustomer,
   customerId: string,
