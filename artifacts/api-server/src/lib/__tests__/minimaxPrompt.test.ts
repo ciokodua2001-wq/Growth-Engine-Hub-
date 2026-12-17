@@ -100,4 +100,23 @@ describe("buildMinimaxCommercialPrompt (offline, no provider calls)", () => {
     expect(p2).toContain("SECOND scene");
     expect(p2).not.toContain("FIRST scene");
   });
+
+  it("carries the blocking and sound-design fields through to the API prompt", () => {
+    const withSound = JSON.stringify({
+      visualStyle: "Cinematic", characterDescription: "Two colleagues",
+      soundDesign: "Warm score with a recurring brass motif; silence under the reveal",
+      shots: [
+        {
+          duration: 6, dialogue: "We can't keep doing this.",
+          blocking: "Mara stage-left seated, Ken stage-right standing; eyeline crosses over the table; screen direction left-to-right",
+          soundDesign: "Continuous cafe ambience, distant espresso machine, chair scrape on the turn",
+          facialExpression: "Resigned", bodyMovement: "Turns toward Ken", cameraMovement: "Over-the-shoulder push-in",
+        },
+      ],
+    });
+    const prompt = buildMinimaxCommercialPrompt({ ...job, cinematicPlan: withSound, script: "We can't keep doing this." }, 0, 1);
+    expect(prompt).toContain("Sound design: Warm score with a recurring brass motif");
+    expect(prompt).toContain("Blocking: Mara stage-left seated");
+    expect(prompt).toContain("Sound design: Continuous cafe ambience");
+  });
 });

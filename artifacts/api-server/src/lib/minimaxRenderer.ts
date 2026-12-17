@@ -311,11 +311,13 @@ interface CinematicShot {
   environment?: string; subjectAction?: string; objectSupport?: string; objectHandling?: string;
   facialExpression?: string; bodyMovement?: string; cameraMovement?: string; lensStyle?: string;
   lighting?: string; visualEffects?: string; transition?: string; dialogue?: string;
+  blocking?: string; soundDesign?: string;
 }
 
 interface CinematicPlanShape {
   visualStyle?: string; characterDescription?: string; environment?: string; lighting?: string;
   cameraLanguage?: string; performanceDirection?: string; shots?: CinematicShot[];
+  soundDesign?: string;
 }
 
 function parseCinematicPlan(raw?: string | null): CinematicPlanShape | null {
@@ -340,6 +342,7 @@ export function buildMinimaxCommercialPrompt(job: CommercialRenderJob, segmentIn
       ["Visual style", plan.visualStyle], ["Character", plan.characterDescription],
       ["Environment", plan.environment], ["Lighting", plan.lighting],
       ["Camera language", plan.cameraLanguage], ["Performance", plan.performanceDirection],
+      ["Sound design", plan.soundDesign],
     ];
     for (const [label, value] of fields) {
       if (typeof value === "string" && value.trim()) parts.push(`${label}: ${value.trim()}`);
@@ -361,6 +364,7 @@ export function buildMinimaxCommercialPrompt(job: CommercialRenderJob, segmentIn
         ["Facial expression", shot.facialExpression], ["Body movement", shot.bodyMovement],
         ["Camera movement", shot.cameraMovement], ["Lens", shot.lensStyle],
         ["Lighting", shot.lighting], ["Visual effects", shot.visualEffects], ["Transition", shot.transition],
+        ["Blocking", shot.blocking], ["Sound design", shot.soundDesign],
       ];
       const present = shotFields.filter(([, v]) => typeof v === "string" && v.trim()) as Array<[string, string]>;
       if (present.length) shotLines.push(`Shot ${i + 1}:\n${present.map(([l, v]) => `${l}: ${v.trim()}`).join("\n")}`);

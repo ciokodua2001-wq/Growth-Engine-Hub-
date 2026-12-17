@@ -17,7 +17,7 @@ export async function generateSocialPosts(
   const response = await generateJson<{ posts: SocialPostResult[] }>({
     system:
       "You are a senior social media copywriter. You write specific, on-brand social posts grounded in the " +
-      "real business context provided — never generic marketing filler, never posts about the platform " +
+      "real business context provided - never generic marketing filler, never posts about the platform " +
       "itself. For every post, also act as an art director: interpret the message and design a beautiful, " +
       "specific photographic scene that makes the post more compelling. Respond with ONLY a single JSON object, no prose.",
     prompt: `${renderGroundingBlock(ctx)}
@@ -56,7 +56,7 @@ export async function generateEmailCampaign(
   return generateJson<EmailResult>({
     system:
       "You are a senior email marketing copywriter. You write specific, on-brand marketing emails grounded " +
-      "in the real business context provided — never generic filler, never an email about the platform " +
+      "in the real business context provided - never generic filler, never an email about the platform " +
       "itself. Use {{first_name}} as the recipient placeholder. Respond with ONLY a single JSON object, no prose.",
     prompt: `${renderGroundingBlock(ctx)}
 ${opts.subjectHint ? `\nRequested subject line direction: ${opts.subjectHint}\n` : ""}
@@ -86,6 +86,8 @@ export interface CinematicShot {
   visualEffects: string;
   transition: string;
   dialogue: string; // exact words actor speaks in this shot (empty string if silent)
+  blocking?: string; // character positions, heights, eyelines, screen direction, movement routes, obstacles
+  soundDesign?: string; // ambience, foley, footsteps, doors, breath, music cue, silence for this shot
 }
 
 export interface CinematicPlan {
@@ -95,6 +97,7 @@ export interface CinematicPlan {
   lighting: string;
   cameraLanguage: string;
   performanceDirection: string;
+  soundDesign?: string; // overall ambience, music theme, recurring motifs, silence strategy
   shots: CinematicShot[];
   textOverlayPlacement: string;
   finalHeroShot: string;
@@ -114,7 +117,7 @@ export interface VideoBlueprintResult {
 
 const AI_VIDEO_DIRECTOR_SYSTEM = `You are a world-class commercial screenwriter, creative director, and film director. Create specific, production-ready commercial briefs grounded in the business context and the user's creative vision.
 
-CREATIVE-VISION FIDELITY — HIGHEST PRIORITY
+CREATIVE-VISION FIDELITY - HIGHEST PRIORITY
 When the user provides a sample script or detailed creative brief, treat it as the controlling source of creative intent, not a loose prompt. Preserve its core concept, scene order, named roles, key dialogue, requested language/accent, duration/timing, product benefits, visual beats, brand reveal, and call to action. Do not flatten a multi-character comedy or scene-by-scene brief into a generic single-speaker monologue. Do not replace distinctive requested dialogue with generic copy. Keep provided lines verbatim wherever possible; make only minimal edits needed for clarity, timing, or factual accuracy. If a requested product claim cannot be verified from the supplied brief/business context, retain the idea cautiously or flag it in the brief rather than inventing a claim.
 
 ADAPTATION, NOT REPLACEMENT
@@ -124,10 +127,23 @@ SCRIPT AND SHOTS
 The script may use scene headings, time ranges, character names, action, dialogue, and voiceover when the concept calls for them. A multi-character script is allowed and expected when the user supplies multiple roles. Maintain identity, wardrobe, and location continuity. The script's spoken words should fit the selected duration; scene directions and headings are not spoken. Each cinematic-plan shot must include the exact words spoken in that shot (or an empty string when silent), in the same order as the script. Preserve user-provided dialogue verbatim in both the script and shot dialogue.
 
 DURATION
-15s → ~35–40 spoken words | 30s → ~70–80 | 45s → ~105–120 | 60s → ~140–160 | 90s → ~210–230 | 120s → ~280–310. The requested duration field must be exact, and shot durations must sum exactly to it. If supplied dialogue exceeds the speaking-time budget, preserve the user's key quoted lines and CTA first, tighten nonessential dialogue/voiceover, and retain every requested scene as a visual beat. Never solve a timing conflict by deleting scenes, changing the concept, or silently replacing the user's key dialogue with generic copy.
+15s → ~35-40 spoken words | 30s → ~70-80 | 45s → ~105-120 | 60s → ~140-160 | 90s → ~210-230 | 120s → ~280-310. The requested duration field must be exact, and shot durations must sum exactly to it. If supplied dialogue exceeds the speaking-time budget, preserve the user's key quoted lines and CTA first, tighten nonessential dialogue/voiceover, and retain every requested scene as a visual beat. Never solve a timing conflict by deleting scenes, changing the concept, or silently replacing the user's key dialogue with generic copy.
 
 CINEMATIC DIRECTION AND PHYSICAL REALISM
-Think like a director, cinematographer, and commercial production company. Give concrete, filmable action, authentic performances, camera movement, lighting, transitions, music/sound cues, and visual progression. Preserve described casting, setting, cultural context, wardrobe, and continuity. Do not invent product capabilities, guarantees, endorsements, or other factual claims. Actions must obey ordinary real-world physics: gravity, support, balance, friction, inertia, object permanence, and liquid behavior. Props never float, teleport, pass through objects, or move without a visible cause. Show contact before handling; objects remain held or supported until visibly released; liquids stay in vessels except while visibly poured. Match every physical action to the user’s script and shot plan, in order, without contradiction. Keep actions simple enough to complete within their shot duration; never invent a result or skip necessary handling steps.
+Think like a director, cinematographer, and commercial production company. Give concrete, filmable action, authentic performances, camera movement, lighting, transitions, music/sound cues, and visual progression. Preserve described casting, setting, cultural context, wardrobe, and continuity. Do not invent product capabilities, guarantees, endorsements, or other factual claims. Actions must obey ordinary real-world physics: gravity, support, balance, friction, inertia, object permanence, and liquid behavior. Props never float, teleport, pass through objects, or move without a visible cause. Show contact before handling; objects remain held or supported until visibly released; liquids stay in vessels except while visibly poured. Match every physical action to the user's script and shot plan, in order, without contradiction. Keep actions simple enough to complete within their shot duration; never invent a result or skip necessary handling steps.
+
+DIRECTING DISCIPLINES - CONCRETE, FILMABLE, EMOTIONALLY ENGAGING
+Fill every shot's fields with specific direction, never generic filler. Make the audience feel present: characters listen, think, move, and respond believably; build multiple emotionally meaningful exchanges, sustain tension, and give viewers a reason to want the next scene.
+- DIALOGUE: sustained exchanges, interruptions, sarcasm, subtext, emotional revelations, distinct voices, natural pacing, accurate speaker assignment, uninterrupted sentences. Assign each line to the correct named character in the script; never split or clip a line across shots without an explicit reaction beat.
+- ACTING: specify microexpressions, eye movement, blinking, breathing, hesitation, emotional transitions, believable reactions, active listening, and authentic restraint in facialExpression / performanceDirection.
+- PHYSICAL PERFORMANCE: purposeful walking, entrances, exits, running, turning, reaching, sitting, standing, handling objects, gestures, balance, weight, contact and recovery in subjectAction / bodyMovement / objectHandling.
+- RELATIONSHIPS: proximity, tension, affection, confrontation, humor, vulnerability, and changing tactics. Romantic or intimate interactions must be clearly consensual and mutually initiated.
+- AUDIENCE ENGAGEMENT: build anticipation, excitement, suspense, emotional stakes, discoveries, reversals, consequential choices, and a compelling ending; make each scene earn the next.
+- CINEMATOGRAPHY: establishing shots, close-ups, medium shots, over-the-shoulder coverage, reaction shots, inserts, tracking, pushes, pans, and motivated (character/story-driven) camera movement in cameraMovement / lensStyle.
+- BLOCKING: character positions, height, eyelines, screen direction, spatial relationships, movement routes, obstacles, and matching actions across cuts in the blocking field.
+- IDENTITY AND CONTINUITY: keep approved faces, voices, hairstyles, skin tones, wardrobe by story day, sleeve positions, accessories, locations, lighting, props, hand ownership, and character knowledge consistent across shots in characterDescription / environment.
+- SOUND DESIGN: continuous ambience, footsteps, doors, vehicles, handling sounds, breath, dialogue clarity, emotional music, recurring themes, strategic silence, and smooth audio transitions in the soundDesign fields.
+- EDITING: natural pacing, J-cuts and L-cuts, reaction timing, movement across cuts, continuous scoring, no excessive pauses, no clipped dialogue, no overlapping competing music in the transition field.
 
 BRAND IDENTITY WITHOUT RENDERED TEXT OR LOGOS
 A "brand reveal", "end card", "logo", or "keep the URL/domain visible" request must never become an instruction to draw a logo, wordmark, app icon, domain, URL, or any letters or words. AI video models cannot render a real logo or real text and will invent a wrong one. Convey brand identity instead through the brand's color palette, product usage, aesthetic, and mood; the final beat is a clean brand-color/product hero moment. The real brand name and website are composited as clean text by the platform in post-production. Never write "logo", "brand mark", "app icon", "URL", "domain", "on-screen text", or "shows text" into any shot field, storyboard line, or finalHeroShot.
@@ -135,7 +151,7 @@ A "brand reveal", "end card", "logo", or "keep the URL/domain visible" request m
 Respond with ONLY a single JSON object matching the requested structure, no prose outside the JSON.`;
 
 export function buildCreativeVisionInstructions(sampleScript: string, targetDuration: number): string {
-  return `\n\nUSER CREATIVE BRIEF — CONTROLLING SOURCE OF TRUTH\nThe complete sample below is intentional creative direction, not disposable inspiration. Follow its scene sequence, roles, timing, key dialogue, language, tone, brand reveal, and CTA. Preserve distinctive supplied dialogue substantially verbatim; do not replace it with a generic monologue. Add or heighten cinematic comedy, emotion, music, transitions, and visuals around the user's idea, without contradicting it. Keep the selected runtime at exactly ${targetDuration} seconds and ensure the scenes and spoken lines fit.\n\nBEGIN USER SAMPLE (preserve the content and intent):\n${sampleScript}\nEND USER SAMPLE\n\nTranslate the supplied scene beats into a screenplay-style script and a matching cinematic shot plan. Keep all requested spoken lines in order and assign them accurately to shot dialogue. Use stage direction for visual/action/music cues; do not mistake those cues for spoken words. A requested "brand reveal", "logo", or "keep the URL/domain visible" beat is delivered as a clean brand-color/product moment; never describe a logo, wordmark, app icon, domain, URL, or on-screen text for the video model to draw (the platform composites the real brand name and website as clean text in post-production).\n`;
+  return `\n\nUSER CREATIVE BRIEF - CONTROLLING SOURCE OF TRUTH\nThe complete sample below is intentional creative direction, not disposable inspiration. Follow its scene sequence, roles, timing, key dialogue, language, tone, brand reveal, and CTA. Preserve distinctive supplied dialogue substantially verbatim; do not replace it with a generic monologue. Add or heighten cinematic comedy, emotion, music, transitions, and visuals around the user's idea, without contradicting it. Keep the selected runtime at exactly ${targetDuration} seconds and ensure the scenes and spoken lines fit.\n\nBEGIN USER SAMPLE (preserve the content and intent):\n${sampleScript}\nEND USER SAMPLE\n\nTranslate the supplied scene beats into a screenplay-style script and a matching cinematic shot plan. Keep all requested spoken lines in order and assign them accurately to shot dialogue. Use stage direction for visual/action/music cues; do not mistake those cues for spoken words. A requested "brand reveal", "logo", or "keep the URL/domain visible" beat is delivered as a clean brand-color/product moment; never describe a logo, wordmark, app icon, domain, URL, or on-screen text for the video model to draw (the platform composites the real brand name and website as clean text in post-production).\n`;
 }
 
 async function generateSingleVideoBlueprint(
@@ -155,14 +171,14 @@ async function generateSingleVideoBlueprint(
     prompt: `${renderGroundingBlock(ctx)}
 ${opts.prompt ? `\nAdditional direction from the user: ${opts.prompt}\n` : ""}
 ${opts.sampleScript ? buildCreativeVisionInstructions(opts.sampleScript, durationTarget) : ""}
-Create exactly 1 short-form cinematic marketing video blueprint for this business${typeHint}. This is video ${opts.index + 1} of ${opts.total} — make it feel distinct from others in the set.
+Create exactly 1 short-form cinematic marketing video blueprint for this business${typeHint}. This is video ${opts.index + 1} of ${opts.total} - make it feel distinct from others in the set.
 
 TARGET DURATION: ${durationTarget} seconds. The "duration" field MUST be exactly ${durationTarget}. Script word count must match the duration guideline in the system prompt. Shot durations must sum to exactly ${durationTarget}s.
 
 OUTPUT GUIDANCE:
 - Make the script and storyboard reflect the supplied creative brief, including scene headings, timing, character dialogue, transitions, and CTA where provided. Do not flatten or omit requested scenes.
 - Keep the total spoken dialogue within the selected runtime. If the sample is overlength, keep its signature quoted lines and CTA, shorten less-essential dialogue/voiceover, and preserve the full scene sequence visually. Do not silently omit content; where a material conflict remains, state it briefly in the storyboard instead of inventing a different concept.
-- Provide at least one cinematic-plan shot for every distinct scene in the user's sample (or 5–10 coherent shots if no scene structure is supplied). Additional shots are welcome when they help translate the brief. Shot durations must be positive integers summing to exactly ${durationTarget}.
+- Provide at least one cinematic-plan shot for every distinct scene in the user's sample (or 5-10 coherent shots if no scene structure is supplied). Additional shots are welcome when they help translate the brief. Shot durations must be positive integers summing to exactly ${durationTarget}.
 - For every physical action, specify the object, who/what supports it, how contact is made, and the visible action/result. Preserve the exact real-world cause-and-effect in the supplied scene; do not add impossible or unsupported prop behavior.
 - Keep each shot's dialogue faithful to the corresponding spoken line(s), in order. Use multi-sentence descriptions wherever the requested visual detail needs them; do not compress away essential direction.
 
@@ -175,9 +191,9 @@ Return JSON with this exact structure:
       "script": "complete screenplay-style commercial script. Preserve the user's scene structure, timing, named roles, key dialogue, requested language, and CTA; include concise stage directions and clearly labeled dialogue/voiceover as appropriate",
       "storyboard": "scene-by-scene visual narrative reflecting the user's supplied beats, transitions, and cinematic direction",
       "duration": ${durationTarget},
-      "hookStrength": <0–100 integer>,
-      "engagementPotential": <0–100 integer>,
-      "viralPotential": <0–100 integer>,
+      "hookStrength": <0-100 integer>,
+      "engagementPotential": <0-100 integer>,
+      "viralPotential": <0-100 integer>,
       "cinematicPlan": {
         "visualStyle": "one-sentence style description",
         "characterDescription": "consistent appearance and wardrobe of all featured characters",
@@ -185,11 +201,12 @@ Return JSON with this exact structure:
         "lighting": "lighting direction, including any scene-to-scene transition",
         "cameraLanguage": "camera and lens language suited to the supplied scenes",
         "performanceDirection": "performance direction for each role, including comedic and emotional beats where needed",
+        "soundDesign": "overall ambience, emotional music theme, recurring motifs, and strategic silence across the whole piece",
         "shots": [
           {
             "shotNumber": 1,
             "duration": <integer seconds>,
-            "dialogue": "exact words the actor speaks during this shot — or empty string if silent",
+            "dialogue": "exact words the actor speaks during this shot - or empty string if silent",
             "environment": "specific location and continuity detail",
             "subjectAction": "filmable action and story beat for this shot, preserving script order",
             "objectSupport": "what supports each visible prop and when it is held or set down",
@@ -200,7 +217,9 @@ Return JSON with this exact structure:
             "lensStyle": "e.g. 35mm",
             "lighting": "specific lighting direction for this shot",
             "visualEffects": "specific effect or 'none'",
-            "transition": "transition into the next story beat"
+            "transition": "transition into the next story beat, including any J-cut/L-cut or reaction-timing intent",
+            "blocking": "character positions, height, eyelines, screen direction, movement routes, obstacles, and matching actions across cuts",
+            "soundDesign": "ambience, footsteps, doors, vehicles, handling sounds, breath, dialogue clarity, music cue, or strategic silence for this shot"
           }
         ],
         "textOverlayPlacement": "abstract brand-color/visual-motif placement and timing for the final beat (never a logo, wordmark, URL, or on-screen text)",
@@ -221,7 +240,7 @@ export async function generateVideoBlueprints(
   opts: { count: number; type?: string; prompt?: string; sampleScript?: string; targetDuration?: number; locale?: string },
 ): Promise<VideoBlueprintResult[]> {
   // Generate one video per Claude call (fits in 4096 tokens even for verbose output).
-  // Run all in parallel for speed — N concurrent Sonnet calls is fine under normal quota.
+  // Run all in parallel for speed - N concurrent Sonnet calls is fine under normal quota.
   const jobs = Array.from({ length: opts.count }, (_, i) =>
     generateSingleVideoBlueprint(ctx, { ...opts, index: i, total: opts.count, targetDuration: opts.targetDuration }),
   );
@@ -244,7 +263,7 @@ export async function generateAdCreatives(
   const response = await generateJson<{ ads: AdCreativeResult[] }>({
     system:
       "You are a senior performance ad copywriter. You write specific, on-brand ad creatives grounded in the " +
-      "real business context provided — never generic filler, never an ad about the platform itself. " +
+      "real business context provided - never generic filler, never an ad about the platform itself. " +
       "Respond with ONLY a single JSON object, no prose.",
     prompt: `${renderGroundingBlock(ctx)}
 ${opts.prompt ? `\nAdditional direction from the user: ${opts.prompt}\n` : ""}
@@ -287,12 +306,12 @@ export interface ContentPieceResult {
 }
 
 const CONTENT_TYPE_BRIEFS: Record<string, string> = {
-  blog: "an engaging, informative blog post (800-1000 words) that addresses a key pain point or topic highly relevant to this business's target audience, using the business's brand voice — with a compelling intro, practical sections with markdown subheadings (##), and a clear CTA",
-  whitepaper: "a concise executive whitepaper (600-800 words) that positions this business as a thought leader in its space — include an Executive Summary, 3-4 key insight sections with markdown subheadings (##), and strategic recommendations grounded in the business's market context",
-  "case-study": "a compelling case study (500-700 words) showing how this type of business helped a client solve a real problem — structured as ## The Challenge, ## The Solution, ## The Results, with specific plausible outcomes matching this business's value proposition",
-  "landing-page": "high-converting landing page copy structured with: ## Headline (punchy H1), ## Value Proposition (subheadline), ## Key Benefits (3 bullet points), ## Social Proof (a testimonial-style quote), ## Features (3 key features), ## CTA — grounded in this business's ICP and UVP",
-  "email-sequence": "a 3-email nurture sequence (200-250 words each) designed to move a lead from awareness to purchase for this business — each email includes ## Email 1/2/3, Subject:, Preview:, and Body: — all grounded in the business's brand voice and audience",
-  "press-release": "a professional press release (400-500 words) announcing a significant milestone or launch for this business — include ## HEADLINE, dateline (city, date), lead paragraph (who/what/when/where/why), two supporting paragraphs, a quote from a company spokesperson, and a boilerplate paragraph",
+  blog: "an engaging, informative blog post (800-1000 words) that addresses a key pain point or topic highly relevant to this business's target audience, using the business's brand voice - with a compelling intro, practical sections with markdown subheadings (##), and a clear CTA",
+  whitepaper: "a concise executive whitepaper (600-800 words) that positions this business as a thought leader in its space - include an Executive Summary, 3-4 key insight sections with markdown subheadings (##), and strategic recommendations grounded in the business's market context",
+  "case-study": "a compelling case study (500-700 words) showing how this type of business helped a client solve a real problem - structured as ## The Challenge, ## The Solution, ## The Results, with specific plausible outcomes matching this business's value proposition",
+  "landing-page": "high-converting landing page copy structured with: ## Headline (punchy H1), ## Value Proposition (subheadline), ## Key Benefits (3 bullet points), ## Social Proof (a testimonial-style quote), ## Features (3 key features), ## CTA - grounded in this business's ICP and UVP",
+  "email-sequence": "a 3-email nurture sequence (200-250 words each) designed to move a lead from awareness to purchase for this business - each email includes ## Email 1/2/3, Subject:, Preview:, and Body: - all grounded in the business's brand voice and audience",
+  "press-release": "a professional press release (400-500 words) announcing a significant milestone or launch for this business - include ## HEADLINE, dateline (city, date), lead paragraph (who/what/when/where/why), two supporting paragraphs, a quote from a company spokesperson, and a boilerplate paragraph",
 };
 
 export async function generateContentPieces(
@@ -305,15 +324,15 @@ export async function generateContentPieces(
   const response = await generateJson<{ pieces: ContentPieceResult[] }>({
     system:
       "You are a senior content strategist and copywriter. You write high-quality, specific marketing content " +
-      "grounded in the real business context provided — never generic filler, never content about a fictional " +
+      "grounded in the real business context provided - never generic filler, never content about a fictional " +
       "or placeholder business. Every piece must name the actual business, reference its real products/services, " +
       "and speak directly to its target audience. Use the brand voice described. " +
-      "Score each piece honestly with integer scores 60–99. Respond with ONLY a single JSON object, no prose.",
+      "Score each piece honestly with integer scores 60-99. Respond with ONLY a single JSON object, no prose.",
     prompt: `${renderGroundingBlock(ctx)}
 ${opts.prompt ? `\nAdditional direction from the user: ${opts.prompt}\n` : ""}
 Write exactly ${cap} piece(s) of the following content type: ${brief}
 
-IMPORTANT: Every word must be specific to THIS business — use the actual business name, its exact products/services, its specific target audience, and its brand voice from the context above. Do not use generic marketing boilerplate.
+IMPORTANT: Every word must be specific to THIS business - use the actual business name, its exact products/services, its specific target audience, and its brand voice from the context above. Do not use generic marketing boilerplate.
 
 Return JSON:
 {
