@@ -5,6 +5,7 @@ import pino from "pino";
 import { objectStorageClient, signObjectURL } from "./objectStorage.js";
 import { extractLastFramePng } from "./wanFfmpeg.js";
 import { assembleSequentialClips } from "./grokRenderer.js";
+import { withPhysicalContinuity } from "./physicalContinuity.js";
 import type { CommercialRenderer, CommercialRenderJob, CommercialRenderResult, CommercialRendererCapabilities } from "./commercialRenderer.js";
 import { db, klingSceneJobsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
@@ -322,8 +323,15 @@ function parseCinematicPlan(raw?: string | null): CinematicPlanShape | null {
   try { return JSON.parse(raw) as CinematicPlanShape; } catch { return null; }
 }
 
+/** MiniMax H3 Lite T2V accepts whole-second durations 4-15. */
+export function clampShotDuration(raw: unknown): number {
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n) || n <= 0) return MINIMAX_SCENE_DURATION_SEC;
+  return Math.min(15, Math.max(4, n));
+}
+
 /** Build a single full-frame segment prompt from the cinematic plan + script. */
-function buildMinimaxCommercialPrompt(job: CommercialRenderJob, segmentIndex: number, segmentCount: number): string {
+export function buildMinimaxCommercialPrompt(job: CommercialRenderJob, segmentIndex: number, segmentCount: number): string {
   const plan = parseCinematicPlan(job.cinematicPlan);
   const parts: string[] = [];
   if (segmentCount > 1) parts.push(`This is clip ${segmentIndex + 1} of ${segmentCount} of one continuous commercial.`);
@@ -359,11 +367,18 @@ function buildMinimaxCommercialPrompt(job: CommercialRenderJob, segmentIndex: nu
     });
     if (shotLines.length) parts.push(shotLines.join("\n\n"));
   }
-  if (job.script && job.script.trim()) parts.push(`Narration / dialogue context: ${job.script.trim()}`);
+  if (job.script && job.script.trim()) {
+    // H3 Lite text-to-video is silent, so the spoken line becomes a *visual
+    // performance* direction: the character is seen speaking it. Audio (TTS
+    // voiceover, music, ambience) is mixed downstream in post-production.
+    parts.push(
+      `Spoken line (deliver visually): the character is seen speaking this exact line aloud with natural, believable lip movement, breath, microexpressions and delivery - no other words. Match the acting to these words: "${job.script.trim()}"`,
+    );
+  }
   else if (job.storyboard && job.storyboard.trim()) parts.push(`Storyboard: ${job.storyboard.trim()}`);
   parts.push("Generate ONE single full-frame continuous cinematic shot filling the entire frame. Never create split-screen, grids, panels, contact sheets, or picture-in-picture.");
   parts.push(NO_TEXT_RULE);
-  return parts.join("\n\n").slice(0, 7000);
+  return withPhysicalContinuity(parts.join("\n\n")).slice(0, 7000);
 }
 
 /**
@@ -392,25 +407,58 @@ export class MinimaxCommercialRenderer implements CommercialRenderer {
     if (!bucket) throw new Error("Object storage is not configured");
 
     const targetDurationSec = Math.min(60, Math.max(1, Math.round(job.durationSec ?? 15)));
-    const segmentCount = Math.ceil(targetDurationSec / 15);
     const clips: Buffer[] = [];
     let cursor = 0;
 
-    for (let i = 0; i < segmentCount; i++) {
-      const segStart = i * 15;
-      const segDuration = Math.min(15, Math.max(4, targetDurationSec - segStart));
-      const prompt = buildMinimaxCommercialPrompt(
-        { ...job, segmentStartSec: segStart, segmentIndex: i + 1, segmentCount, durationSec: segDuration, totalDurationSec: targetDurationSec },
-        i,
-        segmentCount,
-      );
-      logger.info({ videoId: job.videoId, segment: i + 1, segmentCount, segDuration }, "[MinimaxRenderer] Submitting commercial segment");
-      const taskId = await submitT2V(prompt, job.aspectRatio, segDuration);
-      const result = await pollResult(taskId);
-      const url = extractVideoUrl(result.outputs);
-      if (!url) throw new Error("MiniMax commercial segment completed with no video URL");
-      clips.push(await downloadToBuffer(url));
-      cursor += segDuration;
+    const plan = parseCinematicPlan(job.cinematicPlan);
+    const shots = (plan?.shots ?? []).filter((s): s is NonNullable<typeof s> => s && typeof s === "object");
+    const usePerShot = shots.length >= 2;
+
+    if (usePerShot) {
+      // One T2V request per planned shot so each shot's own direction (action,
+      // expression, camera, lighting, dialogue) drives a focused clip instead of
+      // being flattened into a single 15s "continuous shot" prompt.
+      for (let i = 0; i < shots.length; i++) {
+        const shot = shots[i]!;
+        const shotDur = clampShotDuration(shot.duration);
+        const singlePlan = { ...plan, shots: [shot] };
+        const shotJob: CommercialRenderJob = {
+          ...job,
+          cinematicPlan: JSON.stringify(singlePlan),
+          script: shot.dialogue?.trim() ? shot.dialogue.trim() : job.script,
+          durationSec: shotDur,
+          totalDurationSec: targetDurationSec,
+          segmentStartSec: cursor,
+          segmentIndex: i + 1,
+          segmentCount: shots.length,
+        };
+        const prompt = buildMinimaxCommercialPrompt(shotJob, i, shots.length);
+        logger.info({ videoId: job.videoId, shot: i + 1, shotCount: shots.length, shotDur }, "[MinimaxRenderer] Submitting per-shot segment");
+        const taskId = await submitT2V(prompt, job.aspectRatio, shotDur);
+        const result = await pollResult(taskId);
+        const url = extractVideoUrl(result.outputs);
+        if (!url) throw new Error(`MiniMax shot ${i + 1} completed with no video URL`);
+        clips.push(await downloadToBuffer(url));
+        cursor += shotDur;
+      }
+    } else {
+      const segmentCount = Math.ceil(targetDurationSec / 15);
+      for (let i = 0; i < segmentCount; i++) {
+        const segStart = i * 15;
+        const segDuration = Math.min(15, Math.max(4, targetDurationSec - segStart));
+        const prompt = buildMinimaxCommercialPrompt(
+          { ...job, segmentStartSec: segStart, segmentIndex: i + 1, segmentCount, durationSec: segDuration, totalDurationSec: targetDurationSec },
+          i,
+          segmentCount,
+        );
+        logger.info({ videoId: job.videoId, segment: i + 1, segmentCount, segDuration }, "[MinimaxRenderer] Submitting commercial segment");
+        const taskId = await submitT2V(prompt, job.aspectRatio, segDuration);
+        const result = await pollResult(taskId);
+        const url = extractVideoUrl(result.outputs);
+        if (!url) throw new Error("MiniMax commercial segment completed with no video URL");
+        clips.push(await downloadToBuffer(url));
+        cursor += segDuration;
+      }
     }
     if (clips.length === 0) throw new Error("MiniMax render produced no usable clips");
 
