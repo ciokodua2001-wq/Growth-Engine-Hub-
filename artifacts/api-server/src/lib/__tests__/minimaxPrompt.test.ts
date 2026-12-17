@@ -66,11 +66,11 @@ describe("buildMinimaxCommercialPrompt (offline, no provider calls)", () => {
     expect(prompt).toContain("Transition: Cut");
   });
 
-  it("frames the shot dialogue as a visual performance (silent model, audio added downstream)", () => {
+  it("drives native audio to speak the approved dialogue verbatim", () => {
     const prompt = buildMinimaxCommercialPrompt(job, 0, 1);
-    expect(prompt).toContain("Spoken line (deliver visually)");
+    expect(prompt).toContain("STRICT AUDIO RULE");
     expect(prompt).toContain("You didn't start a business to spend all day managing it.");
-    expect(prompt).toContain("natural, believable lip movement");
+    expect(prompt).toContain("natural pacing, emotion, and a distinct character voice");
   });
 
   it("applies physical-realism cause-and-effect rules", () => {

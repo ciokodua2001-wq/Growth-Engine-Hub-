@@ -17,15 +17,15 @@ const logger = pino({ name: "minimaxRenderer" });
 // (WAVESPEED_AI_API_KEY) fronts MiniMax H3 Lite text-to-video. Verified against
 // the public contract at wavespeed.ai/docs/docs-api/minimax/h3-lite/text-to-video:
 //   1. POST {BASE_URL}/minimax/h3-lite/text-to-video
-//      { prompt, aspect_ratio, resolution, duration }
+//      { prompt, aspect_ratio, resolution, duration, generate_audio }
 //      -> { data: { id: "pred_..." } }
 //   2. Poll GET {BASE_URL}/predictions/{id}/result until status === "completed"
 //      (or a terminal failure). outputs[] carries the downloadable clip URL.
 //
-// v1 is text-to-video ONLY: continuity scenes (newSceneCut=false) are also
-// rendered from text using the already continuity-augmented prompt rather than
-// a MiniMax image-to-video model. This keeps the integration to the exact
-// model the operator requested; I2V continuity can be layered in later.
+// MiniMax H3 generates native synchronized audio by default (the underlying
+// MiniMax `generate_audio` flag defaults to true). We send generate_audio: true
+// explicitly so WaveSpeed returns a video WITH speech/ambience rather than a
+// silent clip. I2V continuity (first/last-frame) can be layered in later.
 
 const BASE_URL = "https://api.wavespeed.ai/api/v3";
 const T2V_MODEL_ID = "minimax/h3-lite/text-to-video";
@@ -94,6 +94,7 @@ async function submitT2V(prompt: string, aspectRatio: string, durationSec: numbe
     aspect_ratio: mapAspectRatioForMinimax(aspectRatio),
     resolution: MINIMAX_RESOLUTION,
     duration: durationSec,
+    generate_audio: true,
   };
 
   for (let attempt = 1; attempt <= SUBMIT_MAX_ATTEMPTS; attempt++) {
@@ -372,14 +373,17 @@ export function buildMinimaxCommercialPrompt(job: CommercialRenderJob, segmentIn
     if (shotLines.length) parts.push(shotLines.join("\n\n"));
   }
   if (job.script && job.script.trim()) {
-    // H3 Lite text-to-video is silent, so the spoken line becomes a *visual
-    // performance* direction: the character is seen speaking it. Audio (TTS
-    // voiceover, music, ambience) is mixed downstream in post-production.
+    // MiniMax H3 generates native audio (generate_audio defaults true). Drive it
+    // to speak the customer's approved words - verbatim, nothing else - while the
+    // soundDesign cues shape synchronized ambience/music.
     parts.push(
-      `Spoken line (deliver visually): the character is seen speaking this exact line aloud with natural, believable lip movement, breath, microexpressions and delivery - no other words. Match the acting to these words: "${job.script.trim()}"`,
+      `STRICT AUDIO RULE: the only intelligible speech allowed is this exact approved dialogue, verbatim and in order: "${job.script.trim()}". Speak these words only, with natural pacing, emotion, and a distinct character voice. Never speak, sing, paraphrase, or narrate the visual action, camera direction, or stage direction, and add no other words or voices. Natural synchronized ambience and music are allowed and must not obscure the dialogue. The character's lip movement, breath, and microexpressions must match these exact words.`,
     );
   }
-  else if (job.storyboard && job.storyboard.trim()) parts.push(`Storyboard: ${job.storyboard.trim()}`);
+  else if (job.storyboard && job.storyboard.trim()) {
+    parts.push(`Storyboard: ${job.storyboard.trim()}`);
+    parts.push("Audio: generate only natural, synchronized environmental ambience and music appropriate to the scene. No intelligible speech.");
+  }
   parts.push("Generate ONE single full-frame continuous cinematic shot filling the entire frame. Never create split-screen, grids, panels, contact sheets, or picture-in-picture.");
   parts.push(NO_TEXT_RULE);
   return withPhysicalContinuity(parts.join("\n\n")).slice(0, 7000);
@@ -395,7 +399,7 @@ export class MinimaxCommercialRenderer implements CommercialRenderer {
   readonly name = "MinimaxCommercialRenderer";
   readonly description = "MiniMax H3 Lite (WaveSpeed) text-to-video commercial generation";
   readonly capabilities: CommercialRendererCapabilities = {
-    supportsVoiceover: false,
+    supportsVoiceover: true,
     supportsFootage: true,
     supportsCaptions: false,
     maxResolution: "1080p",
