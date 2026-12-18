@@ -10,6 +10,7 @@ import {
   assetsTable,
 } from "@workspace/db";
 import { requireProjectOwnershipParam } from "../lib/authz.js";
+import { refreshSignedObjectURL } from "../lib/objectStorage.js";
 
 // Unified Asset Library. Aggregates every authoritative asset record for a
 // project into one normalized list WITHOUT duplicating files: each item points
@@ -151,7 +152,18 @@ router.get("/projects/:id/library", async (req, res): Promise<void> => {
 
     items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-    res.json({ items, total: items.length });
+    // Refresh any expired presigned URLs so historical assets remain reachable.
+    // refreshSignedObjectURL re-signs locally (no network I/O) and passes
+    // public/plain URLs through unchanged.
+    const refreshed = await Promise.all(
+      items.map(async (it) => ({
+        ...it,
+        previewUrl: it.previewUrl ? await refreshSignedObjectURL(it.previewUrl) : null,
+        downloadUrl: it.downloadUrl ? await refreshSignedObjectURL(it.downloadUrl) : null,
+      }))
+    );
+
+    res.json({ items: refreshed, total: refreshed.length });
   } catch (err) {
     req.log.error({ err }, "GET /projects/:id/library failed");
     res.status(500).json({ error: "Failed to load library" });

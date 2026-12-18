@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { db } from "@workspace/db";
+import { db, assetsTable } from "@workspace/db";
 import { requireUserId, loadOwnedProject, requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { consumeQuota } from "../lib/planLimits.js";
 import { getGroundingContext } from "../lib/projectContext.js";
@@ -81,6 +81,25 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
     req.log.error({ err }, "Image upload failed");
     res.status(502).json({ error: "Failed to upload generated image" });
     return;
+  }
+
+  // Register each generated image in the Asset Library. Non-fatal: the images
+  // are already generated and the user should still receive them even if the
+  // library registration fails (we log and continue).
+  try {
+    const imageName = prompt?.trim() ? prompt.trim().slice(0, 80) : "AI-generated image";
+    await db.insert(assetsTable).values(
+      urls.map((url) => ({
+        projectId,
+        type: "image",
+        name: imageName,
+        url,
+        thumbnailUrl: url,
+        mimeType: "image/png",
+      }))
+    );
+  } catch (err: unknown) {
+    req.log.error({ err }, "Image asset registration failed");
   }
 
   res.json({

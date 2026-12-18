@@ -410,3 +410,26 @@ export async function signObjectURL({
   const expiresIn = Math.max(1, Math.min(ttlSec, 604800));
   return getSignedUrl(s3, command, { expiresIn });
 }
+
+/**
+ * Re-signs a previously-issued presigned URL so historical assets don't break
+ * once their signature expires. Presigned URLs embed the object path in their
+ * pathname (path-style: /{bucket}/{object}), so we can deterministically re-sign
+ * without storing the object key separately. Non-presigned (public) URLs and
+ * unparseable values pass through unchanged. getSignedUrl is a local HMAC
+ * computation - no network round-trip.
+ */
+export async function refreshSignedObjectURL(storedUrl: string, ttlSec = 604800): Promise<string> {
+  if (!storedUrl || !storedUrl.startsWith("http")) return storedUrl;
+  try {
+    const u = new URL(storedUrl);
+    // Only re-sign URLs that actually carry a signature; public/plain URLs are
+    // already permanent and should not be rewritten.
+    if (!u.searchParams.has("X-Amz-Signature")) return storedUrl;
+    const { bucketName, objectName } = parseObjectPath(u.pathname);
+    return await signObjectURL({ bucketName, objectName, method: "GET", ttlSec });
+  } catch {
+    // Fall back to the stored URL on any parse/sign error.
+    return storedUrl;
+  }
+}
