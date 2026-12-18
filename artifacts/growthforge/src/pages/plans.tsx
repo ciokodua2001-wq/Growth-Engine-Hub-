@@ -63,6 +63,8 @@ const PLANS: Plan[] = [
           "1 Marketing Strategy / month",
           "3 AI Customer Personas / month",
           "1 AI SEO Strategy / month",
+          "5 SEO Blog Posts / month",
+          "4 SEO Coach check-ins / month",
         ],
       },
       {
@@ -72,6 +74,7 @@ const PLANS: Plan[] = [
           "50 Social Posts / month",
           "10 Email Campaigns / month",
           "10 AI Ad Creatives / month",
+          "15 AI Images / month",
         ],
       },
       {
@@ -118,6 +121,8 @@ const PLANS: Plan[] = [
           "3 Marketing Strategies / month",
           "10 AI Customer Personas / month",
           "3 AI SEO Strategies / month",
+          "15 SEO Blog Posts / month",
+          "4 SEO Coach check-ins / month",
         ],
       },
       {
@@ -127,6 +132,8 @@ const PLANS: Plan[] = [
           "100 Social Posts / month",
           "30 Email Campaigns / month",
           "30 AI Ad Creatives / month",
+          "Unlimited AI Content (blog, whitepaper, case study & more)",
+          "30 AI Images / month",
         ],
       },
       {
@@ -151,7 +158,7 @@ const PLANS: Plan[] = [
       {
         icon: <Bot className="w-3.5 h-3.5" />,
         label: "Forge AI Agent",
-        items: ["600 Forge AI Chats / month", "Priority Support"],
+        items: ["600 Forge AI Chats / month", "Priority Support (concierge)"],
       },
     ],
   },
@@ -176,6 +183,8 @@ const PLANS: Plan[] = [
           "6 Marketing Strategies / month",
           "20 AI Customer Personas / month",
           "6 AI SEO Strategies / month",
+          "30 SEO Blog Posts / month",
+          "4 SEO Coach check-ins / month",
         ],
       },
       {
@@ -185,6 +194,8 @@ const PLANS: Plan[] = [
           "200 Social Posts / month",
           "60 Email Campaigns / month",
           "60 AI Ad Creatives / month",
+          "Unlimited AI Content (blog, whitepaper, case study & more)",
+          "60 AI Images / month",
         ],
       },
       {
@@ -205,7 +216,7 @@ const PLANS: Plan[] = [
           "AI Campaign Builder",
           "Social Scheduling",
           "White-Label Reports",
-          "Dedicated Onboarding",
+          "Dedicated Onboarding (concierge)",
         ],
       },
       {
@@ -237,6 +248,8 @@ const PLANS: Plan[] = [
           "15 Marketing Strategies / month",
           "50 AI Customer Personas / month",
           "20 AI SEO Strategies / month",
+          "Unlimited SEO Blog Posts / month",
+          "Unlimited SEO Coach check-ins / month",
         ],
       },
       {
@@ -246,6 +259,8 @@ const PLANS: Plan[] = [
           "400 Social Posts / month",
           "120 Email Campaigns / month",
           "120 AI Ad Creatives / month",
+          "Unlimited AI Content (blog, whitepaper, case study & more)",
+          "120 AI Images / month",
         ],
       },
       {
@@ -274,7 +289,7 @@ const PLANS: Plan[] = [
         items: [
           "4,000 Forge AI Chats / month",
           "Team Members",
-          "Dedicated Success Manager",
+          "Dedicated Success Manager (concierge)",
         ],
       },
     ],
@@ -410,7 +425,7 @@ function PlanCard({
             )}
           </button>
           {!priceId && (
-            <p className="text-center text-[10px] text-white/20">Loading pricing…</p>
+            <p className="text-center text-[10px] text-white/20">Loading pricing...</p>
           )}
         </div>
       </div>
@@ -564,7 +579,7 @@ export default function PlansPage() {
               <div>
                 <p className="text-[#00E676] font-semibold text-sm">Subscription activated!</p>
                 <p className="text-white/50 text-xs mt-0.5">
-                  Welcome to GrowthForge. Your plan is now active —{" "}
+                  Welcome to GrowthForge. Your plan is now active -{" "}
                   <Link href="/dashboard" className="underline hover:text-white">
                     go to your dashboard
                   </Link>
@@ -581,7 +596,7 @@ export default function PlansPage() {
               className="w-full max-w-[1600px] w-[min(95vw,1600px)] mb-6 flex items-center gap-3 px-5 py-4 rounded-2xl border border-white/10 bg-white/5"
             >
               <X className="w-5 h-5 text-white/40 shrink-0" />
-              <p className="text-white/50 text-sm">Checkout cancelled — you can try again anytime.</p>
+              <p className="text-white/50 text-sm">Checkout cancelled - you can try again anytime.</p>
             </motion.div>
           )}
         </AnimatePresence>
@@ -670,6 +685,8 @@ export default function PlansPage() {
           transition={{ delay: 0.5 }}
           className="text-white/25 text-xs mt-10 text-center"
         >
+          Concierge services (priority support, dedicated onboarding, and success manager) are human-assisted
+          and fulfilled within 24-48 hours. Features marked "Coming Soon" launch after general availability.{" "}
           All plans billed monthly. Cancel anytime from your billing portal. By subscribing you agree to our{" "}
           <Link href="/terms" className="underline hover:text-white/50">
             Terms of Service
