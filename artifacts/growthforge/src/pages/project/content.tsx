@@ -11,7 +11,7 @@ import {
 } from "@workspace/api-client-react";
 import { motion } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
-import { Loader2, FileText, Zap, Trash2, ChevronDown, ChevronUp, Pencil, Save, X } from "lucide-react";
+import { Loader2, FileText, Zap, Trash2, ChevronDown, ChevronUp, Pencil, Save, X, Copy, Download, RefreshCw } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import GenerateModal from "@/components/ui/generate-modal";
 import { TrialGate } from "@/components/ui/trial-gate";
@@ -65,6 +65,7 @@ export default function ProjectContent() {
   const [editBody, setEditBody] = useState("");
   const [editMetaDescription, setEditMetaDescription] = useState("");
   const [editSeoKeywords, setEditSeoKeywords] = useState("");
+  const [regeneratingId, setRegeneratingId] = useState<number | null>(null);
 
   const { data: project } = useGetProject(projectId, { query: { queryKey: getGetProjectQueryKey(projectId), enabled: !!projectId } });
   const { data: content, isLoading } = useListContent(projectId, { query: { queryKey: getListContentQueryKey(projectId), enabled: !!projectId } });
@@ -139,6 +140,56 @@ export default function ProjectContent() {
         onError: () => toast({ title: "Error", variant: "destructive", description: "Could not save changes." }),
       }
     );
+  };
+
+  const handleRegenerate = async (contentId: number) => {
+    setRegeneratingId(contentId);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/content/${contentId}/regenerate`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
+      });
+      if (!res.ok) {
+        const b = await res.json().catch(() => ({}));
+        const msg = (b as { error?: string }).error || "Regeneration failed";
+        throw new Error(msg);
+      }
+      await queryClient.invalidateQueries({ queryKey: getListContentQueryKey(projectId) });
+      toast({ title: "Regenerated", description: "A fresh draft has been written." });
+    } catch (err) {
+      toast({ title: "Error", variant: "destructive", description: (err as Error).message });
+    } finally {
+      setRegeneratingId(null);
+    }
+  };
+
+  const copyContent = async (item: { title: string; body?: string | null }) => {
+    const text = `${item.title}\n\n${item.body ?? ""}`.trim();
+    try {
+      await navigator.clipboard.writeText(text);
+      toast({ title: "Copied", description: "Content copied to clipboard." });
+    } catch {
+      toast({ title: "Copy failed", variant: "destructive" });
+    }
+  };
+
+  const exportContent = (item: { title: string; body?: string | null; type: string; metaDescription?: string | null; seoKeywords?: string | null }) => {
+    const md = [
+      `# ${item.title}`,
+      "",
+      item.body ?? "",
+      "",
+      item.metaDescription ? `> ${item.metaDescription}` : "",
+      item.seoKeywords ? `\nKeywords: ${item.seoKeywords}` : "",
+    ].filter(Boolean).join("\n").trim();
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${item.type}-${item.title.slice(0, 40).replace(/[^a-z0-9]+/gi, "-").toLowerCase() || "content"}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -227,6 +278,28 @@ export default function ProjectContent() {
                     title="Edit"
                   >
                     <Pencil className="h-4 w-4" />
+                  </button>
+                  <button
+                    onClick={() => copyContent(item)}
+                    className="p-2 rounded-lg hover:bg-secondary transition-colors text-muted-foreground hover:text-foreground"
+                    title="Copy to clipboard"
+                  >
+                    <Copy className="h-4 w-4" />
+                  </button>
+                  <button
+                    onClick={() => exportContent(item)}
+                    className="p-2 rounded-lg hover:bg-secondary transition-colors text-muted-foreground hover:text-foreground"
+                    title="Export as Markdown"
+                  >
+                    <Download className="h-4 w-4" />
+                  </button>
+                  <button
+                    onClick={() => handleRegenerate(item.id)}
+                    disabled={regeneratingId === item.id}
+                    className="p-2 rounded-lg hover:bg-secondary transition-colors text-muted-foreground hover:text-foreground disabled:opacity-50"
+                    title="Regenerate this piece"
+                  >
+                    {regeneratingId === item.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
                   </button>
                   <button
                     onClick={() => handleDelete(item.id)}

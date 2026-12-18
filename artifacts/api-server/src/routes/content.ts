@@ -168,6 +168,69 @@ router.patch("/projects/:id/content/:contentId", async (req, res): Promise<void>
   res.json({ ...updated, createdAt: updated.createdAt.toISOString() });
 });
 
+// Regenerate a single content piece in place (same record, fresh draft), so the
+// Asset Library link and history stay intact. Reuses the same grounding + engine.
+router.post("/projects/:id/content/:contentId/regenerate", requireActiveSubscription, async (req, res): Promise<void> => {
+  const params = GetContentParams.safeParse(req.params);
+  if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
+
+  const projectId = params.data.id;
+  const contentId = params.data.contentId;
+
+  if (!req.isPlatformOwner && !meetsMinPlan(req.project?.plan ?? "trial", "get-going")) {
+    res.status(403).json({ error: "AI Content generation is available on the Get-Going plan and higher." });
+    return;
+  }
+
+  const [existing] = await db
+    .select()
+    .from(contentTable)
+    .where(and(eq(contentTable.id, contentId), eq(contentTable.projectId, projectId)));
+  if (!existing) { res.status(404).json({ error: "Content not found" }); return; }
+
+  const ctx = await getGroundingContext(projectId);
+  if (!ctx) {
+    res.status(409).json({ error: "Complete your business analysis first - the Content Engine uses your brand voice and ICP to write content specific to your business." });
+    return;
+  }
+
+  const prompt = typeof req.body?.prompt === "string" && req.body.prompt.trim()
+    ? req.body.prompt.trim()
+    : undefined;
+
+  let pieces: ContentPieceResult[];
+  try {
+    pieces = await generateContentPieces(ctx, { type: existing.type, count: 1, prompt, locale: undefined });
+  } catch (err) {
+    req.log.error({ err, projectId, contentId }, "Content Engine: regenerate failed");
+    res.status(500).json({ error: "Regeneration failed. Please try again." });
+    return;
+  }
+
+  const piece = pieces[0];
+  if (!piece) {
+    res.status(500).json({ error: "AI returned no content. Please try again." });
+    return;
+  }
+
+  const [updated] = await db
+    .update(contentTable)
+    .set({
+      title: piece.title,
+      body: piece.body,
+      metaDescription: piece.metaDescription,
+      seoKeywords: piece.seoKeywords,
+      hookStrength: piece.hookStrength,
+      conversionPotential: piece.conversionPotential,
+      engagementPotential: piece.engagementPotential,
+      viralPotential: piece.viralPotential ?? 0,
+    })
+    .where(eq(contentTable.id, contentId))
+    .returning();
+
+  res.json({ ...updated, createdAt: updated.createdAt.toISOString() });
+});
+
 // Social Posts
 router.get("/projects/:id/social-posts", async (req, res): Promise<void> => {
   const params = ListSocialPostsParams.safeParse(req.params);
