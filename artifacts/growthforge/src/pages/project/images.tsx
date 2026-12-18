@@ -65,7 +65,7 @@ export default function ProjectImages() {
   ];
 
   return (
-    <div className="p-4 sm:p-6 md:p-8 w-full max-w-5xl">
+    <div className="p-4 sm:p-6 md:p-8 w-full">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 mb-8">
         <div className="flex items-center gap-3">
@@ -185,7 +185,7 @@ export default function ProjectImages() {
         {/* Generated images gallery */}
         <div>
           {generatedUrls.length > 0 ? (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 xl:grid-cols-3 gap-2">
               {generatedUrls.slice(0, 8).map((url, i) => (
                 <div key={`${url}-${i}`} className="relative rounded-xl overflow-hidden border border-white/8 aspect-video bg-white/3">
                   <img src={url} alt={`Generated ${i + 1}`} className="w-full h-full object-cover" />
