@@ -27,21 +27,21 @@ import { isTrialPlan, isUpgradeError } from "@/lib/plan-access";
 /* ── helpers ─────────────────────────────────────────────────── */
 
 function fmt(n: number | undefined | null, prefix = "", suffix = "") {
-  if (!n && n !== 0) return "—";
+  if (!n && n !== 0) return "-";
   if (n >= 1_000_000) return `${prefix}${(n / 1_000_000).toFixed(1)}M${suffix}`;
   if (n >= 1_000) return `${prefix}${(n / 1_000).toFixed(1)}K${suffix}`;
   return `${prefix}${n.toFixed(n % 1 === 0 ? 0 : 2)}${suffix}`;
 }
 
 function fmtCurrency(n: number | undefined | null) {
-  if (!n && n !== 0) return "—";
+  if (!n && n !== 0) return "-";
   if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
   return `$${n.toFixed(2)}`;
 }
 
 function fmtRoas(n: number | undefined | null) {
-  if (!n) return "—";
+  if (!n) return "-";
   return `${n.toFixed(2)}x`;
 }
 
@@ -111,7 +111,7 @@ export default function ProjectAnalytics() {
   const projectId = parseInt(params.projectId, 10);
   const [expandedReport, setExpandedReport] = useState<number | null>(null);
 
-  const { data: analytics, isLoading } = useGetProjectAnalytics(projectId, {
+  const { data: analytics, isLoading, isError, refetch } = useGetProjectAnalytics(projectId, {
     query: { queryKey: getGetProjectAnalyticsQueryKey(projectId), enabled: !!projectId },
   });
   const { data: reports } = useListReports(projectId, {
@@ -168,11 +168,23 @@ export default function ProjectAnalytics() {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          {/* Live data badge */}
-          <span className="flex items-center gap-1.5 text-[11px] font-bold px-3 py-1.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            Live Data
-          </span>
+          {/* Data-status badge: only claims "Live" when the request actually succeeded. */}
+          {isLoading ? (
+            <span className="flex items-center gap-1.5 text-[11px] font-bold px-3 py-1.5 rounded-full bg-white/5 text-muted-foreground border border-white/10">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              Loading
+            </span>
+          ) : isError ? (
+            <span className="flex items-center gap-1.5 text-[11px] font-bold px-3 py-1.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20">
+              <AlertCircle className="w-3 h-3" />
+              Data unavailable
+            </span>
+          ) : (
+            <span className="flex items-center gap-1.5 text-[11px] font-bold px-3 py-1.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              Live Data
+            </span>
+          )}
           {reportsLocked ? (
             <a
               href="/plans"
@@ -199,8 +211,19 @@ export default function ProjectAnalytics() {
         <div className="flex items-center justify-center py-32">
           <Loader2 className="h-8 w-8 animate-spin text-primary" />
         </div>
+      ) : isError ? (
+        <div className="text-center py-16">
+          <p className="text-muted-foreground mb-3">Couldn't load analytics. Check your connection and try again.</p>
+          <button
+            onClick={() => refetch()}
+            className="inline-flex items-center gap-2 bg-primary hover:bg-primary/90 text-primary-foreground font-bold px-5 py-2.5 rounded-xl text-sm transition-colors"
+          >
+            <Loader2 className="h-4 w-4" />
+            Retry
+          </button>
+        </div>
       ) : !analytics ? (
-        <div className="text-center py-16 text-muted-foreground">Failed to load analytics.</div>
+        <div className="text-center py-16 text-muted-foreground">No analytics data yet.</div>
       ) : (
         <>
           {/* Connected platforms */}
@@ -223,7 +246,7 @@ export default function ProjectAnalytics() {
               <div>
                 <div className="font-bold text-sm mb-1">No activity yet</div>
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  Start generating content, publishing social posts, sending emails, or running campaigns — 
+                  Start generating content, publishing social posts, sending emails, or running campaigns - 
                   your real numbers will appear here automatically.
                 </p>
               </div>
@@ -262,7 +285,7 @@ export default function ProjectAnalytics() {
             <SectionHeader icon={Mail} title="Email" badge={hasEmail ? `${analytics.sentCampaigns} campaigns sent` : undefined} />
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               <KpiCard label="Recipients" value={fmt(analytics.emailRecipients)} icon={Mail} color="text-emerald-400" empty={!hasEmail} delay={0} />
-              <KpiCard label="Open Rate" value={analytics.emailOpenRate ? `${analytics.emailOpenRate.toFixed(1)}%` : "—"} icon={TrendingUp} color="text-cyan-400" empty={!hasEmail} delay={0.05} />
+              <KpiCard label="Open Rate" value={analytics.emailOpenRate ? `${analytics.emailOpenRate.toFixed(1)}%` : "-"} icon={TrendingUp} color="text-cyan-400" empty={!hasEmail} delay={0.05} />
               <KpiCard label="Campaigns Sent" value={fmt(analytics.sentCampaigns)} icon={Mail} color="text-violet-400" empty={!hasEmail} delay={0.1} />
             </div>
             {!hasEmail && (
@@ -285,7 +308,7 @@ export default function ProjectAnalytics() {
             <div className="p-6 rounded-xl bg-card border border-border mb-8">
               <h2 className="font-bold mb-1 flex items-center gap-2 text-sm">
                 <BarChart2 className="h-4 w-4 text-primary" />
-                Content Activity — Last 30 Days
+                Content Activity - Last 30 Days
               </h2>
               <p className="text-xs text-muted-foreground mb-4">
                 Posts, content pieces, videos, and ad creatives created per day
@@ -336,7 +359,7 @@ export default function ProjectAnalytics() {
                       <FileText className="h-5 w-5 text-primary shrink-0 mt-0.5" />
                       <div className="flex-1 min-w-0">
                         <div className="font-bold text-sm capitalize">
-                          {report.type} Report — {report.period}
+                          {report.type} Report - {report.period}
                         </div>
                         <div className="text-xs text-muted-foreground mt-0.5">
                           {new Date(report.createdAt).toLocaleDateString()}
@@ -395,7 +418,7 @@ export default function ProjectAnalytics() {
             ) : (
               <div className="text-center py-10 rounded-xl border border-dashed border-border">
                 <p className="text-muted-foreground text-sm">
-                  No reports yet — click Generate Report to create your first AI performance report.
+                  No reports yet - click Generate Report to create your first AI performance report.
                 </p>
               </div>
             )}

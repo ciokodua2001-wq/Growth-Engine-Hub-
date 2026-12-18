@@ -35,24 +35,24 @@ const navGroups = [
     items: [
       { label: "Content Engine", path: "content", icon: FileText },
       { label: "Social Media", path: "social", icon: Share2 },
-      { label: "Email", path: "email", icon: Mail },
+      { label: "Email Marketing", path: "email", icon: Mail },
       { label: "Ad Creatives", path: "ads", icon: Rss },
-      { label: "Commercial Studio", path: "videos", icon: Video },
+      { label: "Commercial Video Studio", path: "videos", icon: Video },
     ],
   },
   {
     group: "Growth",
     items: [
       { label: "Campaigns", path: "campaigns", icon: Target },
-      { label: "Calendar", path: "calendar", icon: CalendarDays },
-      { label: "Assets", path: "assets", icon: FolderOpen },
-      { label: "Analytics", path: "analytics", icon: BarChart2 },
+      { label: "Content Calendar", path: "calendar", icon: CalendarDays },
+      { label: "Asset Library", path: "assets", icon: FolderOpen },
+      { label: "Analytics & Reporting", path: "analytics", icon: BarChart2 },
     ],
   },
   {
     group: "AI",
     items: [
-      { label: "AI Agent", path: "agent", icon: Bot },
+      { label: "Forge AI Assistant", path: "agent", icon: Bot },
     ],
   },
   {

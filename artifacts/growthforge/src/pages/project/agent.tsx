@@ -59,7 +59,7 @@ function MessageContent({ content }: { content: string }) {
         if (line.startsWith("- ")) {
           return (
             <div key={i} className="flex gap-2 items-start">
-              <span className="text-primary mt-0.5 shrink-0">•</span>
+              <span className="text-primary mt-0.5 shrink-0">*</span>
               <span>{line.slice(2)}</span>
             </div>
           );
@@ -76,6 +76,7 @@ export default function ProjectAgent() {
   const [message, setMessage] = useState("");
   const [rows, setRows] = useState(1);
   const [showUpgrade, setShowUpgrade] = useState(false);
+  const [serviceState, setServiceState] = useState<"online" | "error">("online");
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { data: history, isLoading } = useGetAgentHistory(projectId, { query: { queryKey: getGetAgentHistoryQueryKey(projectId), enabled: !!projectId } });
@@ -113,8 +114,13 @@ export default function ProjectAgent() {
         onSuccess: () => {
           queryClient.invalidateQueries({ queryKey: getGetAgentHistoryQueryKey(projectId) });
           refetchUsage();
+          setServiceState("online");
         },
-        onError: () => toast({ title: "Error", description: "Forge failed to respond.", variant: "destructive" }),
+        onError: (err) => {
+          setServiceState("error");
+          const msg = err instanceof Error ? err.message.replace(/^HTTP \d+[^:]*:\s*/i, "") : "";
+          toast({ title: "Forge couldn't respond", description: msg || "Something went wrong. Please try again.", variant: "destructive" });
+        },
       }
     );
   };
@@ -139,9 +145,9 @@ export default function ProjectAgent() {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-lg font-black tracking-tight">Forge</h1>
-              <span className="text-[10px] font-semibold uppercase tracking-widest text-primary/70 bg-primary/10 px-1.5 py-0.5 rounded-full">AI Agent</span>
+              <span className="text-[10px] font-semibold uppercase tracking-widest text-primary/70 bg-primary/10 px-1.5 py-0.5 rounded-full">AI Assistant</span>
             </div>
-            <p className="text-xs text-muted-foreground">Your autonomous marketing co-pilot</p>
+            <p className="text-xs text-muted-foreground">Your AI marketing assistant</p>
           </div>
           <div className="ml-auto flex items-center gap-3">
             {/* Message counter */}
@@ -155,9 +161,11 @@ export default function ProjectAgent() {
               <MessageSquare className="w-3 h-3" />
               {messagesRemaining} / {MESSAGE_LIMIT} messages
             </div>
-            <div className="flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/20 rounded-full px-3 py-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              <span className="text-xs text-emerald-400 font-medium">Online</span>
+            <div className={`flex items-center gap-1.5 rounded-full px-3 py-1 border ${serviceState === "online" ? "bg-emerald-500/10 border-emerald-500/20" : "bg-amber-500/10 border-amber-500/20"}`}>
+              <span className={`h-1.5 w-1.5 rounded-full ${serviceState === "online" ? "bg-emerald-400 animate-pulse" : "bg-amber-400"}`} />
+              <span className={`text-xs font-medium ${serviceState === "online" ? "text-emerald-400" : "text-amber-400"}`}>
+                {serviceState === "online" ? "Online" : "Unavailable"}
+              </span>
             </div>
           </div>
         </div>
@@ -394,7 +402,7 @@ export default function ProjectAgent() {
             onChange={handleInput}
             onKeyDown={handleKeyDown}
             disabled={limitReached}
-            placeholder={limitReached ? "Message limit reached — upgrade to continue" : "Ask Forge anything..."}
+            placeholder={limitReached ? "Message limit reached - upgrade to continue" : "Ask Forge anything..."}
             rows={rows}
             className="flex-1 bg-transparent text-sm placeholder:text-muted-foreground/60 focus:outline-none resize-none leading-relaxed disabled:cursor-not-allowed"
           />
@@ -413,7 +421,7 @@ export default function ProjectAgent() {
         <p className="text-center text-[10px] text-muted-foreground/40 mt-2">
           {limitReached
             ? "Upgrade to unlock unlimited AI messages."
-            : "Forge executes actions and saves outputs to your project modules automatically."}
+            : "Forge can analyze your business, generate content, and save it to your project modules."}
         </p>
       </div>
 
