@@ -34,6 +34,7 @@ import analyzeWebsiteRouter from "./analyze-website.js";
 import ownerRouter from "./owner.js";
 import supportRouter from "./support.js";
 import sourcesRouter from "./sources.js";
+import libraryRouter from "./library.js";
 
 const router: IRouter = Router();
 
@@ -72,5 +73,6 @@ router.use(analyzeWebsiteRouter);
 router.use(ownerRouter);
 router.use(supportRouter);
 router.use(sourcesRouter);
+router.use(libraryRouter);
 
 export default router;
