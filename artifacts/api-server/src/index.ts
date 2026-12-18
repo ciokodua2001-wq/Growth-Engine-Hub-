@@ -342,7 +342,7 @@ async function ensureCalendarActivitiesTable(): Promise<void> {
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS calendar_activities (
         id            serial PRIMARY KEY,
-        project_id    integer NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        project_id    integer NOT NULL,
         title         text NOT NULL,
         description   text,
         type          text NOT NULL DEFAULT 'other',

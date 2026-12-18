@@ -1,7 +1,6 @@
 import { pgTable, text, serial, timestamp, integer } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
-import { projectsTable } from "./projects";
 
 // Content Calendar planning activities. These are the client's own planned
 // marketing tasks (manual or AI-planned) and are distinct from the actual
@@ -10,7 +9,7 @@ import { projectsTable } from "./projects";
 // `published` is only ever set by an explicit, confirmed publication action.
 export const calendarActivitiesTable = pgTable("calendar_activities", {
   id: serial("id").primaryKey(),
-  projectId: integer("project_id").notNull().references(() => projectsTable.id, { onDelete: "cascade" }),
+  projectId: integer("project_id").notNull(),
   title: text("title").notNull(),
   description: text("description"),
   type: text("type").notNull().default("other"), // social | email | video | image | campaign | other
