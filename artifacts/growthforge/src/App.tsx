@@ -53,6 +53,7 @@ import ProjectSocial from "@/pages/project/social";
 import ProjectEmail from "@/pages/project/email";
 import ProjectAds from "@/pages/project/ads";
 import ProjectVideos from "@/pages/project/videos";
+import ProjectImages from "@/pages/project/images";
 import ProjectCampaigns from "@/pages/project/campaigns";
 import ProjectAssets from "@/pages/project/assets";
 import ProjectAnalytics from "@/pages/project/analytics";
@@ -168,6 +169,10 @@ function AppRoutes() {
                 component={ProjectEmail}
               />
               <Route path="/projects/:projectId/ads" component={ProjectAds} />
+              <Route
+                path="/projects/:projectId/images"
+                component={ProjectImages}
+              />
               <Route
                 path="/projects/:projectId/videos"
                 component={ProjectVideos}

@@ -6,7 +6,7 @@ import { TrialStatusPanel } from "@/components/ui/trial-status-panel";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
   LayoutDashboard, Brain, Users2, Megaphone, FileText, Share2,
-  Mail, Rss, Video, Target, FolderOpen, BarChart2, Bot, Settings,
+  Mail, Rss, Video, Image, Target, FolderOpen, BarChart2, Bot, Settings,
   ChevronLeft, ChevronRight, ArrowLeft, Menu, X, CalendarDays,
   SearchCheck, Users,
 } from "lucide-react";
@@ -37,6 +37,7 @@ const navGroups = [
       { label: "Social Media", path: "social", icon: Share2 },
       { label: "Email Marketing", path: "email", icon: Mail },
       { label: "Ad Creatives", path: "ads", icon: Rss },
+      { label: "Creative Image Studio", path: "images", icon: Image },
       { label: "Commercial Video Studio", path: "videos", icon: Video },
     ],
   },
