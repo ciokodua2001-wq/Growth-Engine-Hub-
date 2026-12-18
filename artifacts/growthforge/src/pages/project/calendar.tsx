@@ -1,9 +1,8 @@
 import { useMemo, useState } from "react";
 import { useParams } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useListSocialPosts, useListEmails, getListSocialPostsQueryKey, getListEmailsQueryKey } from "@workspace/api-client-react";
-import type { SocialPost, EmailCampaign } from "@workspace/api-client-react";
-import { motion } from "framer-motion";
+import { useListSocialPosts, useListEmails, useListCampaigns, useListAssets, getListSocialPostsQueryKey, getListEmailsQueryKey, getListCampaignsQueryKey, getListAssetsQueryKey } from "@workspace/api-client-react";
+import type { SocialPost, EmailCampaign, Campaign, Asset } from "@workspace/api-client-react";
 import {
   ChevronLeft, ChevronRight, CalendarDays, Share2, Mail, Loader2, Plus, Sparkles,
   Trash2, CheckCircle2, Video, Image as ImageIcon, Target, Pencil, X,
@@ -77,7 +76,6 @@ function buildMonthGrid(year: number, month: number): (Date | null)[][] {
 }
 
 function dateKey(d: Date) { return d.toISOString().split("T")[0]!; }
-function timeLabel(iso: string) { return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
 function dateInputValue(d: Date) {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -96,7 +94,7 @@ export default function ProjectCalendar() {
   const { data: socialPosts, isLoading: postsLoading } = useListSocialPosts(projectId, { query: { queryKey: getListSocialPostsQueryKey(projectId), enabled: !!projectId } });
   const { data: emails, isLoading: emailsLoading } = useListEmails(projectId, { query: { queryKey: getListEmailsQueryKey(projectId), enabled: !!projectId } });
 
-  const { data: activities, isLoading: activitiesLoading } = useQuery<CalendarActivity[]>({
+  const { data: activities, isLoading: activitiesLoading, isError: activitiesError, refetch: refetchActivities } = useQuery<CalendarActivity[]>({
     queryKey: ["calendar-activities", projectId],
     queryFn: async () => {
       const res = await fetch(`/api/projects/${projectId}/calendar/activities`);
@@ -105,6 +103,9 @@ export default function ProjectCalendar() {
     },
     enabled: !!projectId,
   });
+
+  const { data: campaigns } = useListCampaigns(projectId, { query: { queryKey: getListCampaignsQueryKey(projectId), enabled: !!projectId } });
+  const { data: assets } = useListAssets(projectId, { query: { queryKey: getListAssetsQueryKey(projectId), enabled: !!projectId } });
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["calendar-activities", projectId] });
 
@@ -231,6 +232,8 @@ export default function ProjectCalendar() {
         <ActivityForm
           onCancel={() => setShowForm(false)}
           onSubmit={(body) => createActivity.mutate(body)}
+          campaigns={campaigns ?? []}
+          assets={assets ?? []}
           submitting={createActivity.isPending}
         />
       )}
@@ -300,7 +303,14 @@ export default function ProjectCalendar() {
           {/* Planned activities list */}
           <div className="mt-8">
             <h2 className="text-base font-black mb-4">Planned Activities</h2>
-            {planned.length === 0 ? (
+            {activitiesError ? (
+              <div className="rounded-xl border border-border p-8 text-center">
+                <p className="text-sm text-muted-foreground mb-3">Couldn't load planned activities.</p>
+                <button onClick={() => refetchActivities()} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary text-primary-foreground text-sm font-bold hover:bg-primary/90">
+                  <Loader2 className="h-4 w-4" /> Retry
+                </button>
+              </div>
+            ) : planned.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border p-8 text-center">
                 <p className="text-sm text-muted-foreground">
                   No planned activities yet. Add one manually or use AI Plan to generate a week or month of ideas.
@@ -313,46 +323,80 @@ export default function ProjectCalendar() {
                   const statusMeta = STATUS_META[a.status] ?? STATUS_META.planned;
                   const Icon = typeMeta.icon;
                   return (
-                    <div key={a.id} className="flex items-center gap-3 p-3 rounded-xl bg-card border border-border">
-                      <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 bg-secondary ${typeMeta.cls}`}>
-                        <Icon className="h-4 w-4" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs font-bold truncate">{a.title}</p>
-                        {a.description && <p className="text-[11px] text-muted-foreground truncate">{a.description}</p>}
-                        <p className="text-[11px] text-muted-foreground mt-0.5">
-                          {a.scheduledAt
-                            ? new Date(a.scheduledAt).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })
-                            : "No date set"}
-                        </p>
-                      </div>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${statusMeta.cls}`}>{statusMeta.label}</span>
-                      {/* Status select (planned/draft/ready/scheduled) */}
-                      <select
-                        value={a.status}
-                        onChange={(e) => updateActivity.mutate({ id: a.id, body: { status: e.target.value } })}
-                        className="text-[11px] py-1 px-2 rounded-lg bg-white/4 border border-white/10 text-muted-foreground focus:outline-none"
-                      >
-                        {["planned", "draft", "ready", "scheduled"].map(s => (
-                          <option key={s} value={s}>{STATUS_META[s].label}</option>
-                        ))}
-                      </select>
-                      {a.status !== "published" && (
+                    <div key={a.id} className="p-3 rounded-xl bg-card border border-border">
+                      <div className="flex items-center gap-3">
+                        <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 bg-secondary ${typeMeta.cls}`}>
+                          <Icon className="h-4 w-4" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs font-bold truncate">{a.title}</p>
+                          {a.description && <p className="text-[11px] text-muted-foreground truncate">{a.description}</p>}
+                        </div>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${statusMeta.cls}`}>{statusMeta.label}</span>
                         <button
-                          onClick={() => updateActivity.mutate({ id: a.id, body: { status: "published", publishConfirmed: true } })}
-                          title="Mark as published (manual confirmation)"
-                          className="p-1.5 rounded-lg hover:bg-emerald-500/10 text-emerald-400 transition-colors"
+                          onClick={() => deleteActivity.mutate(a.id)}
+                          title="Delete"
+                          className="p-1.5 rounded-lg hover:bg-red-500/10 text-red-400 transition-colors"
                         >
-                          <CheckCircle2 className="h-4 w-4" />
+                          <Trash2 className="h-4 w-4" />
                         </button>
-                      )}
-                      <button
-                        onClick={() => deleteActivity.mutate(a.id)}
-                        title="Delete"
-                        className="p-1.5 rounded-lg hover:bg-red-500/10 text-red-400 transition-colors"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      </div>
+                      <div className="flex items-center gap-2 mt-2.5 pt-2.5 border-t border-border flex-wrap">
+                        <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span className="shrink-0">Date</span>
+                          <input
+                            type="date"
+                            value={a.scheduledAt ? a.scheduledAt.slice(0, 10) : ""}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              updateActivity.mutate({ id: a.id, body: { scheduledAt: v ? new Date(`${v}T09:00:00`).toISOString() : null } });
+                            }}
+                            className="text-[11px] py-1 px-2 rounded-lg bg-white/4 border border-white/10 text-foreground focus:outline-none"
+                          />
+                        </label>
+                        <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span className="shrink-0">Campaign</span>
+                          <select
+                            value={a.campaignId ?? ""}
+                            onChange={(e) => updateActivity.mutate({ id: a.id, body: { campaignId: e.target.value ? Number(e.target.value) : null } })}
+                            className="text-[11px] py-1 px-2 rounded-lg bg-white/4 border border-white/10 text-foreground focus:outline-none max-w-[150px]"
+                          >
+                            <option value="">None</option>
+                            {(campaigns ?? []).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                          </select>
+                        </label>
+                        <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span className="shrink-0">Asset</span>
+                          <select
+                            value={a.assetId ?? ""}
+                            onChange={(e) => updateActivity.mutate({ id: a.id, body: { assetId: e.target.value ? Number(e.target.value) : null } })}
+                            className="text-[11px] py-1 px-2 rounded-lg bg-white/4 border border-white/10 text-foreground focus:outline-none max-w-[150px]"
+                          >
+                            <option value="">None</option>
+                            {(assets ?? []).map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+                          </select>
+                        </label>
+                        <div className="ml-auto flex items-center gap-2">
+                          <select
+                            value={a.status}
+                            onChange={(e) => updateActivity.mutate({ id: a.id, body: { status: e.target.value } })}
+                            className="text-[11px] py-1 px-2 rounded-lg bg-white/4 border border-white/10 text-muted-foreground focus:outline-none"
+                          >
+                            {["planned", "draft", "ready", "scheduled"].map(s => (
+                              <option key={s} value={s}>{STATUS_META[s].label}</option>
+                            ))}
+                          </select>
+                          {a.status !== "published" && (
+                            <button
+                              onClick={() => updateActivity.mutate({ id: a.id, body: { status: "published", publishConfirmed: true } })}
+                              title="Mark as published (manual confirmation)"
+                              className="p-1.5 rounded-lg hover:bg-emerald-500/10 text-emerald-400 transition-colors"
+                            >
+                              <CheckCircle2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   );
                 })}
@@ -375,16 +419,20 @@ function Legend({ dot, label }: { dot: string; label: string }) {
 }
 
 function ActivityForm({
-  onCancel, onSubmit, submitting,
+  onCancel, onSubmit, campaigns, assets, submitting,
 }: {
   onCancel: () => void;
   onSubmit: (body: Record<string, unknown>) => void;
+  campaigns: Campaign[];
+  assets: Asset[];
   submitting: boolean;
 }) {
   const [title, setTitle] = useState("");
   const [type, setType] = useState("social");
   const [date, setDate] = useState(dateInputValue(new Date()));
   const [description, setDescription] = useState("");
+  const [campaignId, setCampaignId] = useState<string>("");
+  const [assetId, setAssetId] = useState<string>("");
 
   const submit = () => {
     if (!title.trim()) return;
@@ -395,6 +443,8 @@ function ActivityForm({
       description: description.trim() || undefined,
       scheduledAt: scheduledAt ? scheduledAt.toISOString() : undefined,
       status: "planned",
+      campaignId: campaignId ? Number(campaignId) : undefined,
+      assetId: assetId ? Number(assetId) : undefined,
     });
   };
 
@@ -423,6 +473,20 @@ function ActivityForm({
         <div>
           <label className="text-[11px] font-semibold text-white/50 uppercase tracking-wider block mb-1">Date</label>
           <input type="date" value={date} onChange={e => setDate(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-white/4 border border-white/10 text-sm focus:outline-none" />
+        </div>
+        <div>
+          <label className="text-[11px] font-semibold text-white/50 uppercase tracking-wider block mb-1">Campaign (optional)</label>
+          <select value={campaignId} onChange={e => setCampaignId(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-white/4 border border-white/10 text-sm focus:outline-none">
+            <option value="">No campaign</option>
+            {campaigns.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="text-[11px] font-semibold text-white/50 uppercase tracking-wider block mb-1">Asset (optional)</label>
+          <select value={assetId} onChange={e => setAssetId(e.target.value)} className="w-full px-3 py-2 rounded-lg bg-white/4 border border-white/10 text-sm focus:outline-none">
+            <option value="">No asset</option>
+            {assets.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
         </div>
         <div className="sm:col-span-2">
           <label className="text-[11px] font-semibold text-white/50 uppercase tracking-wider block mb-1">Description (optional)</label>
