@@ -12,7 +12,7 @@ import { db } from "@workspace/db";
 import { metaConnectionsTable, commercialAssembliesTable } from "@workspace/db";
 import { eq, inArray, sql } from "drizzle-orm";
 
-// Startup key check — surface missing/invalid TOKEN_ENCRYPTION_KEY before any user
+// Startup key check - surface missing/invalid TOKEN_ENCRYPTION_KEY before any user
 // hits a publish failure.  We check the dedicated key specifically (not the
 // SESSION_SECRET fallback) because rotating SESSION_SECRET without migrating tokens
 // makes all stored page tokens permanently unreadable.
@@ -20,11 +20,11 @@ const _keyCheck = checkEncryptionKey();
 if (!_keyCheck.ok) {
   logger.error(
     { reason: _keyCheck.reason },
-    "STARTUP ERROR: TOKEN_ENCRYPTION_KEY is absent or invalid — stored Meta page tokens may not be decryptable. Set TOKEN_ENCRYPTION_KEY in your environment before users try to publish."
+    "STARTUP ERROR: TOKEN_ENCRYPTION_KEY is absent or invalid - stored Meta page tokens may not be decryptable. Set TOKEN_ENCRYPTION_KEY in your environment before users try to publish."
   );
 }
 
-// Startup Meta token health scan — runs once after the server starts listening.
+// Startup Meta token health scan - runs once after the server starts listening.
 // Tries to decrypt every stored page-access token with the current key and logs
 // a prominent error listing affected project IDs if any fail.  This surfaces
 // key-rotation fallout immediately instead of waiting for user publish failures.
@@ -144,10 +144,10 @@ async function ensureSupportTicketsTable(): Promise<void> {
 const DEFAULT_KNOWLEDGE_BASE = `# GrowthForge Knowledge Base
 
 ## What is GrowthForge?
-GrowthForge is an AI-powered marketing operating system for founders and lean teams. It replaces expensive marketing agencies by generating strategy, content, and ads from a single platform. You paste your website URL and GrowthForge analyzes your business, competitors, and market position — then generates ready-to-publish social posts, emails, blog posts, ads, and promotional videos.
+GrowthForge is an AI-powered marketing operating system for founders and lean teams. It replaces expensive marketing agencies by generating strategy, content, and ads from a single platform. You paste your website URL and GrowthForge analyzes your business, competitors, and market position - then generates ready-to-publish social posts, emails, blog posts, ads, and promotional videos.
 
 ## Plans & Pricing
-All plans are billed monthly. Every plan includes a **7-day free trial** — no credit card required.
+All plans are billed monthly. Every plan includes a **7-day free trial** - no credit card required.
 
 | Plan | Price | Projects | Videos/mo |
 |---|---|---|---|
@@ -171,7 +171,7 @@ The 7-day trial includes (per project):
 
 **Not available on trial (paid plans only):** Email campaign generation, Video generation, Ad creative generation, AI image generation, SEO Strategy Builder, SEO Blog Post generation, Campaign Performance Reports.
 
-To start a trial: go to /plans and click "Start Free Trial". Signing up alone does not start it — you must click that button first.
+To start a trial: go to /plans and click "Start Free Trial". Signing up alone does not start it - you must click that button first.
 
 ## Features
 
@@ -193,7 +193,7 @@ To start a trial: go to /plans and click "Start Free Trial". Signing up alone do
 Generates a 30-day content calendar with posts tailored for: LinkedIn, X (Twitter), TikTok, Instagram, and Facebook. Each post includes an AI-generated creative image.
 
 **Direct publishing** to Facebook and Instagram via Meta OAuth integration.
-- X (Twitter), TikTok, and LinkedIn: share buttons pre-fill the caption — no direct API publishing for those platforms.
+- X (Twitter), TikTok, and LinkedIn: share buttons pre-fill the caption - no direct API publishing for those platforms.
 - Trial: 5 social posts total across all platforms.
 
 ### Connecting Facebook/Instagram for Publishing
@@ -202,13 +202,13 @@ Generates a 30-day content calendar with posts tailored for: LinkedIn, X (Twitte
 3. Authenticate with Meta and select which page to connect.
 4. Once connected, post cards show a Publish button for Facebook and Instagram.
 
-Sessions expire periodically — if you see a "session expired" notice, click the reconnect button on that notice. You do not need to leave the page to fix this.
+Sessions expire periodically - if you see a "session expired" notice, click the reconnect button on that notice. You do not need to leave the page to fix this.
 
 ### Email Campaigns
 - Generates welcome sequences, sales emails, nurture drips, and reactivation campaigns.
 - Upload your subscriber list as a CSV file.
 - Campaigns are delivered via the platform's email infrastructure.
-- **Paid plans only** — not available on trial.
+- **Paid plans only** - not available on trial.
 
 ### SEO Suite
 - **Blog Posts**: AI-generated long-form SEO articles targeting your keywords. Paid only.
@@ -227,9 +227,9 @@ Sessions expire periodically — if you see a "session expired" notice, click th
 - Generates 1080p HD AI promotional videos.
 - Workflow: generate scene blueprints → review storyboard → render video.
 - Includes AI voiceover and ambient audio baked in.
-- Video generation takes approximately 2–5 minutes per scene.
+- Video generation takes approximately 2-5 minutes per scene.
 - Monthly video seconds vary by plan (see Plans table above).
-- **Paid plans only** — trial users cannot render videos.
+- **Paid plans only** - trial users cannot render videos.
 
 ### Forge AI Agent
 - A context-aware AI chatbot that knows your business data, competitors, and strategy.
@@ -243,10 +243,10 @@ Sessions expire periodically — if you see a "session expired" notice, click th
 ## Troubleshooting
 
 ### Facebook/Instagram posts won't publish
-The Meta connection may have expired. Go to the Social tab and look for a "session expired" or "reconnect" notice. Click the reconnect button — you do not need to leave the page.
+The Meta connection may have expired. Go to the Social tab and look for a "session expired" or "reconnect" notice. Click the reconnect button - you do not need to leave the page.
 
 ### Video is stuck processing
-Video rendering takes 2–5 minutes. If it has been more than 10 minutes, refresh the page. If it still shows as processing after 15+ minutes, contact support — the team can manually clear stuck renders.
+Video rendering takes 2-5 minutes. If it has been more than 10 minutes, refresh the page. If it still shows as processing after 15+ minutes, contact support - the team can manually clear stuck renders.
 
 ### "Upgrade required" / can't access a feature on trial
 Email campaigns, video rendering, ads, and SEO blog posts require a paid plan. Go to /plans to upgrade. All your trial data and projects are preserved when you upgrade.
@@ -261,7 +261,7 @@ To cancel, email support@usegrowthforge.com. The team processes cancellations wi
 - All plans are billed monthly and renew automatically.
 - To change plans: go to /plans and select a new plan.
 - To cancel: email support@usegrowthforge.com.
-- Refund requests require human review — these are escalated to the team and cannot be processed automatically.
+- Refund requests require human review - these are escalated to the team and cannot be processed automatically.
 - Billing disputes or charge questions beyond plan explanations must be handled by the team.
 `;
 
@@ -289,7 +289,7 @@ async function ensureSupportKnowledgeBaseTable(): Promise<void> {
   }
 }
 
-// Z Tutor (Quantivarian) has been removed from GrowthForge — it was a
+// Z Tutor (Quantivarian) has been removed from GrowthForge - it was a
 // separate product that never had real students/data here. This one-time
 // cleanup drops its leftover tables if they exist; safe to delete this
 // function entirely once confirmed run in every environment.
@@ -337,10 +337,35 @@ async function ensureOwnerMarketingTables(): Promise<void> {
   }
 }
 
+async function ensureCalendarActivitiesTable(): Promise<void> {
+  try {
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS calendar_activities (
+        id            serial PRIMARY KEY,
+        project_id    integer NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        title         text NOT NULL,
+        description   text,
+        type          text NOT NULL DEFAULT 'other',
+        status        text NOT NULL DEFAULT 'planned',
+        scheduled_at  timestamptz,
+        campaign_id   integer,
+        asset_id      integer,
+        source_module text,
+        source_id     integer,
+        created_at    timestamptz NOT NULL DEFAULT now(),
+        updated_at    timestamptz NOT NULL DEFAULT now()
+      );
+    `);
+    logger.info("calendar_activities table ready");
+  } catch (err) {
+    logger.warn({ err }, "calendar_activities migration failed (non-fatal)");
+  }
+}
+
 async function initStripe(): Promise<void> {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) {
-    logger.warn("DATABASE_URL not set — Stripe init skipped");
+    logger.warn("DATABASE_URL not set - Stripe init skipped");
     return;
   }
   try {
@@ -355,21 +380,21 @@ async function initStripe(): Promise<void> {
       logger.info("Stripe managed webhook configured");
     }
 
-    // Backfill runs in the background — don't block startup
+    // Backfill runs in the background - don't block startup
     stripeSync.syncBackfill({ object: "all" }).then(() => {
       logger.info("Stripe data backfill complete");
     }).catch((err) => {
       logger.warn({ err }, "Stripe backfill failed (non-fatal)");
     });
   } catch (err) {
-    // Log but don't crash — server still works for non-payment routes
-    logger.warn({ err }, "Stripe init failed (non-fatal — connect Stripe integration to enable payments)");
+    // Log but don't crash - server still works for non-payment routes
+    logger.warn({ err }, "Stripe init failed (non-fatal - connect Stripe integration to enable payments)");
   }
 }
 
 async function recoverStuckAssemblies(): Promise<void> {
   try {
-    // Any row still "pending" or "processing" at startup is definitively orphaned —
+    // Any row still "pending" or "processing" at startup is definitively orphaned -
     // FFmpeg cannot survive a process restart, and a "pending" row whose fire-and-forget
     // never ran also dies with the process. Reset ALL of them, no age threshold.
     const result = await db
@@ -406,6 +431,7 @@ app.listen(port, (err) => {
   void ensureSupportTicketsTable();
   void ensureSupportKnowledgeBaseTable();
   void ensureOwnerMarketingTables();
+  void ensureCalendarActivitiesTable();
   void ensureSeoSitemapTable();
   void ensureSeoComparisonPagesTable();
   void dropLegacyZTutorTables();
