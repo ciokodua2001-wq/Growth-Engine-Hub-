@@ -61,6 +61,10 @@ async function getOwnerEmail(): Promise<string | null> {
 
 // ── Ticket reference + durable email delivery ───────────────────────────────
 
+function incidentFingerprint(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+}
+
 function generateTicketReference(): string {
   const year = new Date().getFullYear();
   const hex = randomBytes(3).toString("hex").toUpperCase();
@@ -263,6 +267,7 @@ router.post("/support/tickets", async (req, res): Promise<void> => {
     message: message.trim(),
     status: "open",
     priority: validPriority,
+    dedupeKey: incidentFingerprint(`${subject} ${message}`),
   }).returning();
 
   await db.insert(supportTicketMessagesTable).values({ ticketId: ticket.id, role: "customer", body: message.trim() });
@@ -324,15 +329,16 @@ export type IncidentLevel = "routine" | "human" | "critical";
 export function classifyIncident(text: string): { level: IncidentLevel; reason?: string; priority?: "normal" | "high" } {
   const t = text.toLowerCase();
 
-  // Informational questions stay routine (AI), even when they mention
-  // charge/refund/billing words ("Will I be charged twice?", "Please explain
-  // your refund policy"). Genuine incidents are first-person past/present tense.
-  if (/(what|explain|tell me about|how (do|does)|why|will i|would i|am i going|can i|do i|should i|is it).{0,30}(refund|charge|charged|billing|subscription|plan|price|pricing|cost|twice)/.test(t)) return { level: "routine" };
+  // Routine ONLY for pure informational questions about policy/pricing/future
+  // charges. Past-tense incidents ("Why was I charged twice?") and actionable
+  // refunds ("Can I get a refund for yesterday's purchase?") are NOT routine.
+  if (/refund policy|what is your|pricing|how much|cost of/.test(t)) return { level: "routine" };
+  if (/(will i|would i|am i going|is it).{0,20}(be |get )?charged/.test(t)) return { level: "routine" };
 
   // Critical — genuine financial/security incidents (deterministic, never AI-only).
-  // "Will I be charged twice?" is a question, not an incident.
-  const askingAboutCharges = /(will i|would i|am i going|can i|do i|is it|what if).{0,25}(charge|charged)/.test(t);
-  if (!askingAboutCharges && /(i (was|got|have been|'ve been|am) charged twice|charged me twice|double.?charged|overcharged twice)/.test(t)) return { level: "critical", reason: "duplicate charge" };
+  // Future/conditional questions ("Will I be charged twice?") are NOT incidents.
+  const futureChargeQuestion = /(will i|would i|am i going|can i|do i|is it).{0,20}(be |get )?charged/.test(t);
+  if (!futureChargeQuestion && /(charged twice|charged me twice|double.?charged|overcharged twice)/.test(t)) return { level: "critical", reason: "duplicate charge" };
   if (/(unauthori[sz]ed (transaction|charge|purchase|payment)|fraudulent)/.test(t)) return { level: "critical", reason: "unauthorized transaction" };
   if (/(account.{0,15}(compromised|hacked|breached)|stolen|suspicious login|someone (has |else )?(accessed|logged|got into|logged into))/i.test(t)) return { level: "critical", reason: "account compromise" };
   if (/(data (loss|lost|breach|leak)|lost (all|my) (data|files|assets|videos))/.test(t)) return { level: "critical", reason: "data loss" };
@@ -361,8 +367,12 @@ async function buildDiagnostics(userId: string): Promise<string> {
     .from(usersTable).where(eq(usersTable.id, userId)).limit(1);
   if (user) {
     parts.push(`plan=${user.plan}`, `subscription_status=${user.status}`);
-    if (user.periodEnd) parts.push(`next_renewal_date=${user.periodEnd.toISOString().slice(0, 10)}`);
-    if (user.cancelAtPeriodEnd) parts.push(`scheduled_cancellation=true (cancels at period end)`);
+    if (user.cancelAtPeriodEnd) {
+      if (user.periodEnd) parts.push(`subscription_end_date=${user.periodEnd.toISOString().slice(0, 10)}`);
+      parts.push(`scheduled_cancellation=true`);
+    } else if (user.periodEnd) {
+      parts.push(`next_renewal_date=${user.periodEnd.toISOString().slice(0, 10)}`);
+    }
   }
   const [wallet] = await db.select().from(videoWalletsTable).where(eq(videoWalletsTable.userId, userId)).limit(1);
   if (wallet) {
@@ -394,16 +404,17 @@ router.post("/support/ai-question", async (req, res): Promise<void> => {
     // Serialize concurrent submissions (advisory lock) + dedupe against OPEN
     // tickets only, appending new info to the existing relevant ticket.
     const since = new Date(Date.now() - 24 * 3600 * 1000);
+    const fingerprint = incidentFingerprint(question);
     const outcome = await db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${"support:" + userId + ":" + reason}))`);
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${"support:" + userId + ":" + fingerprint}))`);
       const [existing] = await tx.select().from(supportTicketsTable)
-        .where(and(eq(supportTicketsTable.userId, userId), eq(supportTicketsTable.category, reason), gte(supportTicketsTable.createdAt, since)))
+        .where(and(eq(supportTicketsTable.userId, userId), eq(supportTicketsTable.dedupeKey, fingerprint), gte(supportTicketsTable.createdAt, since)))
         .orderBy(desc(supportTicketsTable.createdAt)).limit(1);
 
-      // Only genuinely-open tickets are treated as duplicates (never resolved/closed).
+      // Identical retry -> return the existing open ticket WITHOUT duplicating a
+      // thread message. Distinct incidents (different fingerprint) get new tickets.
       if (existing && existing.status !== "resolved" && existing.status !== "closed") {
-        await tx.insert(supportTicketMessagesTable).values({ ticketId: existing.id, role: "customer", body: question.trim() });
-        return { kind: "appended" as const, reference: existing.reference, ticketId: existing.id };
+        return { kind: "retry" as const, reference: existing.reference, ticketId: existing.id };
       }
 
       const [user] = await tx.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.id, userId)).limit(1);
@@ -418,14 +429,15 @@ router.post("/support/ai-question", async (req, res): Promise<void> => {
         status: cls.level === "critical" ? "escalated" : "open",
         priority,
         category: reason,
+        dedupeKey: fingerprint,
         escalatedAt: cls.level === "critical" ? new Date() : null,
       }).returning();
       await tx.insert(supportTicketMessagesTable).values({ ticketId: ticket.id, role: "customer", body: question.trim() });
       return { kind: "created" as const, reference, ticketId: ticket.id, subject: ticket.subject, email: customerEmail };
     });
 
-    if (outcome.kind === "appended") {
-      res.json({ response: `A ticket for this is already open (${outcome.reference}). I've added your latest message to it.`, reference: outcome.reference, ticketId: outcome.ticketId, critical: cls.level === "critical", alreadyOpen: true });
+    if (outcome.kind === "retry") {
+      res.json({ response: `A ticket for this is already open (${outcome.reference}). Our team is on it — no need to open another.`, reference: outcome.reference, ticketId: outcome.ticketId, critical: cls.level === "critical", alreadyOpen: true });
       return;
     }
 

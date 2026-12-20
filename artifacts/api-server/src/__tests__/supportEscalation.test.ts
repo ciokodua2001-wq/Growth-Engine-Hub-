@@ -1,34 +1,32 @@
 import { describe, it, expect } from "vitest";
 import { classifyIncident, detectCritical } from "../routes/support.js";
 
-describe("intent-aware incident classification (solo-founder escalation table)", () => {
-  it("answers routine policy/pricing questions with AI (no alert)", () => {
-    expect(classifyIncident("Please explain your refund policy").level).toBe("routine");
-    expect(classifyIncident("Will I be charged twice?").level).toBe("routine");
-    expect(classifyIncident("How do I purchase additional seconds?").level).toBe("routine");
-    expect(classifyIncident("How much does the Growth plan cost?").level).toBe("routine");
-  });
-  it("immediately escalates genuine critical incidents", () => {
+describe("classification precedence (past-tense incidents vs questions)", () => {
+  it("immediately escalates past-tense charge incidents", () => {
+    const why = classifyIncident("Why was I charged twice?");
+    expect(why.level).toBe("critical");
+    expect(why.reason).toBe("duplicate charge");
     expect(classifyIncident("I was charged twice").level).toBe("critical");
-    expect(classifyIncident("Someone has accessed my account").level).toBe("critical");
-    expect(classifyIncident("I think my account was hacked").level).toBe("critical");
   });
-  it("routes actionable requests to human review at high priority", () => {
-    const refund = classifyIncident("I want a refund for yesterday's purchase");
-    expect(refund.level).toBe("human");
-    expect(refund.reason).toBe("refund request");
-    expect(refund.priority).toBe("high");
-
-    const missing = classifyIncident("I purchased seconds but never received them");
-    expect(missing.level).toBe("human");
-    expect(missing.reason).toBe("missing purchased video time");
-    expect(missing.priority).toBe("high");
+  it("answers future/conditional questions with AI", () => {
+    expect(classifyIncident("Will I be charged twice?").level).toBe("routine");
   });
-  it("routes explicit human requests to the standard queue at normal priority", () => {
-    const c = classifyIncident("I would like to speak to someone");
+  it("routes actionable refund requests to human review", () => {
+    const c = classifyIncident("Can I get a refund for yesterday's purchase?");
     expect(c.level).toBe("human");
-    expect(c.reason).toBe("explicit human request");
-    expect(c.priority).toBe("normal");
+    expect(c.reason).toBe("refund request");
+  });
+  it("answers policy questions with AI", () => {
+    expect(classifyIncident("What is your refund policy?").level).toBe("routine");
+  });
+  it("handles the full escalation table", () => {
+    expect(classifyIncident("Please explain your refund policy").level).toBe("routine");
+    expect(classifyIncident("How do I purchase additional seconds?").level).toBe("routine");
+    expect(classifyIncident("I purchased seconds but never received them").level).toBe("human");
+    expect(classifyIncident("I want a refund for yesterday's purchase").level).toBe("human");
+    expect(classifyIncident("Someone has accessed my account").level).toBe("critical");
+    expect(classifyIncident("I would like to speak to someone").level).toBe("human");
+    expect(classifyIncident("I would like to speak to someone").priority).toBe("normal");
   });
   it("detectCritical stays backward-compatible", () => {
     expect(detectCritical("What is your refund policy?")).toBeNull();

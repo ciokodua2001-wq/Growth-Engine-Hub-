@@ -92,6 +92,8 @@ export const supportTicketsTable = pgTable("support_tickets", {
   status: text("status").notNull().default("open"),
   /** 'normal' | 'high' | 'critical' */
   priority: text("priority").notNull().default("normal"),
+  /** Normalized incident fingerprint for incident-specific dedupe. */
+  dedupeKey: text("dedupe_key"),
   aiResponse: text("ai_response"),
   adminReply: text("admin_reply"),
   /** Private admin-only note — never returned to the customer. */
