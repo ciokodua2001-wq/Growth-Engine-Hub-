@@ -1,6 +1,7 @@
 import { Switch, Route, Router as WouterRouter, Redirect } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthProvider } from "@/contexts/auth-context";
+import { QuickHelpButton } from "@/components/support/QuickHelp";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { basePath } from "@/lib/basePath";
@@ -232,6 +233,7 @@ function App() {
           <TooltipProvider>
             <AppRoutes />
           </TooltipProvider>
+          <QuickHelpButton />
           <Toaster />
         </AuthProvider>
       </QueryClientProvider>
