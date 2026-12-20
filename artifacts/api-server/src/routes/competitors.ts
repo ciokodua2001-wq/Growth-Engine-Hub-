@@ -281,6 +281,10 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
   const wlCompany = isWhiteLabel ? (project!.brandingCompanyName ?? "") : "GrowthForge AI";
   const wlTagline = isWhiteLabel ? "" : "Strapli Technologies Inc. · UseGrowthForge.com";
   const wlAccent = isWhiteLabel && project?.brandingAccentColor ? project.brandingAccentColor : PDF_GREEN;
+  const wlFooter = isWhiteLabel ? `${wlCompany} · Confidential` : "GrowthForge AI · Confidential";
+  const wlFilename = isWhiteLabel
+    ? `${wlCompany.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "client"}-competitor-report.pdf`
+    : `competitor-report-${projectId}.pdf`;
 
   const buffer = await buildPdfBuffer((doc) => {
     const generated = new Date().toUTCString();
@@ -366,11 +370,11 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
     });
 
     doc.font("Helvetica").fontSize(7).fillColor(PDF_GRAY)
-      .text(`GrowthForge AI · Confidential · ${generated}`, 60, 820, { width: PDF_W, align: "center" });
+      .text(`${wlFooter} · ${generated}`, 60, 820, { width: PDF_W, align: "center" });
   });
 
   res.setHeader("Content-Type", "application/pdf");
-  res.setHeader("Content-Disposition", `attachment; filename="competitor-report-${projectId}.pdf"`);
+  res.setHeader("Content-Disposition", `attachment; filename="${wlFilename}"`);
   res.send(buffer);
 });
 
