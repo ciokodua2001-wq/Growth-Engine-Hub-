@@ -86,7 +86,13 @@
 - [x] notifyOwner severity tiers: critical/high -> immediate email+in-app; ordinary -> in-app queue only.
 - [x] Email retry: stores original subject/html for faithful resend; startSupportEmailRetry() background worker (5min).
 - [x] Context-sensitive Quick Help: article re-ranking by current section.
+- [x] Real critical escalation: /support/ai-question auto-creates ticket + GF ref + notifies owner for authenticated critical/human incidents; dedupe 24h; anonymous collects contact first.
+- [x] Intent-aware classification (classifyIncident): policy question vs actionable request vs genuine critical.
+- [x] Account diagnostics: read-only plan/status/renewal + monthly/remaining/purchased video seconds + storage bytes.
 - [ ] Admin support dashboard UI: reference/priority/category filters, internal notes, unread badge, stats.
+- [ ] Concierge routing for onboarding requests.
+- [ ] Daily consolidated ordinary-support digest.
+- [ ] Authenticated browser E2E + screenshots.
 - [ ] Authenticated browser E2E + screenshots (18-step journey).
 
 
