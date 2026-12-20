@@ -80,11 +80,16 @@
 - [x] AI-vs-admin message roles (`ai` vs `admin`); manual escalation uses durable email (no silent failure).
 - [x] retryFailedSupportEmails() bounded retry (max 5) + POST /owner/support/retry-emails.
 - [x] DEFAULT_SUPPORT_KNOWLEDGE (config-derived) fallback when admin KB row empty.
-- [x] Customer Quick Help drawer (4 tabs: help/articles, Ask AI, My Tickets, Contact) mounted globally, deployed to DEV dist.
-- [ ] Admin support dashboard UI: reference/priority filter, internal notes, reply-without-resolve, unread badge.
+- [x] Customer Quick Help drawer (4 tabs) mounted globally, deployed to DEV dist.
+- [x] Ask AI: dedicated /support/ai-question (no empty-email bug), no ticket/email for routine help; public = general answers only.
+- [x] 4-level escalation + detectCritical() deterministic rules; customers can't self-assign critical.
+- [x] notifyOwner severity tiers: critical/high -> immediate email+in-app; ordinary -> in-app queue only.
+- [x] Email retry: stores original subject/html for faithful resend; startSupportEmailRetry() background worker (5min).
+- [x] Context-sensitive Quick Help: article re-ranking by current section.
+- [ ] Admin support dashboard UI: reference/priority/category filters, internal notes, unread badge, stats.
 - [ ] Authenticated browser E2E + screenshots (18-step journey).
-- [ ] Context-sensitive article prioritisation by current section.
-- [ ] Scheduled cron calling retryFailedSupportEmails (node-cron available).
+
+
 
 ## Open blockers (owner/third-party)
 1. Live Stripe keys + webhook endpoint for PROD.
