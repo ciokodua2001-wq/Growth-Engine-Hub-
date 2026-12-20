@@ -90,9 +90,9 @@
 - [x] Intent-aware classification (classifyIncident): policy question vs actionable request vs genuine critical.
 - [x] Account diagnostics: read-only plan/status/renewal + monthly/remaining/purchased video seconds + storage bytes.
 - [x] Admin support dashboard UI: references, priority badges + filter, full-text search, internal private notes, reply-without-resolve, stats (critical/high/escalated/ai/resolved).
-- [ ] Concierge routing for onboarding requests.
-- [ ] Daily consolidated ordinary-support digest.
-- [ ] Authenticated browser E2E + screenshots.
+- [x] Concierge onboarding routing: Growth/Agency personal-onboarding requests route into concierge workflow (deduped, admin notification).
+- [x] Daily consolidated ordinary-support digest (cron at 09:00, normal-priority only).
+- [~] Browser E2E: customer Quick Help + Ask AI verified live in DEV (routine policy question answered, no escalation). Admin/authenticated view + image screenshots pending account provisioning.
 - [ ] Authenticated browser E2E + screenshots (18-step journey).
 
 
