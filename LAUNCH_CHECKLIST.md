@@ -89,7 +89,7 @@
 - [x] Real critical escalation: /support/ai-question auto-creates ticket + GF ref + notifies owner for authenticated critical/human incidents; dedupe 24h; anonymous collects contact first.
 - [x] Intent-aware classification (classifyIncident): policy question vs actionable request vs genuine critical.
 - [x] Account diagnostics: read-only plan/status/renewal + monthly/remaining/purchased video seconds + storage bytes.
-- [ ] Admin support dashboard UI: reference/priority/category filters, internal notes, unread badge, stats.
+- [x] Admin support dashboard UI: references, priority badges + filter, full-text search, internal private notes, reply-without-resolve, stats (critical/high/escalated/ai/resolved).
 - [ ] Concierge routing for onboarding requests.
 - [ ] Daily consolidated ordinary-support digest.
 - [ ] Authenticated browser E2E + screenshots.
