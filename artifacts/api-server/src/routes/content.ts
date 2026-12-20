@@ -2,7 +2,7 @@ import { Router, type IRouter } from "express";
 import { eq, desc, and, isNull } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { contentTable, socialPostsTable, emailCampaignsTable, adCreativesTable, activityTable, metaConnectionsTable, businessSourcesTable, projectsTable } from "@workspace/db";
-import { consumeQuota, meetsMinPlan, getQuotaRemaining } from "../lib/planLimits.js";
+import { consumeQuota, meetsMinPlan, getQuotaRemaining, releaseQuota } from "../lib/planLimits.js";
 import { generateSocialPosts, generateEmailCampaign, generateContentPieces, type SocialPostResult, type EmailResult, type ContentPieceResult } from "../lib/contentGenerators.js";
 import {
   ListContentParams,
@@ -79,18 +79,27 @@ router.post("/projects/:id/content", requireActiveSubscription, async (req, res)
     return;
   }
 
+  const quota = await consumeQuota(projectId, "long_form_content", count);
+  if (!quota.allowed) { res.status(429).json({ error: quota.message }); return; }
+
   let pieces: ContentPieceResult[];
   try {
     pieces = await generateContentPieces(ctx, { type, count, prompt: parsed.data.prompt, locale: parsed.data.targetLocale ?? undefined });
   } catch (err) {
+    await releaseQuota(projectId, "long_form_content", count);
     req.log.error({ err, projectId, type }, "Content Engine: AI generation failed");
     res.status(500).json({ error: "Content generation failed. Please try again." });
     return;
   }
 
   if (pieces.length === 0) {
+    await releaseQuota(projectId, "long_form_content", count);
     res.status(500).json({ error: "AI returned no content. Please try again." });
     return;
+  }
+
+  if (pieces.length < count) {
+    await releaseQuota(projectId, "long_form_content", count - pieces.length);
   }
 
   const inserted = await db.insert(contentTable).values(
@@ -198,10 +207,14 @@ router.post("/projects/:id/content/:contentId/regenerate", requireActiveSubscrip
     ? req.body.prompt.trim()
     : undefined;
 
+  const quota = await consumeQuota(projectId, "long_form_content", 1);
+  if (!quota.allowed) { res.status(429).json({ error: quota.message }); return; }
+
   let pieces: ContentPieceResult[];
   try {
     pieces = await generateContentPieces(ctx, { type: existing.type, count: 1, prompt, locale: undefined });
   } catch (err) {
+    await releaseQuota(projectId, "long_form_content", 1);
     req.log.error({ err, projectId, contentId }, "Content Engine: regenerate failed");
     res.status(500).json({ error: "Regeneration failed. Please try again." });
     return;
@@ -209,6 +222,7 @@ router.post("/projects/:id/content/:contentId/regenerate", requireActiveSubscrip
 
   const piece = pieces[0];
   if (!piece) {
+    await releaseQuota(projectId, "long_form_content", 1);
     res.status(500).json({ error: "AI returned no content. Please try again." });
     return;
   }

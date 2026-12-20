@@ -167,7 +167,7 @@ const PRICING = [
   {
     name: "Starter", price: 39, color: "#00E676", highlight: false,
     desc: "For solo founders and small businesses",
-    stats: [{ value: "1", label: "Project" }, { value: "5", label: "Promo Videos/mo" }, { value: "50", label: "Content/mo" }],
+    stats: [{ value: "1", label: "Project" }, { value: "5", label: "Promo Videos/mo" }, { value: "50", label: "Social Posts/mo" }],
     groups: [
       { label: "Analytics & Intelligence", icon: <BarChart2 className="w-3 h-3" />, isVideo: false, items: ["3 Website Re-analyses / month", "2 Competitor Reports / month", "1 Marketing Strategy / month", "3 AI Customer Personas / month", "1 AI SEO Strategy / month", "5 SEO Blog Posts / month", "4 SEO Coach check-ins / month"] },
       { label: "Content Studio", icon: <FileText className="w-3 h-3" />, isVideo: false, items: ["50 Social Posts / month", "10 Email Campaigns / month", "10 AI Ad Creatives / month", "15 AI Images / month"] },
@@ -179,10 +179,10 @@ const PRICING = [
   {
     name: "Get-Going", price: 99, color: "#00D4FF", highlight: true, highlightLabel: "Most Popular",
     desc: "For growing creators ready to scale",
-    stats: [{ value: "3", label: "Projects" }, { value: "13", label: "Promo Videos/mo" }, { value: "100", label: "Content/mo" }],
+    stats: [{ value: "3", label: "Projects" }, { value: "13", label: "Promo Videos/mo" }, { value: "100", label: "Social Posts/mo" }],
     groups: [
       { label: "Analytics & Intelligence", icon: <BarChart2 className="w-3 h-3" />, isVideo: false, items: ["8 Website Re-analyses / month", "6 Competitor Reports / month", "3 Marketing Strategies / month", "10 AI Customer Personas / month", "3 AI SEO Strategies / month", "15 SEO Blog Posts / month", "4 SEO Coach check-ins / month"] },
-      { label: "Content Studio", icon: <FileText className="w-3 h-3" />, isVideo: false, items: ["100 Social Posts / month", "30 Email Campaigns / month", "30 AI Ad Creatives / month", "Unlimited AI Content (blog, whitepaper, case study & more)", "30 AI Images / month"] },
+      { label: "Content Studio", icon: <FileText className="w-3 h-3" />, isVideo: false, items: ["100 Social Posts / month", "30 Email Campaigns / month", "30 AI Ad Creatives / month", "30 AI-Generated Articles & Documents / month", "30 AI Images / month"] },
       { label: "Video Studio", icon: <Video className="w-3 h-3" />, isVideo: true, items: ["AI Video Generation", "Up to 13 Promotional Videos / month (200s included)", "1080p HD · AI-rendered commercials"] },
       { label: "Performance", icon: <TrendingUp className="w-3 h-3" />, isVideo: false, items: ["2 AI Campaign Reports / month", "AI Campaign Builder ✓", "Social Scheduling ✓"] },
       { label: "Forge AI Agent", icon: <Bot className="w-3 h-3" />, isVideo: false, items: ["600 Forge AI Chats / month", "Priority Support (concierge)"] },
@@ -191,10 +191,10 @@ const PRICING = [
   {
     name: "Growth", price: 249, color: "#14F195", highlight: false,
     desc: "For teams serious about growth",
-    stats: [{ value: "6", label: "Projects" }, { value: "35", label: "Promo Videos/mo" }, { value: "200", label: "Content/mo" }],
+    stats: [{ value: "6", label: "Projects" }, { value: "35", label: "Promo Videos/mo" }, { value: "200", label: "Social Posts/mo" }],
     groups: [
       { label: "Analytics & Intelligence", icon: <BarChart2 className="w-3 h-3" />, isVideo: false, items: ["15 Website Re-analyses / month", "12 Competitor Reports / month", "6 Marketing Strategies / month", "20 AI Customer Personas / month", "6 AI SEO Strategies / month", "30 SEO Blog Posts / month", "4 SEO Coach check-ins / month"] },
-      { label: "Content Studio", icon: <FileText className="w-3 h-3" />, isVideo: false, items: ["200 Social Posts / month", "60 Email Campaigns / month", "60 AI Ad Creatives / month", "Unlimited AI Content (blog, whitepaper, case study & more)", "60 AI Images / month"] },
+      { label: "Content Studio", icon: <FileText className="w-3 h-3" />, isVideo: false, items: ["200 Social Posts / month", "60 Email Campaigns / month", "60 AI Ad Creatives / month", "75 AI-Generated Articles & Documents / month", "60 AI Images / month"] },
       { label: "Video Studio", icon: <Video className="w-3 h-3" />, isVideo: true, items: ["AI Video Generation", "Up to 35 Promotional Videos / month (560s included)", "1080p HD · AI-rendered commercials"] },
       { label: "Performance", icon: <TrendingUp className="w-3 h-3" />, isVideo: false, items: ["5 AI Campaign Reports / month", "AI Campaign Builder ✓", "Social Scheduling ✓", "White-Label Reports", "Dedicated Onboarding (concierge)"] },
       { label: "Forge AI Agent", icon: <Bot className="w-3 h-3" />, isVideo: false, items: ["1,000 Forge AI Chats / month"] },
@@ -203,10 +203,10 @@ const PRICING = [
   {
     name: "Agency", price: 599, color: "#FF6B35", highlight: false, highlightLabel: "Best Value",
     desc: "For agencies managing multiple clients",
-    stats: [{ value: "20", label: "Projects" }, { value: "70", label: "Promo Videos/mo" }, { value: "400", label: "Content/mo" }],
+    stats: [{ value: "20", label: "Projects" }, { value: "70", label: "Promo Videos/mo" }, { value: "400", label: "Social Posts/mo" }],
     groups: [
       { label: "Analytics & Intelligence", icon: <BarChart2 className="w-3 h-3" />, isVideo: false, items: ["30 Website Re-analyses / month", "25 Competitor Reports / month", "15 Marketing Strategies / month", "50 AI Customer Personas / month", "20 AI SEO Strategies / month", "Unlimited SEO Blog Posts / month", "Unlimited SEO Coach check-ins / month"] },
-      { label: "Content Studio", icon: <FileText className="w-3 h-3" />, isVideo: false, items: ["400 Social Posts / month", "120 Email Campaigns / month", "120 AI Ad Creatives / month", "Unlimited AI Content (blog, whitepaper, case study & more)", "120 AI Images / month"] },
+      { label: "Content Studio", icon: <FileText className="w-3 h-3" />, isVideo: false, items: ["400 Social Posts / month", "120 Email Campaigns / month", "120 AI Ad Creatives / month", "200 AI-Generated Articles & Documents / month", "120 AI Images / month"] },
       { label: "Video Studio", icon: <Video className="w-3 h-3" />, isVideo: true, items: ["AI Video Generation", "Up to 70 Promotional Videos / month (1,120s included)", "1080p HD · AI-rendered commercials"] },
       { label: "Performance", icon: <TrendingUp className="w-3 h-3" />, isVideo: false, items: ["10 AI Campaign Reports / month", "AI Campaign Builder ✓", "Social Scheduling ✓", "AI Managed Campaigns (Coming Soon)", "Autonomous Growth Mode (Coming Soon)", "White-Label Reports"] },
       { label: "Agency Tools", icon: <Users2 className="w-3 h-3" />, isVideo: false, items: ["4,000 Forge AI Chats / month", "Team Members", "Dedicated Success Manager (concierge)"] },

@@ -26,6 +26,7 @@ export const PLAN_LIMITS: Record<PaidPlan, Record<PlanFeature, number | null>> =
     image_generation: 15,
     seo_strategy: 1,
     campaign_reports: 1,
+    long_form_content: 0,
     seo_blog_posts: 5,
     seo_watchdog: 4,
   },
@@ -43,6 +44,7 @@ export const PLAN_LIMITS: Record<PaidPlan, Record<PlanFeature, number | null>> =
     image_generation: 30,
     seo_strategy: 3,
     campaign_reports: 2,
+    long_form_content: 30,
     seo_blog_posts: 15,
     seo_watchdog: 4,
   },
@@ -60,8 +62,9 @@ export const PLAN_LIMITS: Record<PaidPlan, Record<PlanFeature, number | null>> =
     image_generation: 60,
     seo_strategy: 6,
     campaign_reports: 5,
+    long_form_content: 75,
     seo_blog_posts: 30,
-    seo_watchdog: 4,
+    seo_watchdog: 12,
   },
   agency: {
     analysis: 30,
@@ -77,8 +80,9 @@ export const PLAN_LIMITS: Record<PaidPlan, Record<PlanFeature, number | null>> =
     image_generation: 120,
     seo_strategy: 20,
     campaign_reports: 10,
-    seo_blog_posts: null,
-    seo_watchdog: null,
+    long_form_content: 200,
+    seo_blog_posts: 100,
+    seo_watchdog: 40,
   },
 };
 
@@ -105,6 +109,7 @@ const FEATURE_LABELS: Record<PlanFeature, string> = {
   image_generation: "AI image generation",
   seo_strategy: "AI SEO Strategy generation",
   campaign_reports: "AI campaign report",
+  long_form_content: "long-form AI content",
   seo_blog_posts: "SEO blog post generation",
   seo_watchdog: "SEO Coach weekly check-in",
 };
@@ -239,6 +244,49 @@ export async function consumeQuota(
 
     return { allowed: true } satisfies QuotaResult;
   });
+}
+
+/** Release a previously-reserved quota amount after a failed/cancelled request.
+ * Decrements the workspace-scoped counter (or trial lifetime counter), floored at 0. */
+export async function releaseQuota(
+  projectId: number,
+  feature: PlanFeature,
+  amount = 1,
+): Promise<void> {
+  if (amount <= 0) return;
+  const sub = await resolveSubscription(projectId);
+  if (!sub) return;
+
+  if (sub.plan === "trial") {
+    const [row] = await db
+      .select({ id: trialUsageTable.id, count: trialUsageTable.count })
+      .from(trialUsageTable)
+      .where(and(eq(trialUsageTable.projectId, projectId), eq(trialUsageTable.feature, feature)));
+    if (!row) return;
+    await db
+      .update(trialUsageTable)
+      .set({ count: Math.max(0, row.count - amount) })
+      .where(eq(trialUsageTable.id, row.id));
+    return;
+  }
+
+  if (!sub.userId) return;
+  const periodStart = currentPeriodStart();
+  const [row] = await db
+    .select({ id: planUsageTable.id, count: planUsageTable.count })
+    .from(planUsageTable)
+    .where(
+      and(
+        eq(planUsageTable.userId, sub.userId),
+        eq(planUsageTable.feature, feature),
+        eq(planUsageTable.periodStart, periodStart),
+      ),
+    );
+  if (!row) return;
+  await db
+    .update(planUsageTable)
+    .set({ count: Math.max(0, row.count - amount) })
+    .where(eq(planUsageTable.id, row.id));
 }
 
 /**

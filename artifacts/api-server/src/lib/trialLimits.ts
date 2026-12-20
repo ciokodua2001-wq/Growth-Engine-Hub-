@@ -38,6 +38,8 @@ export const TRIAL_LIMITS = {
   seo_strategy: 0,
   // Campaign reports are paid-only (requireActiveSubscription gate); quota = 0 blocks trial entirely.
   campaign_reports: 0,
+  // Long-form AI content (blog/whitepaper/case study) — Get-Going+ only; trial = 0.
+  long_form_content: 0,
   // SEO blog posts, meta tags, schema markup — paid-only; trial = 0.
   seo_blog_posts: 0,
   // SEO Watchdog coach — allow 1 on trial so users can see what it does.
@@ -60,6 +62,7 @@ const FEATURE_LABELS: Record<TrialFeature, string> = {
   image_generation: "AI image generation",
   seo_strategy: "AI SEO Strategy Builder",
   campaign_reports: "AI campaign report",
+  long_form_content: "long-form AI content",
   seo_blog_posts: "SEO blog post generation",
   seo_watchdog: "SEO Coach weekly check-in",
 };
@@ -78,6 +81,7 @@ const FEATURE_UNITS: Record<TrialFeature, string> = {
   image_generation: "image",
   seo_strategy: "strategy",
   campaign_reports: "report",
+  long_form_content: "document",
   seo_blog_posts: "post",
   seo_watchdog: "check-in",
 };
