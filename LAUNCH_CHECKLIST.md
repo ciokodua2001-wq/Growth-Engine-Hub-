@@ -19,6 +19,7 @@
 - [x] Webhook: sets `subscriptionPeriodStart` with out-of-order guard (older event never overwrites newer period).
 - [x] Agency seats: subscription-wide distinct-email count, Better Auth `emailVerified` required, existing-member exclusion (second project = no new seat).
 - [x] Out-of-order Stripe events: `users.lastStripeEventAt` monotonic guard — older events can no longer overwrite plan/status/period (`shouldApplyStripeEvent` + tests).
+- [x] Cancellation idempotency: `customer.subscription.deleted` now runs AFTER the ordering guard + ignores deletion of a non-current `stripeSubscriptionId` (older cancellation can't disable a newer active sub).
 - [ ] **Owner-level seat serialization** (lock on a subscription row, not per-invitation) for two simultaneous acceptances competing for the final seat. *Current: row-lock on the individual invitation only.*
 
 ## 2. Concierge onboarding
