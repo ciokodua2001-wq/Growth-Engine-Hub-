@@ -738,7 +738,7 @@ router.put("/owner/support/knowledge-base", requireOwner, async (req, res): Prom
 
 // ── Durable email retry (bounded, idempotent) ────────────────────────────────
 
-const EMAIL_MAX_ATTEMPTS = 5;
+export const EMAIL_MAX_ATTEMPTS = 5;
 
 export async function retryFailedSupportEmails(): Promise<number> {
   if (!resend) return 0;
