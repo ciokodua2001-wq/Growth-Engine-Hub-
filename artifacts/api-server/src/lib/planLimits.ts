@@ -1,4 +1,4 @@
-import { eq, and, sum } from "drizzle-orm";
+import { eq, and, sum, inArray, isNull } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { projectsTable, planUsageTable, trialUsageTable, videosTable, usersTable } from "@workspace/db";
 import { consumeTrialQuota, TRIAL_LIMITS, type TrialFeature } from "./trialLimits.js";
@@ -130,6 +130,29 @@ export function currentPeriodStart(): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }
 
+/** Resolve the paying workspace (subscription holder) + authoritative plan for a project.
+ * Plan is taken from the owner's user record (source of truth), falling back to the
+ * project's plan. Team members are attributed to the project owner's workspace. */
+async function resolveSubscription(
+  projectId: number,
+): Promise<{ userId: string | null; plan: string } | null> {
+  const [project] = await db
+    .select({ plan: projectsTable.plan, ownerId: projectsTable.ownerId })
+    .from(projectsTable)
+    .where(eq(projectsTable.id, projectId));
+  if (!project) return null;
+
+  let plan = project.plan;
+  if (project.ownerId) {
+    const [owner] = await db
+      .select({ plan: usersTable.plan })
+      .from(usersTable)
+      .where(eq(usersTable.id, project.ownerId));
+    if (owner?.plan) plan = owner.plan;
+  }
+  return { userId: project.ownerId ?? null, plan };
+}
+
 export type QuotaResult =
   | { allowed: true }
   | { allowed: false; message: string };
@@ -147,31 +170,33 @@ export async function consumeQuota(
   feature: PlanFeature,
   amount = 1,
 ): Promise<QuotaResult> {
-  const [project] = await db
-    .select({ plan: projectsTable.plan, ownerId: projectsTable.ownerId })
-    .from(projectsTable)
-    .where(eq(projectsTable.id, projectId));
-
-  if (!project) return { allowed: false, message: "Project not found" };
+  const sub = await resolveSubscription(projectId);
+  if (!sub) return { allowed: false, message: "Project not found" };
 
   // Admin and super_admin accounts bypass all quota enforcement so they can
   // test any feature without burning limits.
-  if (project.ownerId) {
+  if (sub.userId) {
     const [owner] = await db
       .select({ role: usersTable.role, isOwner: usersTable.isOwner })
       .from(usersTable)
-      .where(eq(usersTable.id, project.ownerId));
+      .where(eq(usersTable.id, sub.userId));
     if (owner && (owner.role === "admin" || owner.role === "super_admin" || owner.isOwner)) {
       return { allowed: true };
     }
   }
 
-  const { plan } = project;
+  const { plan } = sub;
 
   if (plan === "trial") return consumeTrialQuota(projectId, feature, amount);
 
   const planLimits = PLAN_LIMITS[plan as PaidPlan];
-  if (!planLimits) return { allowed: true };
+  // FAIL CLOSED: unknown/custom plans must not receive unrestricted generation.
+  if (!planLimits) {
+    return { allowed: false, message: "Your plan does not include this feature. Upgrade your plan to continue." };
+  }
+  if (!sub.userId) {
+    return { allowed: false, message: "This project has no subscription owner." };
+  }
 
   const limit = planLimits[feature];
   if (limit === null) return { allowed: true };
@@ -185,7 +210,7 @@ export async function consumeQuota(
       .from(planUsageTable)
       .where(
         and(
-          eq(planUsageTable.projectId, projectId),
+          eq(planUsageTable.userId, sub.userId),
           eq(planUsageTable.feature, feature),
           eq(planUsageTable.periodStart, periodStart),
         ),
@@ -209,7 +234,7 @@ export async function consumeQuota(
     } else {
       await tx
         .insert(planUsageTable)
-        .values({ projectId, feature, count: amount, periodStart });
+        .values({ userId: sub.userId, projectId, feature, count: amount, periodStart });
     }
 
     return { allowed: true } satisfies QuotaResult;
@@ -231,26 +256,20 @@ export async function getQuotaRemaining(
   projectId: number,
   feature: PlanFeature,
 ): Promise<number> {
-  const [project] = await db
-    .select({ plan: projectsTable.plan, ownerId: projectsTable.ownerId })
-    .from(projectsTable)
-    .where(eq(projectsTable.id, projectId));
+  const sub = await resolveSubscription(projectId);
+  if (!sub) return 0;
 
-  if (!project) return 0;
-
-  if (project.ownerId) {
+  if (sub.userId) {
     const [owner] = await db
       .select({ role: usersTable.role, isOwner: usersTable.isOwner })
       .from(usersTable)
-      .where(eq(usersTable.id, project.ownerId));
+      .where(eq(usersTable.id, sub.userId));
     if (owner && (owner.role === "admin" || owner.role === "super_admin" || owner.isOwner)) {
       return Infinity;
     }
   }
 
-  const { plan } = project;
-
-  if (plan === "trial") {
+  if (sub.plan === "trial") {
     const limit = TRIAL_LIMITS[feature as TrialFeature];
     if (limit == null) return Infinity;
     const [row] = await db
@@ -260,8 +279,9 @@ export async function getQuotaRemaining(
     return Math.max(0, limit - (row?.count ?? 0));
   }
 
-  const planLimits = PLAN_LIMITS[plan as PaidPlan];
-  if (!planLimits) return Infinity;
+  const planLimits = PLAN_LIMITS[sub.plan as PaidPlan];
+  if (!planLimits) return 0; // fail-closed for unknown plans
+  if (!sub.userId) return 0;
 
   const limit = planLimits[feature];
   if (limit === null) return Infinity;
@@ -272,7 +292,7 @@ export async function getQuotaRemaining(
     .from(planUsageTable)
     .where(
       and(
-        eq(planUsageTable.projectId, projectId),
+        eq(planUsageTable.userId, sub.userId),
         eq(planUsageTable.feature, feature),
         eq(planUsageTable.periodStart, periodStart),
       ),
@@ -299,16 +319,21 @@ export async function getQuotaUsage(projectId: number): Promise<{
   renderedVideoSecondsLimit: number | null;
   usage: Record<string, { used: number; limit: number | null }>;
 } | null> {
-  const [project] = await db
-    .select({ plan: projectsTable.plan })
-    .from(projectsTable)
-    .where(eq(projectsTable.id, projectId));
+  const sub = await resolveSubscription(projectId);
+  if (!sub) return null;
 
-  if (!project) return null;
-
-  const { plan } = project;
+  const { plan, userId } = sub;
   const isTrial = plan === "trial";
   const periodStart = isTrial ? null : currentPeriodStart();
+
+  // Workspace project ids for cross-project video-seconds aggregation.
+  const projects = userId
+    ? await db
+        .select({ id: projectsTable.id })
+        .from(projectsTable)
+        .where(and(eq(projectsTable.ownerId, userId), isNull(projectsTable.deletedAt)))
+    : [];
+  const projectIds = projects.length ? projects.map((p) => p.id) : [projectId];
 
   const [quotaRows, videoSecRow] = await Promise.all([
     isTrial
@@ -321,7 +346,7 @@ export async function getQuotaUsage(projectId: number): Promise<{
           .from(planUsageTable)
           .where(
             and(
-              eq(planUsageTable.projectId, projectId),
+              eq(planUsageTable.userId, userId!),
               eq(planUsageTable.periodStart, periodStart!),
             ),
           ),
@@ -330,7 +355,7 @@ export async function getQuotaUsage(projectId: number): Promise<{
       .from(videosTable)
       .where(
         and(
-          eq(videosTable.projectId, projectId),
+          inArray(videosTable.projectId, projectIds),
           eq(videosTable.renderStatus, "complete"),
         ),
       ),
