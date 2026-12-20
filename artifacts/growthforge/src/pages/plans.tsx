@@ -50,8 +50,9 @@ const PLANS: Plan[] = [
     description: "For solo founders and small businesses",
     stats: [
       { value: "1", label: "Project" },
-      { value: "5", label: "Promo Videos / mo" },
+      { value: "8", label: "Promo Videos / mo" },
       { value: "50", label: "Posts / mo" },
+      { value: "5 GB", label: "Cloud Storage" },
     ],
     groups: [
       {
@@ -82,9 +83,12 @@ const PLANS: Plan[] = [
         label: "Video Studio",
         highlight: true,
         items: [
-          "AI Video Generation",
-          "Up to 5 Promotional Videos / month (80s included)",
-          "1080p HD · AI-rendered commercials",
+          "AI Commercial Video Generation",
+          "Up to 8 Promotional Videos / month",
+          "120 Video Generation Seconds",
+          "15s, 30s, 45s & 60s Commercials",
+          "AI-Generated Dialogue & Sound",
+          "Branded Commercial Exports",
         ],
       },
       {
@@ -108,8 +112,9 @@ const PLANS: Plan[] = [
     description: "For growing creators ready to scale",
     stats: [
       { value: "3", label: "Projects" },
-      { value: "13", label: "Promo Videos / mo" },
+      { value: "20", label: "Promo Videos / mo" },
       { value: "100", label: "Posts / mo" },
+      { value: "15 GB", label: "Cloud Storage" },
     ],
     groups: [
       {
@@ -141,9 +146,12 @@ const PLANS: Plan[] = [
         label: "Video Studio",
         highlight: true,
         items: [
-          "AI Video Generation",
-          "Up to 13 Promotional Videos / month (200s included)",
-          "1080p HD · AI-rendered commercials",
+          "AI Commercial Video Generation",
+          "Up to 20 Promotional Videos / month",
+          "300 Video Generation Seconds",
+          "15s, 30s, 45s & 60s Commercials",
+          "AI-Generated Dialogue & Sound",
+          "Branded Commercial Exports",
         ],
       },
       {
@@ -170,8 +178,9 @@ const PLANS: Plan[] = [
     description: "For teams serious about growth",
     stats: [
       { value: "6", label: "Projects" },
-      { value: "35", label: "Promo Videos / mo" },
+      { value: "50", label: "Promo Videos / mo" },
       { value: "200", label: "Posts / mo" },
+      { value: "50 GB", label: "Cloud Storage" },
     ],
     groups: [
       {
@@ -203,9 +212,12 @@ const PLANS: Plan[] = [
         label: "Video Studio",
         highlight: true,
         items: [
-          "AI Video Generation",
-          "Up to 35 Promotional Videos / month (560s included)",
-          "1080p HD · AI-rendered commercials",
+          "AI Commercial Video Generation",
+          "Up to 50 Promotional Videos / month",
+          "750 Video Generation Seconds",
+          "15s, 30s, 45s & 60s Commercials",
+          "AI-Generated Dialogue & Sound",
+          "Branded Commercial Exports",
         ],
       },
       {
@@ -235,8 +247,9 @@ const PLANS: Plan[] = [
     description: "For agencies managing multiple clients",
     stats: [
       { value: "20", label: "Projects" },
-      { value: "70", label: "Promo Videos / mo" },
+      { value: "120", label: "Promo Videos / mo" },
       { value: "400", label: "Posts / mo" },
+      { value: "150 GB", label: "Cloud Storage" },
     ],
     groups: [
       {
@@ -268,9 +281,12 @@ const PLANS: Plan[] = [
         label: "Video Studio",
         highlight: true,
         items: [
-          "AI Video Generation",
-          "Up to 70 Promotional Videos / month (1,120s included)",
-          "1080p HD · AI-rendered commercials",
+          "AI Commercial Video Generation",
+          "Up to 120 Promotional Videos / month",
+          "1,800 Video Generation Seconds",
+          "15s, 30s, 45s & 60s Commercials",
+          "AI-Generated Dialogue & Sound",
+          "Branded Commercial Exports",
         ],
       },
       {

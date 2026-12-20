@@ -676,7 +676,7 @@ async function buildRebuttalPdfBuffer(userId: string): Promise<{ buffer: Buffer;
     y += 8;
     row("User ID", user.id);
     row("Email", user.email ?? "(not available)");
-    row("Plan", `${user.plan.toUpperCase()} ($${user.plan === "starter" ? 39 : user.plan === "get-going" ? 99 : user.plan === "growth" ? 299 : 799}/mo)`);
+    row("Plan", `${user.plan.toUpperCase()} ($${user.plan === "starter" ? 39 : user.plan === "get-going" ? 99 : user.plan === "growth" ? 249 : 599}/mo)`);
     row("Account created", new Date(user.createdAt).toUTCString());
     row("Billing period start", billingPeriodStart.toUTCString());
     row("Report generated", generatedAt);

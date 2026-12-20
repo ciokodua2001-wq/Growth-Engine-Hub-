@@ -6,10 +6,10 @@ export const VIDEO_CONFIG_DEFAULTS: Record<string, string> = {
   retail_price_per_second_usd:  "0.2222",
   low_balance_warning_pct:      "25",
   trial_monthly_seconds:        "0",
-  starter_monthly_seconds:      "80",
-  get_going_monthly_seconds:    "200",
-  growth_monthly_seconds:       "560",
-  agency_monthly_seconds:       "1120",
+  starter_monthly_seconds:      "120",
+  get_going_monthly_seconds:    "300",
+  growth_monthly_seconds:       "750",
+  agency_monthly_seconds:       "1800",
 };
 
 let _configCache: Record<string, string> | null = null;

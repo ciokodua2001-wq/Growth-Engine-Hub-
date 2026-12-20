@@ -151,10 +151,10 @@ All plans are billed monthly. Every plan includes a **7-day free trial** - no cr
 
 | Plan | Price | Projects | Videos/mo |
 |---|---|---|---|
-| Starter | $39/mo | 1 | 5 (80s included) |
-| Get Going | $99/mo | 3 | 13 (200s included) |
-| Growth | $249/mo | 6 | 35 (560s included) |
-| Agency | $599/mo | 20 | 70 (1,120s included) |
+| Starter | $39/mo | 1 | 8 (120s included) |
+| Get Going | $99/mo | 3 | 20 (300s included) |
+| Growth | $249/mo | 6 | 50 (750s included) |
+| Agency | $599/mo | 20 | 120 (1,800s included) |
 
 Extra video credits can be purchased in Video Studio: 45 seconds for $10, or 90 seconds for $20. Purchased seconds never expire.
 
