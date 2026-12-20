@@ -420,7 +420,7 @@ export default function ProjectAgent() {
         </div>
         <p className="text-center text-[10px] text-muted-foreground/40 mt-2">
           {limitReached
-            ? "Upgrade to unlock unlimited AI messages."
+            ? "Upgrade to unlock more AI messages."
             : "Forge can analyze your business, generate content, and save it to your project modules."}
         </p>
       </div>

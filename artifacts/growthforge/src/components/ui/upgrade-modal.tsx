@@ -11,10 +11,10 @@ interface UpgradeModalProps {
 }
 
 const UPGRADE_HIGHLIGHTS = [
-  "Unlimited analyses & competitor reports",
-  "Unlimited social posts & email campaigns",
-  "Up to 70 Promotional Videos / month (Agency)",
-  "Unlimited Forge AI messages",
+  "Up to 30 analyses & 25 competitor reports / month (Agency)",
+  "Up to 400 social posts & 120 email campaigns / month (Agency)",
+  "Up to 120 Promotional Videos / month (Agency)",
+  "Up to 4,000 Forge AI messages / month (Agency)",
   "Multiple projects",
   "Advanced analytics & reporting",
 ];

@@ -84,7 +84,7 @@ const WORKFLOW_PIPELINE = [
 const BENEFIT_CARDS = [
   { icon: Brain, title: "Business Intelligence", desc: "AI scans your website, extracts your ICP, positioning, and growth opportunities in seconds." },
   { icon: Users2, title: "Competitor Intelligence", desc: "Discover competitors, map gaps, and see exactly how to win your market." },
-  { icon: Sparkles, title: "AI Content Creation", desc: "Generate unlimited content, campaigns, videos, and ads - all tailored to your brand." },
+  { icon: Sparkles, title: "AI Content Creation", desc: "Generate content, campaigns, videos, and ads - all tailored to your brand." },
   { icon: Cpu, title: "AI Marketing Automation", desc: "Autonomous campaigns that optimize 24/7 without manual intervention." },
 ];
 
