@@ -1,9 +1,9 @@
 # GrowthForge - Launch Checklist
 
-> **Deadline:** <10 hours from directive.
-> **Repo:** github-growthforge:ciokodua2001-wq/Growth-Engine-Hub-.git
-> **HEAD:** `697ea0c` (all fixes committed + pushed + deployed to DEV).
-> **Last updated:** this turn.
+> **Deadline (UTC):** 2026-12-21T05:54:53Z  (countdown started 2026-12-20T19:54:53Z)
+> **Time remaining:** ~9h45m at last update.
+> **HEAD:** `1c2a4cd` (all fixes committed + pushed + deployed to DEV).
+> **Last updated:** 2026-12-20T19:54:53Z.
 
 ## Status legend
 - [x] Done + verified this programme
@@ -18,6 +18,7 @@
 - [x] Plan quotas (`planLimits`): `consumeQuota`/`releaseQuota`/`getQuotaRemaining`/`getQuotaUsage` keyed to `users.subscriptionPeriodStart` (Stripe `current_period_start`), calendar month only as trial/legacy fallback.
 - [x] Webhook: sets `subscriptionPeriodStart` with out-of-order guard (older event never overwrites newer period).
 - [x] Agency seats: subscription-wide distinct-email count, Better Auth `emailVerified` required, existing-member exclusion (second project = no new seat).
+- [x] Out-of-order Stripe events: `users.lastStripeEventAt` monotonic guard — older events can no longer overwrite plan/status/period (`shouldApplyStripeEvent` + tests).
 - [ ] **Owner-level seat serialization** (lock on a subscription row, not per-invitation) for two simultaneous acceptances competing for the final seat. *Current: row-lock on the individual invitation only.*
 
 ## 2. Concierge onboarding
@@ -61,8 +62,16 @@
 - [ ] Production smoke-test checklist.
 - [x] Subscription structure verified consistent: Starter $39 / Get-Going $99 / Growth $249 / Agency $599; video 120/300/750/1800s; storage 5/15/50/150 GB.
 
+## Video enhancements (this turn)
+- [x] `getActiveVideoProvider` default → `minimax` (approved MiniMax H3 Lite / WaveSpeed); no silent fallback to another paid vendor on missing/invalid config.
+- [x] `minimaxRenderer.ts` confirmed `MINIMAX_RESOLUTION = "768p"` (generation). Final FFMPEG assembly targets standard 1080p containers (upscale) — generation res is 768p, not misrepresented.
+- [x] CREDIT_BUNDLES → Quick Boost(60/$10), Starter Boost(120/$19/−5%), Creator Pack(300/$45/−10%·recommended), Business Pack(600/$85/−15%), Agency Pack(1200/$160/−20%·best value). Backend + `getBundleBySeconds` + tests. *Frontend pack UI + low-balance notification + "Add Video Time" CTA still pending.*
+- [ ] Blueprint-allowance vs purchased-seconds reconciliation (item 4 scenario) — not yet implemented.
+- [ ] Presenter eye-contact prompt directions — not yet implemented.
+- [ ] Cost-protection audit (provider-requested duration vs customer selection) — not yet implemented.
+
 ## Test suite (last full run)
-- **513 passed / 0 failed / 2 skipped** (2 skips = live AI provider benchmarks, out of scope).
+- **521 passed / 0 failed / 2 skipped** (2 skips = live AI provider benchmarks, out of scope).
 
 ## Open blockers (owner/third-party)
 1. Live Stripe keys + webhook endpoint for PROD.
