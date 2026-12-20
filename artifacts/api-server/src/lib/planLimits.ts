@@ -129,10 +129,23 @@ export function meetsMinPlan(projectPlan: string, minPlan: string): boolean {
   return projectIdx >= minIdx;
 }
 
-/** Returns the first instant of the current UTC calendar month. */
+/** Returns the first instant of the current UTC calendar month (legacy/trial fallback). */
 export function currentPeriodStart(): Date {
   const now = new Date();
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+}
+
+/** Authoritative billing period for a paid subscription holder, falling back to
+ *  calendar month only when no Stripe period has been recorded yet (trial/legacy). */
+async function resolvePeriodStart(userId: string | null): Promise<Date> {
+  if (userId) {
+    const [u] = await db
+      .select({ subscriptionPeriodStart: usersTable.subscriptionPeriodStart })
+      .from(usersTable)
+      .where(eq(usersTable.id, userId));
+    if (u?.subscriptionPeriodStart) return u.subscriptionPeriodStart;
+  }
+  return currentPeriodStart();
 }
 
 /** Resolve the paying workspace (subscription holder) + authoritative plan for a project.
@@ -206,7 +219,7 @@ export async function consumeQuota(
   const limit = planLimits[feature];
   if (limit === null) return { allowed: true };
 
-  const periodStart = currentPeriodStart();
+  const periodStart = await resolvePeriodStart(sub.userId);
   const label = FEATURE_LABELS[feature];
 
   return db.transaction(async (tx) => {
@@ -271,7 +284,7 @@ export async function releaseQuota(
   }
 
   if (!sub.userId) return;
-  const periodStart = currentPeriodStart();
+  const periodStart = await resolvePeriodStart(sub.userId);
   const [row] = await db
     .select({ id: planUsageTable.id, count: planUsageTable.count })
     .from(planUsageTable)
@@ -334,7 +347,7 @@ export async function getQuotaRemaining(
   const limit = planLimits[feature];
   if (limit === null) return Infinity;
 
-  const periodStart = currentPeriodStart();
+  const periodStart = await resolvePeriodStart(sub.userId);
   const [row] = await db
     .select({ count: planUsageTable.count })
     .from(planUsageTable)
@@ -372,7 +385,7 @@ export async function getQuotaUsage(projectId: number): Promise<{
 
   const { plan, userId } = sub;
   const isTrial = plan === "trial";
-  const periodStart = isTrial ? null : currentPeriodStart();
+  const periodStart = isTrial ? null : await resolvePeriodStart(userId);
 
   // Workspace project ids for cross-project video-seconds aggregation.
   const projects = userId

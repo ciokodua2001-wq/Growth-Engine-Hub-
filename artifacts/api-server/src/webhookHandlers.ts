@@ -95,18 +95,25 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
       : null;
 
   const [priorUser] = await db
-    .select({ id: usersTable.id, plan: usersTable.plan, email: usersTable.email })
+    .select({ id: usersTable.id, plan: usersTable.plan, email: usersTable.email, subscriptionPeriodStart: usersTable.subscriptionPeriodStart })
     .from(usersTable)
     .where(eq(usersTable.stripeCustomerId, customerId));
 
+  // Never let an out-of-order/older webhook overwrite a newer billing period.
+  const incomingPeriod = sub.current_period_start ? new Date(sub.current_period_start * 1000) : null;
+  const setFields: Record<string, unknown> = {
+    plan,
+    subscriptionStatus:   status,
+    stripeSubscriptionId: sub.id,
+    subscriptionPastDueSince: pastDueSince,
+  };
+  if (incomingPeriod && (!priorUser?.subscriptionPeriodStart || incomingPeriod.getTime() > priorUser.subscriptionPeriodStart.getTime())) {
+    setFields.subscriptionPeriodStart = incomingPeriod;
+  }
+
   await db
     .update(usersTable)
-    .set({
-      plan,
-      subscriptionStatus:   status,
-      stripeSubscriptionId: sub.id,
-      subscriptionPastDueSince: pastDueSince,
-    })
+    .set(setFields)
     .where(eq(usersTable.stripeCustomerId, customerId));
 
   logger.info({ customerId, plan, stripeStatus: status }, "Stripe: user plan synced from subscription event");
