@@ -4,11 +4,13 @@ import { useAuth } from "@/contexts/auth-context";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Check, Zap, Loader2, Star, X,
-  BarChart3, PenTool, Film, Bot, Megaphone, Users,
+  BarChart3, PenTool, Film, Bot, Megaphone, Users, Search,
   CreditCard, ExternalLink, CheckCircle, TrendingUp,
 } from "lucide-react";
 import { Link } from "wouter";
 import { Logo } from "@/components/ui/logo";
+import { SUBSCRIPTION_PLANS, FEATURE_EXPLANATIONS, planStatsGrid, formatVideoBreakdown, type FeatureKey, type PlanItem } from "@/lib/subscription-plans";
+import { InfoTip } from "@/components/ui/info-tip";
 
 const TRIAL_FEATURES = [
   "1 Project",
@@ -23,11 +25,11 @@ const TRIAL_FEATURES = [
   "Full Dashboard Access",
 ];
 
-type StatItem = { value: string; label: string };
+type StatItem = { value: string; label: string; explain?: FeatureKey };
 type FeatureGroup = {
   icon: React.ReactNode;
   label: string;
-  items: string[];
+  items: PlanItem[];
   highlight?: boolean;
 };
 type Plan = {
@@ -37,280 +39,37 @@ type Plan = {
   color: string;
   highlight?: string;
   description: string;
+  videoSeconds: number;
   stats: StatItem[];
   groups: FeatureGroup[];
 };
 
-const PLANS: Plan[] = [
-  {
-    slug: "starter",
-    name: "Starter",
-    price: 39,
-    color: "#00E676",
-    description: "For solo founders and small businesses",
-    stats: [
-      { value: "1", label: "Project" },
-      { value: "8", label: "Promo Videos / mo" },
-      { value: "50", label: "Posts / mo" },
-      { value: "5 GB", label: "Cloud Storage" },
-    ],
-    groups: [
-      {
-        icon: <BarChart3 className="w-3.5 h-3.5" />,
-        label: "Analytics & Intelligence",
-        items: [
-          "3 Website Re-analyses / month",
-          "2 Competitor Reports / month",
-          "1 Marketing Strategy / month",
-          "3 AI Customer Personas / month",
-          "1 AI SEO Strategy / month",
-          "5 SEO Blog Posts / month",
-          "4 SEO Coach check-ins / month",
-        ],
-      },
-      {
-        icon: <PenTool className="w-3.5 h-3.5" />,
-        label: "Content Studio",
-        items: [
-          "50 Social Posts / month",
-          "10 Email Campaigns / month",
-          "10 AI Ad Creatives / month",
-          "15 AI Images / month",
-        ],
-      },
-      {
-        icon: <Film className="w-3.5 h-3.5" />,
-        label: "Video Studio",
-        highlight: true,
-        items: [
-          "AI Commercial Video Generation",
-          "Up to 8 Promotional Videos / month",
-          "120 Video Generation Seconds",
-          "15s, 30s, 45s & 60s Commercials",
-          "AI-Generated Dialogue & Sound",
-          "Branded Commercial Exports",
-        ],
-      },
-      {
-        icon: <TrendingUp className="w-3.5 h-3.5" />,
-        label: "Performance",
-        items: ["1 AI Campaign Report / month"],
-      },
-      {
-        icon: <Bot className="w-3.5 h-3.5" />,
-        label: "Forge AI Agent",
-        items: ["200 Forge AI Chats / month", "Full Analytics Dashboard"],
-      },
-    ],
-  },
-  {
-    slug: "get-going",
-    name: "Get-Going",
-    price: 99,
-    color: "#00D4FF",
-    highlight: "Most Popular",
-    description: "For growing creators ready to scale",
-    stats: [
-      { value: "3", label: "Projects" },
-      { value: "20", label: "Promo Videos / mo" },
-      { value: "100", label: "Posts / mo" },
-      { value: "15 GB", label: "Cloud Storage" },
-    ],
-    groups: [
-      {
-        icon: <BarChart3 className="w-3.5 h-3.5" />,
-        label: "Analytics & Intelligence",
-        items: [
-          "8 Website Re-analyses / month",
-          "6 Competitor Reports / month",
-          "3 Marketing Strategies / month",
-          "10 AI Customer Personas / month",
-          "3 AI SEO Strategies / month",
-          "15 SEO Blog Posts / month",
-          "4 SEO Coach check-ins / month",
-        ],
-      },
-      {
-        icon: <PenTool className="w-3.5 h-3.5" />,
-        label: "Content Studio",
-        items: [
-          "100 Social Posts / month",
-          "30 Email Campaigns / month",
-          "30 AI Ad Creatives / month",
-          "30 AI-Generated Articles & Documents / month",
-          "30 AI Images / month",
-        ],
-      },
-      {
-        icon: <Film className="w-3.5 h-3.5" />,
-        label: "Video Studio",
-        highlight: true,
-        items: [
-          "AI Commercial Video Generation",
-          "Up to 20 Promotional Videos / month",
-          "300 Video Generation Seconds",
-          "15s, 30s, 45s & 60s Commercials",
-          "AI-Generated Dialogue & Sound",
-          "Branded Commercial Exports",
-        ],
-      },
-      {
-        icon: <TrendingUp className="w-3.5 h-3.5" />,
-        label: "Performance",
-        items: [
-          "2 AI Campaign Reports / month",
-          "AI Campaign Builder",
-          "Social Scheduling",
-        ],
-      },
-      {
-        icon: <Bot className="w-3.5 h-3.5" />,
-        label: "Forge AI Agent",
-        items: ["600 Forge AI Chats / month", "Priority Support (concierge)"],
-      },
-    ],
-  },
-  {
-    slug: "growth",
-    name: "Growth",
-    price: 249,
-    color: "#14F195",
-    description: "For teams serious about growth",
-    stats: [
-      { value: "6", label: "Projects" },
-      { value: "50", label: "Promo Videos / mo" },
-      { value: "200", label: "Posts / mo" },
-      { value: "50 GB", label: "Cloud Storage" },
-    ],
-    groups: [
-      {
-        icon: <BarChart3 className="w-3.5 h-3.5" />,
-        label: "Analytics & Intelligence",
-        items: [
-          "15 Website Re-analyses / month",
-          "12 Competitor Reports / month",
-          "6 Marketing Strategies / month",
-          "20 AI Customer Personas / month",
-          "6 AI SEO Strategies / month",
-          "30 SEO Blog Posts / month",
-          "4 SEO Coach check-ins / month",
-        ],
-      },
-      {
-        icon: <PenTool className="w-3.5 h-3.5" />,
-        label: "Content Studio",
-        items: [
-          "200 Social Posts / month",
-          "60 Email Campaigns / month",
-          "60 AI Ad Creatives / month",
-          "75 AI-Generated Articles & Documents / month",
-          "60 AI Images / month",
-        ],
-      },
-      {
-        icon: <Film className="w-3.5 h-3.5" />,
-        label: "Video Studio",
-        highlight: true,
-        items: [
-          "AI Commercial Video Generation",
-          "Up to 50 Promotional Videos / month",
-          "750 Video Generation Seconds",
-          "15s, 30s, 45s & 60s Commercials",
-          "AI-Generated Dialogue & Sound",
-          "Branded Commercial Exports",
-        ],
-      },
-      {
-        icon: <TrendingUp className="w-3.5 h-3.5" />,
-        label: "Performance",
-        items: [
-          "5 AI Campaign Reports / month",
-          "AI Campaign Builder",
-          "Social Scheduling",
-          "White-Label Reports",
-          "Dedicated Onboarding (concierge)",
-        ],
-      },
-      {
-        icon: <Bot className="w-3.5 h-3.5" />,
-        label: "Forge AI Agent",
-        items: ["1,000 Forge AI Chats / month"],
-      },
-    ],
-  },
-  {
-    slug: "agency",
-    name: "Agency",
-    price: 599,
-    color: "#FF6B35",
-    highlight: "Best Value",
-    description: "For agencies managing multiple clients",
-    stats: [
-      { value: "20", label: "Projects" },
-      { value: "120", label: "Promo Videos / mo" },
-      { value: "400", label: "Posts / mo" },
-      { value: "150 GB", label: "Cloud Storage" },
-    ],
-    groups: [
-      {
-        icon: <BarChart3 className="w-3.5 h-3.5" />,
-        label: "Analytics & Intelligence",
-        items: [
-          "30 Website Re-analyses / month",
-          "25 Competitor Reports / month",
-          "15 Marketing Strategies / month",
-          "50 AI Customer Personas / month",
-          "20 AI SEO Strategies / month",
-          "Unlimited SEO Blog Posts / month",
-          "Unlimited SEO Coach check-ins / month",
-        ],
-      },
-      {
-        icon: <PenTool className="w-3.5 h-3.5" />,
-        label: "Content Studio",
-        items: [
-          "400 Social Posts / month",
-          "120 Email Campaigns / month",
-          "120 AI Ad Creatives / month",
-          "200 AI-Generated Articles & Documents / month",
-          "120 AI Images / month",
-        ],
-      },
-      {
-        icon: <Film className="w-3.5 h-3.5" />,
-        label: "Video Studio",
-        highlight: true,
-        items: [
-          "AI Commercial Video Generation",
-          "Up to 120 Promotional Videos / month",
-          "1,800 Video Generation Seconds",
-          "15s, 30s, 45s & 60s Commercials",
-          "AI-Generated Dialogue & Sound",
-          "Branded Commercial Exports",
-        ],
-      },
-      {
-        icon: <TrendingUp className="w-3.5 h-3.5" />,
-        label: "Performance",
-        items: [
-          "10 AI Campaign Reports / month",
-          "AI Managed Campaigns (Coming Soon)",
-          "Autonomous Growth Mode (Coming Soon)",
-          "White-Label Reports",
-        ],
-      },
-      {
-        icon: <Users className="w-3.5 h-3.5" />,
-        label: "Agency Tools",
-        items: [
-          "4,000 Forge AI Chats / month",
-          "Team Members",
-          "Dedicated Success Manager (concierge)",
-        ],
-      },
-    ],
-  },
-];
+const ICON_MAP: Record<string, React.ReactNode> = {
+  analytics: <BarChart3 className="w-3.5 h-3.5" />,
+  seo: <Search className="w-3.5 h-3.5" />,
+  content: <PenTool className="w-3.5 h-3.5" />,
+  video: <Film className="w-3.5 h-3.5" />,
+  performance: <TrendingUp className="w-3.5 h-3.5" />,
+  agent: <Bot className="w-3.5 h-3.5" />,
+  agency: <Users className="w-3.5 h-3.5" />,
+};
+
+const PLANS: Plan[] = SUBSCRIPTION_PLANS.map((p) => ({
+  slug: p.slug,
+  name: p.name,
+  price: p.price,
+  color: p.color,
+  highlight: p.highlight ? (p.highlightLabel ?? p.name) : undefined,
+  description: p.desc,
+  videoSeconds: p.videoSeconds,
+  stats: planStatsGrid(p),
+  groups: p.groups.map((g) => ({
+    label: g.label,
+    icon: ICON_MAP[g.icon],
+    highlight: !!g.isVideo,
+    items: g.items,
+  })),
+}));
 
 type StripePriceMap = Record<string, string>; // plan slug → price ID
 
@@ -365,7 +124,7 @@ function PlanCard({
           <p className="text-white/25 text-[11px] mt-0.5">Billed monthly · Cancel anytime</p>
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 gap-2">
           {plan.stats.map((stat) => (
             <div
               key={stat.label}
@@ -375,7 +134,10 @@ function PlanCard({
               <span className="text-sm font-bold leading-tight break-all" style={{ color: plan.color }}>
                 {stat.value}
               </span>
-              <span className="text-[9px] text-white/40 leading-tight mt-0.5 break-words">{stat.label}</span>
+              <span className="text-[9px] text-white/40 leading-tight mt-0.5 break-words inline-flex items-center gap-1">
+                {stat.label}
+                {stat.explain && <InfoTip explanation={FEATURE_EXPLANATIONS[stat.explain]} color={plan.color} />}
+              </span>
             </div>
           ))}
         </div>
@@ -399,8 +161,11 @@ function PlanCard({
               </div>
               <ul className="flex flex-col gap-1.5">
                 {group.items.map((item, idx) => {
-                  const isSub = item.startsWith("↳");
-                  const text = isSub ? item.slice(1).trim() : item;
+                  const isSub = item.text.startsWith("↳");
+                  const text = isSub ? item.text.slice(1).trim() : item.text;
+                  const detail = item.explain === "video_allowance"
+                    ? `${formatVideoBreakdown(plan.videoSeconds)} — mix lengths within your monthly allowance.`
+                    : undefined;
                   return (
                     <li key={idx} className={`flex items-start gap-2 ${isSub ? "ml-5" : ""}`}>
                       {isSub ? (
@@ -411,7 +176,12 @@ function PlanCard({
                           style={{ color: group.highlight ? plan.color : "rgba(255,255,255,0.35)" }}
                         />
                       )}
-                      <span className={`leading-relaxed ${isSub ? "text-[11px] text-white/35 italic" : "text-xs text-white/65"}`}>{text}</span>
+                      <span className={`leading-relaxed ${isSub ? "text-[11px] text-white/35 italic" : "text-xs text-white/65"}`}>
+                        {text}
+                        {item.explain && (
+                          <InfoTip explanation={FEATURE_EXPLANATIONS[item.explain]} detail={detail} color={group.highlight ? plan.color : "rgba(255,255,255,0.4)"} />
+                        )}
+                      </span>
                     </li>
                   );
                 })}
