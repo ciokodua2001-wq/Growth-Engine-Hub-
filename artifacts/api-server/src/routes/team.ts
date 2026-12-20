@@ -12,6 +12,16 @@ const router = Router();
 const INVITE_EXPIRY_DAYS = 7;
 const MAX_ADDITIONAL_SEATS = 5; // one owner + five additional members
 
+/** Unique active team members across EVERY project in the owner's subscription. */
+async function countSubscriptionActiveMembers(ownerId: string): Promise<number> {
+  const rows = await db
+    .selectDistinct({ email: teamMembersTable.email })
+    .from(teamMembersTable)
+    .innerJoin(projectsTable, eq(teamMembersTable.projectId, projectsTable.id))
+    .where(and(eq(projectsTable.ownerId, ownerId), eq(teamMembersTable.status, "active")));
+  return rows.length;
+}
+
 router.param("id", requireProjectOwnershipParam());
 
 // ── List team members ────────────────────────────────────────────────────────
@@ -48,10 +58,7 @@ router.post("/projects/:id/team/invite", requireOwnerOnly, async (req, res): Pro
   const { email, role } = parsed.data;
 
   // Seat limit: one owner + up to MAX_ADDITIONAL_SEATS additional people.
-  const activeMembers = await db
-    .select()
-    .from(teamMembersTable)
-    .where(and(eq(teamMembersTable.projectId, project.id), eq(teamMembersTable.status, "active")));
+  const activeSeats = await countSubscriptionActiveMembers(project.ownerId);
 
   const [existing] = await db
     .select()
@@ -61,7 +68,7 @@ router.post("/projects/:id/team/invite", requireOwnerOnly, async (req, res): Pro
     res.status(409).json({ error: "This person is already an active team member." });
     return;
   }
-  if (!existing && activeMembers.length >= MAX_ADDITIONAL_SEATS) {
+  if (!existing && activeSeats >= MAX_ADDITIONAL_SEATS) {
     res.status(403).json({ error: `Agency plan includes one owner plus up to ${MAX_ADDITIONAL_SEATS} team members. Remove a member to invite someone new.` });
     return;
   }
@@ -179,22 +186,49 @@ router.post("/team/accept", async (req, res): Promise<void> => {
     return;
   }
 
-  // Verified recipient: authenticated email must match the invited email.
+  // Verified recipient: authenticated email must exist AND match the invited email.
   const [authUser] = await db.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.id, userId));
-  if (authUser?.email && member.email.trim().toLowerCase() !== authUser.email.trim().toLowerCase()) {
+  if (!authUser?.email) {
+    res.status(403).json({ error: "Your account has no verified email address. Add and verify an email to accept this invitation." });
+    return;
+  }
+  if (member.email.trim().toLowerCase() !== authUser.email.trim().toLowerCase()) {
     res.status(403).json({ error: "This invitation was sent to a different email address. Sign in with that address to accept." });
     return;
   }
 
-  await db
-    .update(teamMembersTable)
-    .set({ userId, status: "active", acceptedAt: new Date(), inviteToken: null })
-    .where(eq(teamMembersTable.id, member.id));
-
   const [project] = await db
-    .select({ id: projectsTable.id, name: projectsTable.name })
+    .select({ id: projectsTable.id, name: projectsTable.name, ownerId: projectsTable.ownerId })
     .from(projectsTable)
     .where(eq(projectsTable.id, member.projectId));
+
+  // Atomic single-use acceptance + subscription-wide seat enforcement in one
+  // transaction (locks the member row to serialize concurrent accepts).
+  let accepted = false;
+  let seatError: string | null = null;
+  await db.transaction(async (tx) => {
+    const [locked] = await tx.select().from(teamMembersTable).where(eq(teamMembersTable.id, member.id)).for("update");
+    if (!locked || locked.status !== "pending" || !locked.inviteToken) return;
+
+    const activeSeats = await tx
+      .selectDistinct({ email: teamMembersTable.email })
+      .from(teamMembersTable)
+      .innerJoin(projectsTable, eq(teamMembersTable.projectId, projectsTable.id))
+      .where(and(eq(projectsTable.ownerId, project!.ownerId), eq(teamMembersTable.status, "active")));
+    if (activeSeats.length >= MAX_ADDITIONAL_SEATS) {
+      seatError = `Agency plan includes one owner plus up to ${MAX_ADDITIONAL_SEATS} team members.`;
+      return;
+    }
+
+    await tx
+      .update(teamMembersTable)
+      .set({ userId, status: "active", acceptedAt: new Date(), inviteToken: null })
+      .where(eq(teamMembersTable.id, member.id));
+    accepted = true;
+  });
+
+  if (seatError) { res.status(403).json({ error: seatError }); return; }
+  if (!accepted) { res.status(409).json({ error: "Invitation already used or no longer valid." }); return; }
 
   res.json({ ok: true, projectId: member.projectId, projectName: project?.name });
 });

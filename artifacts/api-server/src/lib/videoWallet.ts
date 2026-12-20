@@ -18,8 +18,7 @@ export type VideoWalletBalance = {
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
-function needsMonthlyReset(lastResetAt: Date): boolean {
-  const now = new Date();
+export function needsMonthlyReset(lastResetAt: Date, now: Date = new Date()): boolean {
   const last = new Date(lastResetAt);
   return (
     now.getFullYear() > last.getFullYear() ||
@@ -408,9 +407,11 @@ export async function giftVideoSeconds(
 export async function resetMonthlySecondsForUser(userId: string, plan: string): Promise<void> {
   const monthlyAlloc  = await getMonthlySecondsByPlan(plan);
   const [existing]    = await db.select().from(videoWalletsTable).where(eq(videoWalletsTable.userId, userId));
-  const firstOfMonth  = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  const now           = new Date();
+  const firstOfMonth  = new Date(now.getFullYear(), now.getMonth(), 1);
 
   if (!existing) {
+    // Initial paid subscription: fresh wallet with zero consumed.
     await db.insert(videoWalletsTable).values({
       userId,
       plan,
@@ -421,25 +422,52 @@ export async function resetMonthlySecondsForUser(userId: string, plan: string): 
       totalRenderedSeconds:  0,
       lastResetAt:           firstOfMonth,
     });
+    await db.insert(videoSecondLogsTable).values({
+      userId,
+      type:               "monthly_reset",
+      secondsChanged:     monthlyAlloc,
+      fromMonthly:        0,
+      fromPurchased:      0,
+      newMonthlyBalance:  monthlyAlloc,
+      newPurchasedBalance: 0,
+      description:        `Initial monthly allocation (${plan} plan)`,
+    });
+    logger.info({ userId, plan, monthlyAlloc }, "Video wallet created with initial monthly allocation");
+    return;
+  }
+
+  // Idempotent: only replenish consumed allowance when the monthly period has
+  // actually rolled over. Routine updates, duplicate webhook deliveries, metadata
+  // changes and same-period upgrades/downgrades must NOT reset consumed seconds.
+  const shouldReset = needsMonthlyReset(existing.lastResetAt, now);
+
+  if (shouldReset) {
+    await db
+      .update(videoWalletsTable)
+      .set({ plan, monthlyVideoSeconds: monthlyAlloc, monthlySecondsUsed: 0, lastResetAt: now, updatedAt: new Date() })
+      .where(eq(videoWalletsTable.userId, userId));
   } else {
     await db
       .update(videoWalletsTable)
-      .set({ plan, monthlyVideoSeconds: monthlyAlloc, monthlySecondsUsed: 0, lastResetAt: firstOfMonth, updatedAt: new Date() })
+      .set({ plan, monthlyVideoSeconds: monthlyAlloc, updatedAt: new Date() })
       .where(eq(videoWalletsTable.userId, userId));
   }
 
+  const newUsed = shouldReset ? 0 : existing.monthlySecondsUsed;
   await db.insert(videoSecondLogsTable).values({
     userId,
-    type:               "monthly_reset",
-    secondsChanged:     monthlyAlloc,
+    type:               shouldReset ? "monthly_reset" : "monthly_sync",
+    secondsChanged:     shouldReset ? monthlyAlloc : 0,
     fromMonthly:        0,
     fromPurchased:      0,
-    newMonthlyBalance:  monthlyAlloc,
-    newPurchasedBalance: existing?.purchasedVideoSeconds ?? 0,
-    description:        `Monthly reset on subscription renewal (${plan} plan)`,
+    newMonthlyBalance:  Math.max(0, monthlyAlloc - newUsed),
+    newPurchasedBalance: existing.purchasedVideoSeconds,
+    description:        shouldReset
+      ? `Monthly reset on subscription renewal (${plan} plan)`
+      : `Plan sync without reset (${plan} plan)`,
   });
 
-  logger.info({ userId, plan, monthlyAlloc }, "Monthly video seconds reset for user");
+  logger.info({ userId, plan, monthlyAlloc, shouldReset }, "Video wallet synced on subscription event");
 }
 
 // ── Segment refinement billing ───────────────────────────────────────────────

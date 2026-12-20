@@ -54,7 +54,7 @@ interface CinematicPlanShape {
 // action/description, character cues, parentheticals, and transitions are all
 // silent visual direction and must never reach the narrator or the video
 // model's native-audio prompt (they were previously read aloud verbatim).
-const SCENE_HEADING_RE = /^(?:SCENE\b|INT[.\s]|EXT[.\s]|INT\/|EXT\/|I\/E\b|EST\b)/i;
+const SCENE_HEADING_RE = /^(?:SCENE\b|SHOT\b|ACT\b|INT[.\s]|EXT[.\s]|INT\/|EXT\/|I\/E\b|EST\b)/i;
 const TRANSITION_RE = /^(?:CUT\s+TO|FADE\s+(?:IN|OUT)|DISSOLVE\s+TO|SMASH\s+CUT|JUMP\s+CUT|MATCH\s+CUT|TIME\s+CUT)\b/i;
 const PARENTHETICAL_RE = /^\([^)]*\)\s*$/;
 
