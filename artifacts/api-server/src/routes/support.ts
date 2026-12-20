@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { supportTicketsTable, supportKnowledgeBaseTable, supportTicketMessagesTable, supportEmailLogTable, adminNotificationsTable, usersTable, videoWalletsTable, storageUsageTable } from "@workspace/db";
-import { eq, desc, count, asc, and, gte } from "drizzle-orm";
+import { eq, desc, count, asc, and, gte, sql } from "drizzle-orm";
 import { Resend } from "resend";
 import { randomBytes } from "crypto";
 import { generateJsonFast } from "../lib/aiJson.js";
@@ -321,17 +321,30 @@ export type IncidentLevel = "routine" | "human" | "critical";
 /** Intent-aware classification. Informational questions ("what is your refund
  *  policy?") are routine; actionable requests ("I want a refund") need human
  *  review; genuine financial/security incidents are critical. */
-export function classifyIncident(text: string): { level: IncidentLevel; reason?: string } {
+export function classifyIncident(text: string): { level: IncidentLevel; reason?: string; priority?: "normal" | "high" } {
   const t = text.toLowerCase();
-  // Critical — genuine incidents (deterministic, never AI-only)
-  if (/(duplicate charge|double.?charg|charged twice|charged again|two charges|overcharged twice)/.test(t)) return { level: "critical", reason: "duplicate charge" };
+
+  // Informational questions stay routine (AI), even when they mention
+  // charge/refund/billing words ("Will I be charged twice?", "Please explain
+  // your refund policy"). Genuine incidents are first-person past/present tense.
+  if (/(what|explain|tell me about|how (do|does)|why|will i|would i|am i going|can i|do i|should i|is it).{0,30}(refund|charge|charged|billing|subscription|plan|price|pricing|cost|twice)/.test(t)) return { level: "routine" };
+
+  // Critical — genuine financial/security incidents (deterministic, never AI-only).
+  // "Will I be charged twice?" is a question, not an incident.
+  const askingAboutCharges = /(will i|would i|am i going|can i|do i|is it|what if).{0,25}(charge|charged)/.test(t);
+  if (!askingAboutCharges && /(i (was|got|have been|'ve been|am) charged twice|charged me twice|double.?charged|overcharged twice)/.test(t)) return { level: "critical", reason: "duplicate charge" };
   if (/(unauthori[sz]ed (transaction|charge|purchase|payment)|fraudulent)/.test(t)) return { level: "critical", reason: "unauthorized transaction" };
-  if (/(account.{0,15}(compromised|hacked|breached)|stolen|suspicious login|someone else.{0,20}(login|access))/i.test(t)) return { level: "critical", reason: "account compromise" };
+  if (/(account.{0,15}(compromised|hacked|breached)|stolen|suspicious login|someone (has |else )?(accessed|logged|got into|logged into))/i.test(t)) return { level: "critical", reason: "account compromise" };
   if (/(data (loss|lost|breach|leak)|lost (all|my) (data|files|assets|videos))/.test(t)) return { level: "critical", reason: "data loss" };
-  // Human review — actionable requests (not policy questions)
-  if (/(want|need|request|give me|i'd like|i would like|please|can i (get|have)).{0,30}refund/.test(t) || /refund (for|my|this|yesterday|the|a) /.test(t)) return { level: "human", reason: "refund request" };
-  if (/missing.{0,20}(seconds|credits|video time)|purchased.{0,20}(seconds|credits).{0,20}(missing|not|zero|gone)/.test(t)) return { level: "human", reason: "missing purchased video time" };
-  if (/(repeated|multiple|keeps?|still|again).{0,20}(fail|error|not working|broken)/.test(t)) return { level: "human", reason: "repeated generation failures" };
+
+  // Human review (high) — actionable requests needing a human soon.
+  if (/(want|need|request|give me|i'd like|i would like|please|can i (get|have)).{0,30}refund/.test(t) || /refund (for|my|this|yesterday|the|a) /.test(t)) return { level: "human", reason: "refund request", priority: "high" };
+  if (/missing.{0,20}(seconds|credits|video time)|purchased.{0,20}(seconds|credits).{0,25}(missing|not|zero|gone|never received|didn't receive|haven't received|not received)/.test(t)) return { level: "human", reason: "missing purchased video time", priority: "high" };
+  if (/(repeated|multiple|keeps?|still|again).{0,20}(fail|error|not working|broken)/.test(t)) return { level: "human", reason: "repeated generation failures", priority: "high" };
+
+  // Standard human-review queue (normal) — explicit request to speak to someone.
+  if (/(speak|talk|chat).{0,15}(human|someone|a real person|representative|agent|support)|i (want|need|would like) (to talk to |a |to speak to ).{0,15}(human|someone|person)|connect me with a (human|person)/.test(t)) return { level: "human", reason: "explicit human request", priority: "normal" };
+
   return { level: "routine" };
 }
 
@@ -344,11 +357,12 @@ export function detectCritical(text: string): string | null {
 /** Read-only account diagnostics for authenticated support (never fabricated). */
 async function buildDiagnostics(userId: string): Promise<string> {
   const parts: string[] = [];
-  const [user] = await db.select({ plan: usersTable.plan, status: usersTable.subscriptionStatus, periodStart: usersTable.subscriptionPeriodStart })
+  const [user] = await db.select({ plan: usersTable.plan, status: usersTable.subscriptionStatus, periodEnd: usersTable.subscriptionPeriodEnd, cancelAtPeriodEnd: usersTable.cancelAtPeriodEnd })
     .from(usersTable).where(eq(usersTable.id, userId)).limit(1);
   if (user) {
     parts.push(`plan=${user.plan}`, `subscription_status=${user.status}`);
-    if (user.periodStart) parts.push(`renewal_date=${user.periodStart.toISOString().slice(0, 10)}`);
+    if (user.periodEnd) parts.push(`next_renewal_date=${user.periodEnd.toISOString().slice(0, 10)}`);
+    if (user.cancelAtPeriodEnd) parts.push(`scheduled_cancellation=true (cancels at period end)`);
   }
   const [wallet] = await db.select().from(videoWalletsTable).where(eq(videoWalletsTable.userId, userId)).limit(1);
   if (wallet) {
@@ -374,44 +388,56 @@ router.post("/support/ai-question", async (req, res): Promise<void> => {
 
   // Authenticated human/critical incident -> auto-create a ticket + notify + dedupe.
   if ((cls.level === "critical" || cls.level === "human") && userId) {
-    const priority = cls.level === "critical" ? "critical" : "high";
+    const priority = cls.level === "critical" ? "critical" : (cls.priority ?? "high");
     const reason = cls.reason ?? cls.level;
 
-    // Dedupe: same user + same reason + still open within 24h.
+    // Serialize concurrent submissions (advisory lock) + dedupe against OPEN
+    // tickets only, appending new info to the existing relevant ticket.
     const since = new Date(Date.now() - 24 * 3600 * 1000);
-    const [existing] = await db.select().from(supportTicketsTable)
-      .where(and(eq(supportTicketsTable.userId, userId), eq(supportTicketsTable.category, reason), gte(supportTicketsTable.createdAt, since)))
-      .orderBy(desc(supportTicketsTable.createdAt)).limit(1);
-    if (existing) {
-      res.json({ response: `A ticket for this is already open (${existing.reference}). Our team is on it — no need to open another.`, reference: existing.reference, ticketId: existing.id, critical: cls.level === "critical", alreadyOpen: true });
+    const outcome = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${"support:" + userId + ":" + reason}))`);
+      const [existing] = await tx.select().from(supportTicketsTable)
+        .where(and(eq(supportTicketsTable.userId, userId), eq(supportTicketsTable.category, reason), gte(supportTicketsTable.createdAt, since)))
+        .orderBy(desc(supportTicketsTable.createdAt)).limit(1);
+
+      // Only genuinely-open tickets are treated as duplicates (never resolved/closed).
+      if (existing && existing.status !== "resolved" && existing.status !== "closed") {
+        await tx.insert(supportTicketMessagesTable).values({ ticketId: existing.id, role: "customer", body: question.trim() });
+        return { kind: "appended" as const, reference: existing.reference, ticketId: existing.id };
+      }
+
+      const [user] = await tx.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.id, userId)).limit(1);
+      const reference = generateTicketReference();
+      const customerEmail = email?.trim() || user?.email || "";
+      const [ticket] = await tx.insert(supportTicketsTable).values({
+        userId, reference,
+        name: name?.trim() || "Customer",
+        email: customerEmail,
+        subject: question.trim().slice(0, 160),
+        message: question.trim(),
+        status: cls.level === "critical" ? "escalated" : "open",
+        priority,
+        category: reason,
+        escalatedAt: cls.level === "critical" ? new Date() : null,
+      }).returning();
+      await tx.insert(supportTicketMessagesTable).values({ ticketId: ticket.id, role: "customer", body: question.trim() });
+      return { kind: "created" as const, reference, ticketId: ticket.id, subject: ticket.subject, email: customerEmail };
+    });
+
+    if (outcome.kind === "appended") {
+      res.json({ response: `A ticket for this is already open (${outcome.reference}). I've added your latest message to it.`, reference: outcome.reference, ticketId: outcome.ticketId, critical: cls.level === "critical", alreadyOpen: true });
       return;
     }
 
-    const [user] = await db.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.id, userId)).limit(1);
-    const reference = generateTicketReference();
-    const customerEmail = email?.trim() || user?.email || "";
-    const [ticket] = await db.insert(supportTicketsTable).values({
-      userId, reference,
-      name: name?.trim() || "Customer",
-      email: customerEmail,
-      subject: question.trim().slice(0, 160),
-      message: question.trim(),
-      status: cls.level === "critical" ? "escalated" : "open",
-      priority,
-      category: reason,
-      escalatedAt: cls.level === "critical" ? new Date() : null,
-    }).returning();
-
-    await db.insert(supportTicketMessagesTable).values({ ticketId: ticket.id, role: "customer", body: question.trim() });
-    const diag = userId ? await buildDiagnostics(userId) : "";
-    await db.insert(supportTicketMessagesTable).values({ ticketId: ticket.id, role: "ai", body: `AI diagnostic summary — ${reason}.${diag}` });
-    await notifyOwner({ id: ticket.id, reference, subject: ticket.subject, priority, category: reason, email: customerEmail }, reason);
+    const diag = await buildDiagnostics(userId);
+    await db.insert(supportTicketMessagesTable).values({ ticketId: outcome.ticketId, role: "ai", body: `AI diagnostic summary — ${reason}.${diag}` });
+    await notifyOwner({ id: outcome.ticketId, reference: outcome.reference, subject: outcome.subject, priority, category: reason, email: outcome.email }, reason);
 
     res.json({
       response: cls.level === "critical"
-        ? `This is urgent — I've opened a critical support request (${reference}) and notified our team immediately.`
-        : `I've opened a support request (${reference}) for this. A human will review it.`,
-      reference, ticketId: ticket.id, critical: cls.level === "critical",
+        ? `This is urgent — I've opened a critical support request (${outcome.reference}) and notified our team immediately.`
+        : `I've opened a support request (${outcome.reference}) for this. A human will review it.`,
+      reference: outcome.reference, ticketId: outcome.ticketId, critical: cls.level === "critical",
     });
     return;
   }

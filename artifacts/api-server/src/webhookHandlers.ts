@@ -60,6 +60,7 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     status: string;
     current_period_start?: number;
     current_period_end?: number;
+    cancel_at_period_end?: boolean;
     items?: { data: Array<{ price: { product: string } }> };
   };
 
@@ -128,6 +129,8 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     stripeSubscriptionId: sub.id,
     subscriptionPastDueSince: pastDueSince,
     lastStripeEventAt: eventAt,
+    subscriptionPeriodEnd: sub.current_period_end ? new Date(sub.current_period_end * 1000) : null,
+    cancelAtPeriodEnd: sub.cancel_at_period_end ?? false,
   };
   if (incomingPeriod && (!priorUser?.subscriptionPeriodStart || incomingPeriod.getTime() > priorUser.subscriptionPeriodStart.getTime())) {
     setFields.subscriptionPeriodStart = incomingPeriod;
