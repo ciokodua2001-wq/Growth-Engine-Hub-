@@ -281,7 +281,7 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
   const wlCompany = isWhiteLabel ? (project!.brandingCompanyName ?? "") : "GrowthForge AI";
   const wlTagline = isWhiteLabel ? "" : "Strapli Technologies Inc. · UseGrowthForge.com";
   const wlAccent = isWhiteLabel && project?.brandingAccentColor ? project.brandingAccentColor : PDF_GREEN;
-  const wlFooter = isWhiteLabel ? `${wlCompany} · Confidential` : "GrowthForge AI · Confidential";
+  const wlFooter = isWhiteLabel ? (project?.brandingFooter ?? `${wlCompany} · Confidential`) : "GrowthForge AI · Confidential";
   const wlFilename = isWhiteLabel
     ? `${wlCompany.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "client"}-competitor-report.pdf`
     : `competitor-report-${projectId}.pdf`;
@@ -292,7 +292,10 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
     // Header
     doc.rect(0, 0, 595, 72).fill(PDF_DARK);
     doc.font("Helvetica-Bold").fontSize(16).fillColor(wlAccent).text(wlCompany, 60, 18);
-    if (wlTagline) doc.font("Helvetica").fontSize(8).fillColor(PDF_GRAY).text(wlTagline, 60, 38);
+    const wlSub = isWhiteLabel
+      ? [project?.brandingWebsite, project?.brandingContactEmail].filter(Boolean).join(" · ")
+      : wlTagline;
+    if (wlSub) doc.font("Helvetica").fontSize(8).fillColor(PDF_GRAY).text(wlSub, 60, 38);
     doc.font("Helvetica-Bold").fontSize(11).fillColor(PDF_WHITE).text("COMPETITIVE INTELLIGENCE REPORT", 60, 54);
 
     let y = 88;

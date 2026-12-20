@@ -745,7 +745,7 @@ router.get("/projects/:id/strategy/pdf", async (req, res): Promise<void> => {
   const wlCompany = isWhiteLabel ? (project!.brandingCompanyName ?? "") : "GrowthForge AI";
   const wlTagline = isWhiteLabel ? "" : "Strapli Technologies Inc. · UseGrowthForge.com";
   const wlAccent = isWhiteLabel && project?.brandingAccentColor ? project.brandingAccentColor : PDF_GREEN;
-  const wlFooter = isWhiteLabel ? `${wlCompany} · Confidential` : "GrowthForge AI · Confidential";
+  const wlFooter = isWhiteLabel ? (project?.brandingFooter ?? `${wlCompany} · Confidential`) : "GrowthForge AI · Confidential";
 
   const buffer = await buildPdfBuffer((doc) => {
     const generated = new Date().toUTCString();
