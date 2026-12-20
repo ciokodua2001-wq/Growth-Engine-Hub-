@@ -17,6 +17,11 @@ interface SupportTicket {
   message: string;
   category: string;
   status: "open" | "ai_responded" | "escalated" | "resolved";
+  reference: string | null;
+  priority: "normal" | "high" | "critical";
+  internalNote: string | null;
+  resolvedAt: string | null;
+  userId: string | null;
   aiResponse: string | null;
   adminReply: string | null;
   adminRepliedAt: string | null;
@@ -30,6 +35,8 @@ interface TicketCounts {
   ai_responded: number;
   escalated: number;
   resolved: number;
+  high: number;
+  critical: number;
 }
 
 interface KnowledgeBase {
@@ -67,6 +74,11 @@ const STATUS_COLORS: Record<string, string> = {
   escalated: "bg-red-500/15 text-red-400 border-red-500/25",
   resolved: "bg-white/10 text-white/50 border-white/15",
 };
+const PRIORITY_COLORS: Record<string, string> = {
+  normal: "bg-white/10 text-white/50 border-white/15",
+  high: "bg-amber-500/15 text-amber-400 border-amber-500/25",
+  critical: "bg-red-500/20 text-red-400 border-red-500/40",
+};
 const CATEGORY_COLORS: Record<string, string> = {
   technical: "bg-cyan-500/15 text-cyan-400 border-cyan-500/25",
   billing: "bg-amber-500/15 text-amber-400 border-amber-500/25",
@@ -95,7 +107,7 @@ function TicketRow({ ticket }: { ticket: SupportTicket }) {
   const queryClient = useQueryClient();
 
   const patchMutation = useMutation({
-    mutationFn: (body: { adminReply?: string; status?: string }) =>
+    mutationFn: (body: { adminReply?: string; status?: string; internalNote?: string }) =>
       apiFetch<SupportTicket>(`/api/owner/support/tickets/${ticket.id}`, {
         method: "PATCH", body: JSON.stringify(body),
       }),
@@ -112,6 +124,7 @@ function TicketRow({ ticket }: { ticket: SupportTicket }) {
 
   const statusCls = STATUS_COLORS[ticket.status] ?? STATUS_COLORS["other"]!;
   const categoryCls = CATEGORY_COLORS[ticket.category] ?? CATEGORY_COLORS["other"]!;
+  const priorityCls = PRIORITY_COLORS[ticket.priority] ?? PRIORITY_COLORS["normal"]!;
 
   return (
     <div className="border border-white/8 rounded-xl overflow-hidden" style={{ background: "rgba(255,255,255,0.015)" }}>
@@ -128,9 +141,13 @@ function TicketRow({ ticket }: { ticket: SupportTicket }) {
             <span className="text-white/30 text-xs">·</span>
             <span className="text-xs text-white/40 truncate">{ticket.email}</span>
           </div>
-          <p className="text-xs text-white/60 truncate">{ticket.subject}</p>
+          <p className="text-xs text-white/60 truncate">
+            {ticket.reference && <span className="text-white/35 font-mono mr-1">{ticket.reference}</span>}
+            {ticket.subject}
+          </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border uppercase ${priorityCls}`}>{ticket.priority}</span>
           <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border capitalize ${categoryCls}`}>{ticket.category}</span>
           <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${statusCls}`}>{STATUS_LABEL[ticket.status] ?? ticket.status}</span>
           <span className="text-[10px] text-white/30 hidden sm:block">{timeAgo(ticket.createdAt)}</span>
@@ -150,6 +167,26 @@ function TicketRow({ ticket }: { ticket: SupportTicket }) {
               style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)" }}>
               {ticket.message}
             </div>
+          </div>
+
+          <div>
+            <div className="flex items-center gap-1.5 mb-2">
+              <Tag className="h-3 w-3 text-white/30" />
+              <span className="text-[11px] text-white/40 font-semibold uppercase tracking-wide">Internal note (private)</span>
+            </div>
+            <textarea
+              defaultValue={ticket.internalNote ?? ""}
+              onBlur={(e) => {
+                const v = e.target.value;
+                if (v !== (ticket.internalNote ?? "")) {
+                  patchMutation.mutate({ internalNote: v } as never);
+                }
+              }}
+              placeholder="Private note visible only to you…"
+              rows={2}
+              className="w-full px-4 py-3 rounded-xl text-sm text-amber-200/80 placeholder:text-white/25 focus:outline-none resize-none"
+              style={{ background: "rgba(245,158,11,0.04)", border: "1px solid rgba(245,158,11,0.18)" }}
+            />
           </div>
 
           {ticket.aiResponse && (
@@ -198,7 +235,7 @@ function TicketRow({ ticket }: { ticket: SupportTicket }) {
                   className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold bg-[#00E676] text-black disabled:opacity-50 disabled:cursor-not-allowed hover:bg-[#00ff88] transition-colors"
                 >
                   {patchMutation.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
-                  Send & Resolve
+                  Send Reply
                 </button>
                 {ticket.status !== "escalated" && (
                   <button
@@ -384,6 +421,8 @@ const STATUS_FILTERS = [
 
 function TicketsTab() {
   const [statusFilter, setStatusFilter] = useState("");
+  const [priorityFilter, setPriorityFilter] = useState("");
+  const [search, setSearch] = useState("");
   const queryClient = useQueryClient();
 
   const { data, isLoading, isError } = useQuery({
@@ -396,19 +435,31 @@ function TicketsTab() {
   });
 
   const counts = data?.counts;
-  const tickets = data?.tickets ?? [];
+  const all = data?.tickets ?? [];
+  const tickets = all.filter((t) =>
+    (!priorityFilter || t.priority === priorityFilter) &&
+    (!search || (t.subject + " " + t.message + " " + t.email + " " + (t.reference ?? "")).toLowerCase().includes(search.toLowerCase()))
+  );
 
   const STAT_CARDS = [
     { label: "Open", count: counts?.open ?? 0, icon: MessageSquare, color: "#00D4FF" },
-    { label: "Escalated", count: counts?.escalated ?? 0, icon: AlertTriangle, color: "#ef4444" },
+    { label: "Critical", count: counts?.critical ?? 0, icon: TriangleAlert, color: "#ef4444" },
+    { label: "High", count: counts?.high ?? 0, icon: AlertTriangle, color: "#f59e0b" },
+    { label: "Escalated", count: counts?.escalated ?? 0, icon: ArrowUpCircle, color: "#ef4444" },
     { label: "AI Replied", count: counts?.ai_responded ?? 0, icon: HeadphonesIcon, color: "#00E676" },
     { label: "Resolved", count: counts?.resolved ?? 0, icon: CheckCircle2, color: "#9ca3af" },
   ];
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div />
+      <div className="flex items-center justify-between gap-3">
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search subject, message, email, reference…"
+          className="flex-1 max-w-sm px-4 py-2 rounded-xl text-sm text-white/80 placeholder:text-white/25 focus:outline-none"
+          style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.1)" }}
+        />
         <button
           onClick={() => queryClient.invalidateQueries({ queryKey: ["support-tickets"] })}
           className="flex items-center gap-1.5 text-xs text-white/40 hover:text-white border border-white/10 hover:border-white/25 px-3 py-1.5 rounded-lg transition-colors"
@@ -417,7 +468,7 @@ function TicketsTab() {
         </button>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
         {STAT_CARDS.map(({ label, icon: Icon, count, color }) => (
           <div key={label} className="p-5 rounded-2xl border border-white/8 hover:border-white/15 transition-all"
             style={{ background: "rgba(255,255,255,0.02)" }}>
@@ -432,6 +483,13 @@ function TicketsTab() {
       </div>
 
       <div className="flex items-center gap-1 flex-wrap">
+        {([["", "All"], ["critical", "Critical"], ["high", "High"], ["normal", "Normal"]] as const).map(([v, l]) => (
+          <button key={v} onClick={() => setPriorityFilter(v)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${priorityFilter === v ? "bg-white/10 text-white" : "text-white/40 hover:text-white hover:bg-white/5"}`}>
+            {l}
+          </button>
+        ))}
+        <span className="mx-2 h-4 w-px bg-white/10" />
         {STATUS_FILTERS.map(f => (
           <button key={f.value} onClick={() => setStatusFilter(f.value)}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${statusFilter === f.value ? "bg-white/10 text-white" : "text-white/40 hover:text-white hover:bg-white/5"}`}>
