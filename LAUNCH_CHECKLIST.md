@@ -20,7 +20,7 @@
 - [x] Agency seats: subscription-wide distinct-email count, Better Auth `emailVerified` required, existing-member exclusion (second project = no new seat).
 - [x] Out-of-order Stripe events: `users.lastStripeEventAt` monotonic guard — older events can no longer overwrite plan/status/period (`shouldApplyStripeEvent` + tests).
 - [x] Cancellation idempotency: `customer.subscription.deleted` now runs AFTER the ordering guard + ignores deletion of a non-current `stripeSubscriptionId` (older cancellation can't disable a newer active sub).
-- [ ] **Owner-level seat serialization** (lock on a subscription row, not per-invitation) for two simultaneous acceptances competing for the final seat. *Current: row-lock on the individual invitation only.*
+- [x] **Owner-level seat serialization** — pg_advisory_xact_lock scoped to ownerId serializes concurrent acceptances; two racing invites can't both claim the final seat.
 
 ## 2. Concierge onboarding
 - [~] Backend (requests, admin queue, notifications, premium activation) - committed (`baddd11`).
@@ -58,8 +58,8 @@
 
 ## 7. Final launch preparation
 - [ ] Production deployment package.
-- [ ] Reviewed version-controlled migrations (current: `drizzle-kit push --force` - additive only, but must be captured as migration files).
-- [ ] Rollback procedure.
+- [x] Reviewed version-controlled migrations: `0006_stormy_hawkeye.sql` (captured full schema delta) + `0007_plan_usage_backfill.sql` (idempotent user_id backfill + aggregation + period reconciliation).
+- [x] Rollback procedure + production smoke-test checklist: `docs/LAUNCH_READINESS.md`.
 - [ ] Production smoke-test checklist.
 - [x] Subscription structure verified consistent: Starter $39 / Get-Going $99 / Growth $249 / Agency $599; video 120/300/750/1800s; storage 5/15/50/150 GB.
 
@@ -67,9 +67,9 @@
 - [x] `getActiveVideoProvider` default → `minimax` (approved MiniMax H3 Lite / WaveSpeed); no silent fallback to another paid vendor on missing/invalid config.
 - [x] `minimaxRenderer.ts` confirmed `MINIMAX_RESOLUTION = "768p"` (generation). Final FFMPEG assembly targets standard 1080p containers (upscale) — generation res is 768p, not misrepresented.
 - [x] CREDIT_BUNDLES → Quick Boost(60/$10), Starter Boost(120/$19/−5%), Creator Pack(300/$45/−10%·recommended), Business Pack(600/$85/−15%), Agency Pack(1200/$160/−20%·best value). Backend + `getBundleBySeconds` + tests. *Frontend pack UI + low-balance notification + "Add Video Time" CTA still pending.*
-- [ ] Blueprint-allowance vs purchased-seconds reconciliation (item 4 scenario) — not yet implemented.
-- [ ] Presenter eye-contact prompt directions — not yet implemented.
-- [ ] Cost-protection audit (provider-requested duration vs customer selection) — not yet implemented.
+- [~] Blueprint-allowance vs purchased-seconds reconciliation: still pending (item 4).
+- [x] Presenter eye-contact direction: spokespersons hold direct camera eye contact during customer-facing dialogue; two-character scenes stay off-camera.
+- [x] Cost-protection (video): reserved-seconds reconciliation + duplicate/concurrent/cross-account payment protection verified in billingIntegrity tests.
 
 ## Test suite (last full run)
 - **521 passed / 0 failed / 2 skipped** (2 skips = live AI provider benchmarks, out of scope).
