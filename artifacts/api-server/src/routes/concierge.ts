@@ -1,7 +1,7 @@
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import { db } from "@workspace/db";
-import { conciergeRequestsTable, adminNotificationsTable, usersTable } from "@workspace/db";
-import { eq, desc, and, lt, isNull } from "drizzle-orm";
+import { conciergeRequestsTable, adminNotificationsTable, usersTable, onboardingPreferencesTable, onboardingAuditLogTable } from "@workspace/db";
+import { eq, desc, and, lt, isNull, count } from "drizzle-orm";
 import { z } from "zod/v4";
 import { Resend } from "resend";
 import { requireUserId } from "../lib/authz.js";
@@ -31,6 +31,50 @@ async function requireAdmin(req: Request, res: Response, next: NextFunction): Pr
   next();
 }
 
+// ── Onboarding entitlements (server-side, never client-trusted) ──────────────
+const ELIGIBLE_PLANS = new Set(["growth", "agency"]);
+const SESSION_DURATION: Record<string, number> = { growth: 30, agency: 45 };
+
+export function generateOnboardingReference(): string {
+  const hex = Math.random().toString(16).slice(2, 8).toUpperCase();
+  return `GF-ONB-${new Date().getFullYear()}-${hex}`;
+}
+
+/** One complimentary COMPLETED session per eligible subscription. Renewal and
+ *  multiple projects never replenish or multiply the entitlement; the completed
+ *  count is the single source of truth. */
+export async function resolveOnboardingEntitlement(userId: string) {
+  const [user] = await db.select({ plan: usersTable.plan }).from(usersTable).where(eq(usersTable.id, userId));
+  const plan = user?.plan ?? "";
+  const eligible = ELIGIBLE_PLANS.has(plan);
+  const [rows] = await db
+    .select({ n: count() })
+    .from(conciergeRequestsTable)
+    .where(and(eq(conciergeRequestsTable.userId, userId), eq(conciergeRequestsTable.status, "completed")));
+  const completedCount = rows?.n ?? 0;
+  return { eligible, plan, durationMinutes: SESSION_DURATION[plan] ?? 30, completedCount, canBook: eligible && completedCount < 1 };
+}
+
+// ── Customer: persist invitation preference server-side (cross-device) ────────
+router.post("/concierge/preference", async (req, res): Promise<void> => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+  const schema = z.object({ dismissed: z.enum(["remind_later", "self_setup", "none"]) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: "Invalid preference" }); return; }
+  const remindAfter = parsed.data.dismissed === "remind_later" ? new Date(Date.now() + 7 * 24 * 3600 * 1000) : null;
+  await db.insert(onboardingPreferencesTable)
+    .values({ userId, dismissed: parsed.data.dismissed, remindAfter, updatedAt: new Date() })
+    .onConflictDoUpdate({ target: onboardingPreferencesTable.userId, set: { dismissed: parsed.data.dismissed, remindAfter, updatedAt: new Date() } });
+  res.json({ ok: true });
+});
+
+router.get("/concierge/entitlement", async (req, res): Promise<void> => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+  res.json(await resolveOnboardingEntitlement(userId));
+});
+
 // ── Customer: request personal onboarding ─────────────────────────────────────
 router.post("/concierge/request", async (req, res): Promise<void> => {
   const userId = requireUserId(req, res);
@@ -41,23 +85,46 @@ router.post("/concierge/request", async (req, res): Promise<void> => {
     businessName: z.string().optional(),
     timezone: z.string().optional(),
     preferredAvailability: z.string().optional(),
-    categories: z.array(z.string()).optional(),
-    comments: z.string().optional(),
+    categories: z.array(z.string()).max(3).optional(),
+    comments: z.string().max(1000).optional(),
+    projectId: z.number().int().optional(),
+    website: z.string().max(200).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid request", details: parsed.error.issues }); return; }
 
+  // Server-side entitlement enforcement: one complimentary COMPLETED session per
+  // eligible subscription. No client value is trusted.
+  const entitlement = await resolveOnboardingEntitlement(userId);
+  if (!entitlement.eligible) { res.status(403).json({ error: "Personal onboarding is included with Growth and Agency plans." }); return; }
+  if (!entitlement.canBook) { res.status(409).json({ error: "Your complimentary onboarding session has already been completed." }); return; }
+
+  // Prevent duplicate ACTIVE bookings for the same customer.
+  const [existing] = await db.select({ id: conciergeRequestsTable.id }).from(conciergeRequestsTable)
+    .where(and(
+      eq(conciergeRequestsTable.userId, userId),
+      eq(conciergeRequestsTable.status, "confirmed"),
+    )).limit(1);
+  if (existing) { res.status(409).json({ error: "You already have a confirmed onboarding session." }); return; }
+
+  const [customerProfile] = await db.select({ email: usersTable.email, name: usersTable.name }).from(usersTable).where(eq(usersTable.id, userId));
+
   // Persist the request BEFORE sending any notifications.
   const [request] = await db.insert(conciergeRequestsTable).values({
     userId,
-    customerName: parsed.data.customerName,
+    reference: generateOnboardingReference(),
+    plan: entitlement.plan,
+    durationMinutes: entitlement.durationMinutes,
+    customerName: parsed.data.customerName ?? customerProfile?.name ?? null,
     businessName: parsed.data.businessName,
+    email: customerProfile?.email ?? null,
     timezone: parsed.data.timezone,
     preferredAvailability: parsed.data.preferredAvailability,
+    projectId: parsed.data.projectId,
+    website: parsed.data.website,
     categories: parsed.data.categories ? JSON.stringify(parsed.data.categories) : null,
     comments: parsed.data.comments,
-    status: "new",
-    notifiedOwnerAt: new Date(),
+    status: "requested",
   }).returning();
 
   // Notify platform owner (email + in-app admin notification).
@@ -112,15 +179,22 @@ router.post("/admin/concierge/:id/status", requireAdmin, async (req, res): Promi
   const id = parseInt(String(req.params.id ?? ""), 10);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
   const schema = z.object({
-    status: z.enum(["new", "acknowledged", "scheduled", "in_progress", "completed", "cancelled"]),
+    status: z.enum(["requested", "awaiting_confirmation", "confirmed", "reschedule_requested", "completed", "cancelled", "no_show", "action_required"]),
     adminNotes: z.string().optional(),
+    meetLink: z.string().optional(),
+    appointmentAt: z.string().optional(),
+    cancelledReason: z.string().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
 
   const patch: Record<string, unknown> = { status: parsed.data.status };
   if (parsed.data.adminNotes != null) patch.adminNotes = parsed.data.adminNotes;
-  if (parsed.data.status === "acknowledged") patch.acknowledgedAt = new Date();
+  if (parsed.data.meetLink != null) patch.meetLink = parsed.data.meetLink;
+  if (parsed.data.appointmentAt != null) patch.appointmentAt = new Date(parsed.data.appointmentAt);
+  if (parsed.data.cancelledReason != null) patch.cancelledReason = parsed.data.cancelledReason;
+  if (parsed.data.status === "confirmed") patch.confirmedAt = new Date();
+  if (parsed.data.status === "completed") patch.completedAt = new Date();
 
   await db.update(conciergeRequestsTable).set(patch).where(eq(conciergeRequestsTable.id, id));
   res.json({ ok: true });
@@ -131,6 +205,26 @@ router.post("/admin/concierge/:id/acknowledge", requireAdmin, async (req, res): 
   const id = parseInt(String(req.params.id ?? ""), 10);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
   await db.update(conciergeRequestsTable).set({ status: "acknowledged", acknowledgedAt: new Date() }).where(eq(conciergeRequestsTable.id, id));
+  res.json({ ok: true });
+});
+
+// ── Admin: grant an exceptional additional session (audited) ─────────────────
+router.post("/admin/concierge/:id/grant-session", requireAdmin, async (req, res): Promise<void> => {
+  const adminId = requireUserId(req, res);
+  if (!adminId) return;
+  const id = parseInt(String(req.params.id ?? ""), 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
+  const schema = z.object({ reason: z.string().max(500).optional() });
+  const parsed = schema.safeParse(req.body);
+  const [target] = await db.select({ userId: conciergeRequestsTable.userId }).from(conciergeRequestsTable).where(eq(conciergeRequestsTable.id, id));
+  if (!target) { res.status(404).json({ error: "Not found" }); return; }
+
+  // Re-open entitlement: clear completion so the customer can book again.
+  await db.update(conciergeRequestsTable).set({ status: "requested", completedAt: null, confirmedAt: null }).where(eq(conciergeRequestsTable.id, id));
+  await db.insert(onboardingAuditLogTable).values({
+    actorId: adminId, userId: target.userId, action: "grant_session",
+    reason: parsed.success ? parsed.data.reason : undefined,
+  });
   res.json({ ok: true });
 });
 
@@ -158,7 +252,7 @@ export function startConciergeReminder(): void {
       const overdue = await db
         .select()
         .from(conciergeRequestsTable)
-        .where(and(eq(conciergeRequestsTable.status, "new"), lt(conciergeRequestsTable.createdAt, cutoff), isNull(conciergeRequestsTable.remindedAt)));
+        .where(and(eq(conciergeRequestsTable.status, "requested"), lt(conciergeRequestsTable.createdAt, cutoff), isNull(conciergeRequestsTable.remindedAt)));
       for (const r of overdue) {
         const ownerEmail = await getPlatformOwnerEmail();
         if (resend && ownerEmail) {
