@@ -4,7 +4,7 @@ import { db } from "@workspace/db";
 import PDFDocument from "pdfkit";
 import { PassThrough } from "stream";
 import { campaignsTable, assetsTable, reportsTable, agentMessagesTable, activityTable, competitorsTable, socialPostsTable, emailCampaignsTable, adCreativesTable, videosTable, projectsTable, contentTable, connectedAdAccountsTable, adPlatformActionsTable } from "@workspace/db";
-import { consumeQuota, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
+import { consumeQuota, releaseQuota, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
 import { TRIAL_MAX_VIDEO_BATCH } from "../lib/trialLimits.js";
 import { generateJson, generateJsonFast } from "../lib/aiJson.js";
 import { getGroundingContext, renderGroundingBlock, type GroundingContext } from "../lib/projectContext.js";
@@ -962,19 +962,49 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
   const EMAIL_COUNT = 1;
   const ADS_COUNT = 3;
 
-  if (requestedChannels.includes("social")) {
-    const q = await consumeQuota(projectId, "social_posts", SOCIAL_COUNT);
-    if (!q.allowed) { res.status(403).json({ error: q.message }); return; }
-  }
-  if (requestedChannels.includes("email")) {
-    const q = await consumeQuota(projectId, "email_campaigns", EMAIL_COUNT);
-    if (!q.allowed) { res.status(403).json({ error: q.message }); return; }
-  }
-  if (requestedChannels.includes("ads")) {
-    const q = await consumeQuota(projectId, "ads", ADS_COUNT);
-    if (!q.allowed) { res.status(403).json({ error: q.message }); return; }
+  const selected = {
+    social: requestedChannels.includes("social"),
+    email: requestedChannels.includes("email"),
+    ads: requestedChannels.includes("ads"),
+  };
+
+  const consumption = [
+    selected.social ? { feature: "social_posts" as const, label: "Social Posts", amount: SOCIAL_COUNT } : null,
+    selected.email ? { feature: "email_campaigns" as const, label: "Email Campaigns", amount: EMAIL_COUNT } : null,
+    selected.ads ? { feature: "ads" as const, label: "Ad Creatives", amount: ADS_COUNT } : null,
+  ].filter((x): x is { feature: PlanFeature; label: string; amount: number } => x !== null);
+
+  // Preview mode: report what WILL be consumed without reserving or generating.
+  if ((req.body as Record<string, unknown>)?.preview === true) {
+    res.json({ consumption });
+    return;
   }
 
+  // Atomically reserve every selected channel; release earlier reservations if a
+  // later channel fails, so a partial failure never leaves partially-consumed quota.
+  const reserved: { feature: PlanFeature; amount: number }[] = [];
+  const releaseReserved = async () => {
+    for (const r of reserved) await releaseQuota(projectId, r.feature, r.amount).catch(() => {});
+  };
+
+  if (selected.social) {
+    const q = await consumeQuota(projectId, "social_posts", SOCIAL_COUNT);
+    if (!q.allowed) { res.status(403).json({ error: q.message }); return; }
+    reserved.push({ feature: "social_posts", amount: SOCIAL_COUNT });
+  }
+  if (selected.email) {
+    const q = await consumeQuota(projectId, "email_campaigns", EMAIL_COUNT);
+    if (!q.allowed) { await releaseReserved(); res.status(403).json({ error: q.message }); return; }
+    reserved.push({ feature: "email_campaigns", amount: EMAIL_COUNT });
+  }
+  if (selected.ads) {
+    const q = await consumeQuota(projectId, "ads", ADS_COUNT);
+    if (!q.allowed) { await releaseReserved(); res.status(403).json({ error: q.message }); return; }
+    reserved.push({ feature: "ads", amount: ADS_COUNT });
+  }
+
+  // Generation + persistence wrapped so any failure releases all reservations.
+  try {
   // Create the campaign record first so we have an ID to reference
   const [campaign] = await db.insert(campaignsTable).values({
     projectId,
@@ -1026,6 +1056,13 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
     type: "campaign",
     description: `Built AI campaign: "${theme.trim().slice(0, 60)}"`,
   });
+
+  } catch (err) {
+    await releaseReserved();
+    req.log.error({ err, projectId }, "Campaign Builder: generation/persistence failed");
+    res.status(500).json({ error: "Campaign build failed. Your allowances were not consumed." });
+    return;
+  }
 
   res.json({
     campaign: { ...campaign, createdAt: campaign.createdAt.toISOString(), updatedAt: campaign.updatedAt.toISOString() },
