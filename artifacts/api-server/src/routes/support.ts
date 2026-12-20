@@ -1,9 +1,12 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
-import { supportTicketsTable, supportKnowledgeBaseTable, usersTable } from "@workspace/db";
-import { eq, desc, count } from "drizzle-orm";
+import { supportTicketsTable, supportKnowledgeBaseTable, supportTicketMessagesTable, supportEmailLogTable, adminNotificationsTable, usersTable } from "@workspace/db";
+import { eq, desc, count, asc } from "drizzle-orm";
 import { Resend } from "resend";
+import { randomBytes } from "crypto";
 import { generateJsonFast } from "../lib/aiJson.js";
+import { getAuth } from "../lib/supabaseAuth.js";
+import { logger } from "../lib/logger.js";
 import { requireOwner } from "./owner.js";
 
 const router: IRouter = Router();
@@ -52,6 +55,70 @@ async function getOwnerEmail(): Promise<string | null> {
     return owner?.email ?? null;
   } catch {
     return null;
+  }
+}
+
+// ── Ticket reference + durable email delivery ───────────────────────────────
+
+function generateTicketReference(): string {
+  const year = new Date().getFullYear();
+  const hex = randomBytes(3).toString("hex").toUpperCase();
+  return `GF-${year}-${hex}`;
+}
+
+/** Persist a notification attempt, attempt delivery, and record success/failure
+ *  for retry + dedupe. Never silently swallows a failed delivery. */
+async function sendSupportEmail(opts: {
+  ticketId: number | null;
+  kind: "customer_reply" | "owner_notification" | "escalation";
+  recipient: string;
+  subject: string;
+  html: string;
+}): Promise<void> {
+  const [log] = await db.insert(supportEmailLogTable).values({
+    ticketId: opts.ticketId, kind: opts.kind, recipient: opts.recipient, status: "pending", attempts: 0,
+  }).returning();
+  if (!resend) {
+    await db.update(supportEmailLogTable)
+      .set({ status: "failed", lastError: "RESEND not configured", attempts: 1 })
+      .where(eq(supportEmailLogTable.id, log.id));
+    return;
+  }
+  try {
+    const out = await resend.emails.send({ from: SUPPORT_FROM, to: opts.recipient, subject: opts.subject, html: opts.html });
+    if (out.error) throw new Error(out.error.message ?? "resend error");
+    await db.update(supportEmailLogTable)
+      .set({ status: "sent", sentAt: new Date(), attempts: 1 })
+      .where(eq(supportEmailLogTable.id, log.id));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await db.update(supportEmailLogTable)
+      .set({ status: "failed", lastError: msg, attempts: 1 })
+      .where(eq(supportEmailLogTable.id, log.id));
+    logger.warn({ err: msg, ticketId: opts.ticketId }, "Support email delivery failed (logged for retry)");
+  }
+}
+
+async function notifyOwner(ticket: { id: number; reference: string | null; subject: string; priority: string; category: string; email: string }, reason: string): Promise<void> {
+  try {
+    await db.insert(adminNotificationsTable).values({
+      type: "support_ticket",
+      title: `Support: ${ticket.subject}`,
+      body: `Ref ${ticket.reference ?? ticket.id} · ${ticket.priority} · ${ticket.category} · ${reason}`,
+      link: `/admin/support?ticket=${ticket.id}`,
+    });
+  } catch (err) {
+    logger.warn({ err }, "Support owner notification (in-app) failed");
+  }
+  const ownerEmail = await getOwnerEmail();
+  if (ownerEmail) {
+    await sendSupportEmail({
+      ticketId: ticket.id,
+      kind: "owner_notification",
+      recipient: ownerEmail,
+      subject: `[Support ${ticket.priority}] ${ticket.subject}`,
+      html: `<div style="font-family:sans-serif"><h3>Support ticket ${ticket.reference ?? ticket.id}</h3><p>Priority: <b>${ticket.priority}</b> · Category: ${ticket.category}</p><p>Customer: ${ticket.email}</p><p>${reason}</p><p><a href="${BASE_URL}/admin/support?ticket=${ticket.id}">Open in Admin →</a></p></div>`,
+    });
   }
 }
 
@@ -141,11 +208,25 @@ function escalationEmailHtml(name: string, email: string, subject: string, messa
 </div>`;
 }
 
-// ── POST /support/tickets — public ────────────────────────────────────────────
+// ── POST /support/tickets — public (optionally authenticated) ────────────────
+
+function serializeTicket(t: typeof supportTicketsTable.$inferSelect) {
+  const { internalNote, ...safe } = t;
+  return {
+    ...safe,
+    createdAt: t.createdAt.toISOString(),
+    updatedAt: t.updatedAt.toISOString(),
+    adminRepliedAt: t.adminRepliedAt?.toISOString() ?? null,
+    escalatedAt: t.escalatedAt?.toISOString() ?? null,
+    resolvedAt: t.resolvedAt?.toISOString() ?? null,
+  };
+}
 
 router.post("/support/tickets", async (req, res): Promise<void> => {
-  const { name, email, subject, message } = req.body as {
-    name?: string; email?: string; subject?: string; message?: string;
+  const auth = getAuth(req);
+  const userId = auth?.userId ?? null;
+  const { name, email, subject, message, priority } = req.body as {
+    name?: string; email?: string; subject?: string; message?: string; priority?: string;
   };
 
   if (!name?.trim() || !email?.trim() || !subject?.trim() || !message?.trim()) {
@@ -158,19 +239,27 @@ router.post("/support/tickets", async (req, res): Promise<void> => {
     return;
   }
 
+  const reference = generateTicketReference();
+  const validPriority = ["normal", "high", "critical"].includes(priority ?? "") ? (priority as string) : "normal";
+
   const [ticket] = await db.insert(supportTicketsTable).values({
+    userId,
+    reference,
     name: name.trim(),
     email: email.trim().toLowerCase(),
     subject: subject.trim(),
     message: message.trim(),
     status: "open",
+    priority: validPriority,
   }).returning();
+
+  await db.insert(supportTicketMessagesTable).values({ ticketId: ticket.id, role: "customer", body: message.trim() });
 
   let aiResult: AiSupportResult;
   try {
     aiResult = await generateSupportResponse(name.trim(), subject.trim(), message.trim());
   } catch (err) {
-    req.log.warn({ err }, "Support AI response failed — falling back to escalation");
+    logger.warn({ err }, "Support AI response failed — falling back to escalation");
     aiResult = {
       category: "other",
       response: `Hi ${name.trim().split(" ")[0]},\n\nThank you for reaching out to GrowthForge support. We've received your message and a member of our team will get back to you within 24 hours.\n\nBest regards,\nGrowthForge Support`,
@@ -191,25 +280,69 @@ router.post("/support/tickets", async (req, res): Promise<void> => {
     })
     .where(eq(supportTicketsTable.id, ticket.id));
 
-  if (resend) {
-    resend.emails.send({
-      from: SUPPORT_FROM,
-      to: email.trim(),
-      subject: `Re: ${subject.trim()} — GrowthForge Support`,
-      html: supportEmailHtml(name.trim().split(" ")[0]!, aiResult.response, subject.trim()),
-    }).catch(() => {});
+  if (aiResult.response?.trim()) {
+    await db.insert(supportTicketMessagesTable).values({ ticketId: ticket.id, role: "admin", body: aiResult.response });
   }
 
-  if (aiResult.escalate && resend) {
-    resend.emails.send({
-      from: SUPPORT_FROM,
-      to: ESCALATION_EMAIL,
-      subject: `🚨 Support escalation: ${subject.trim()}`,
-      html: escalationEmailHtml(name.trim(), email.trim(), subject.trim(), message.trim(), aiResult.response, aiResult.escalateReason),
-    }).catch(() => {});
+  await sendSupportEmail({
+    ticketId: ticket.id,
+    kind: "customer_reply",
+    recipient: email.trim(),
+    subject: `Re: ${subject.trim()} — GrowthForge Support (${reference})`,
+    html: supportEmailHtml(name.trim().split(" ")[0]!, aiResult.response, subject.trim()),
+  });
+
+  if (aiResult.escalate || validPriority !== "normal") {
+    await notifyOwner(
+      { id: ticket.id, reference, subject: subject.trim(), priority: validPriority, category: aiResult.category, email: email.trim() },
+      aiResult.escalate ? (aiResult.escalateReason ?? "Escalated") : `Priority ${validPriority}`,
+    );
   }
 
-  res.json({ ticketId: ticket.id, aiResponse: aiResult.response, escalated: aiResult.escalate });
+  res.json({ reference, ticketId: ticket.id, aiResponse: aiResult.response, escalated: aiResult.escalate });
+});
+
+// ── Customer: my tickets / thread / follow-up (isolated by userId) ──────────
+
+router.get("/support/my-tickets", async (req, res): Promise<void> => {
+  const auth = getAuth(req);
+  const userId = auth?.userId;
+  if (!userId) { res.status(401).json({ error: "Authentication required" }); return; }
+  const tickets = await db.select().from(supportTicketsTable).where(eq(supportTicketsTable.userId, userId)).orderBy(desc(supportTicketsTable.createdAt));
+  res.json({ tickets: tickets.map(serializeTicket) });
+});
+
+router.get("/support/tickets/:reference", async (req, res): Promise<void> => {
+  const auth = getAuth(req);
+  const userId = auth?.userId;
+  const ref = Array.isArray(req.params.reference) ? req.params.reference[0] : req.params.reference;
+  const [ticket] = await db.select().from(supportTicketsTable).where(eq(supportTicketsTable.reference, ref ?? "")).limit(1);
+  if (!ticket) { res.status(404).json({ error: "Ticket not found" }); return; }
+  if (!userId || ticket.userId !== userId) { res.status(403).json({ error: "You do not have access to this ticket." }); return; }
+  const messages = await db.select().from(supportTicketMessagesTable).where(eq(supportTicketMessagesTable.ticketId, ticket.id)).orderBy(asc(supportTicketMessagesTable.createdAt));
+  res.json({ ticket: serializeTicket(ticket), messages: messages.map((m) => ({ id: m.id, role: m.role, body: m.body, createdAt: m.createdAt.toISOString() })) });
+});
+
+router.post("/support/tickets/:reference/messages", async (req, res): Promise<void> => {
+  const auth = getAuth(req);
+  const userId = auth?.userId;
+  if (!userId) { res.status(401).json({ error: "Authentication required" }); return; }
+  const ref = Array.isArray(req.params.reference) ? req.params.reference[0] : req.params.reference;
+  const { body } = req.body as { body?: string };
+  if (!body?.trim()) { res.status(400).json({ error: "message is required" }); return; }
+  const [ticket] = await db.select().from(supportTicketsTable).where(eq(supportTicketsTable.reference, ref ?? "")).limit(1);
+  if (!ticket) { res.status(404).json({ error: "Ticket not found" }); return; }
+  if (ticket.userId !== userId) { res.status(403).json({ error: "You do not have access to this ticket." }); return; }
+  await db.insert(supportTicketMessagesTable).values({ ticketId: ticket.id, role: "customer", body: body.trim() });
+  const reopen = ticket.status === "resolved";
+  await db.update(supportTicketsTable)
+    .set({ status: reopen ? "escalated" : ticket.status, resolvedAt: reopen ? null : ticket.resolvedAt, updatedAt: new Date() })
+    .where(eq(supportTicketsTable.id, ticket.id));
+  await notifyOwner(
+    { id: ticket.id, reference: ticket.reference, subject: ticket.subject, priority: ticket.priority, category: ticket.category, email: ticket.email },
+    "Customer follow-up",
+  );
+  res.json({ success: true });
 });
 
 // ── GET /owner/support/tickets ────────────────────────────────────────────────
@@ -265,25 +398,36 @@ router.patch("/owner/support/tickets/:id", requireOwner, async (req, res): Promi
     const [ticket] = await db.select().from(supportTicketsTable).where(eq(supportTicketsTable.id, id)).limit(1);
     if (!ticket) { res.status(404).json({ error: "Ticket not found" }); return; }
 
-    const { adminReply, status } = req.body as { adminReply?: string; status?: string };
+    const { adminReply, status, priority, internalNote } = req.body as {
+      adminReply?: string; status?: string; priority?: string; internalNote?: string;
+    };
     const update: Partial<typeof supportTicketsTable.$inferInsert> = { updatedAt: new Date() };
-    if (adminReply !== undefined) {
+    if (adminReply !== undefined && adminReply.trim()) {
       update.adminReply = adminReply.trim();
       update.adminRepliedAt = new Date();
-      if (!status) update.status = "resolved";
+      // A reply does NOT auto-resolve; status changes only when explicitly chosen.
+      if (status === undefined && ticket.status === "open") update.status = "ai_responded";
     }
-    if (status !== undefined) update.status = status;
+    if (status !== undefined) {
+      update.status = status;
+      if (status === "resolved") update.resolvedAt = new Date();
+      if (status === "open" || status === "escalated") update.resolvedAt = null;
+    }
+    if (priority !== undefined && ["normal", "high", "critical"].includes(priority)) update.priority = priority;
+    if (internalNote !== undefined) update.internalNote = internalNote.trim();
 
     const [updated] = await db
       .update(supportTicketsTable).set(update).where(eq(supportTicketsTable.id, id)).returning();
 
-    if (adminReply?.trim() && resend) {
-      resend.emails.send({
-        from: SUPPORT_FROM,
-        to: ticket.email,
-        subject: `Re: ${ticket.subject} — GrowthForge Support`,
+    if (adminReply?.trim()) {
+      await db.insert(supportTicketMessagesTable).values({ ticketId: id, role: "admin", body: adminReply.trim() });
+      await sendSupportEmail({
+        ticketId: id,
+        kind: "customer_reply",
+        recipient: ticket.email,
+        subject: `Re: ${ticket.subject} — GrowthForge Support (${ticket.reference ?? id})`,
         html: supportEmailHtml(ticket.name.split(" ")[0]!, adminReply.trim(), ticket.subject),
-      }).catch(() => {});
+      });
     }
 
     res.json({
@@ -292,6 +436,7 @@ router.patch("/owner/support/tickets/:id", requireOwner, async (req, res): Promi
       updatedAt: updated.updatedAt.toISOString(),
       adminRepliedAt: updated.adminRepliedAt?.toISOString() ?? null,
       escalatedAt: updated.escalatedAt?.toISOString() ?? null,
+      resolvedAt: updated.resolvedAt?.toISOString() ?? null,
     });
   } catch (err) {
     req.log.error({ err }, "Error updating support ticket");

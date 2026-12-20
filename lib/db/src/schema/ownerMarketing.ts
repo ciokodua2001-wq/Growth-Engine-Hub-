@@ -78,6 +78,10 @@ export type InsertOwnerCampaign = typeof ownerCampaignsTable.$inferInsert;
 
 export const supportTicketsTable = pgTable("support_tickets", {
   id: serial("id").primaryKey(),
+  /** Authenticated customer (nullable for public contact-form submissions). */
+  userId: text("user_id"),
+  /** Customer-facing unique reference, e.g. GF-2026-8F42AC. */
+  reference: text("reference").unique(),
   name: text("name").notNull(),
   email: text("email").notNull(),
   subject: text("subject").notNull(),
@@ -86,16 +90,46 @@ export const supportTicketsTable = pgTable("support_tickets", {
   category: text("category").notNull().default("other"),
   /** 'open' | 'ai_responded' | 'escalated' | 'resolved' */
   status: text("status").notNull().default("open"),
+  /** 'normal' | 'high' | 'critical' */
+  priority: text("priority").notNull().default("normal"),
   aiResponse: text("ai_response"),
   adminReply: text("admin_reply"),
+  /** Private admin-only note — never returned to the customer. */
+  internalNote: text("internal_note"),
   adminRepliedAt: timestamp("admin_replied_at", { withTimezone: true }),
   escalatedAt: timestamp("escalated_at", { withTimezone: true }),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 export type SupportTicket = typeof supportTicketsTable.$inferSelect;
 export type InsertSupportTicket = typeof supportTicketsTable.$inferInsert;
+
+/** Conversation thread entries for a ticket (customer + admin replies). */
+export const supportTicketMessagesTable = pgTable("support_ticket_messages", {
+  id: serial("id").primaryKey(),
+  ticketId: integer("ticket_id").notNull().references(() => supportTicketsTable.id, { onDelete: "cascade" }),
+  /** 'customer' | 'admin' */
+  role: text("role").notNull(),
+  body: text("body").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Durable email-delivery log for support notifications (retry + dedupe). */
+export const supportEmailLogTable = pgTable("support_email_log", {
+  id: serial("id").primaryKey(),
+  ticketId: integer("ticket_id").references(() => supportTicketsTable.id, { onDelete: "set null" }),
+  /** 'customer_reply' | 'owner_notification' | 'escalation' */
+  kind: text("kind").notNull(),
+  recipient: text("recipient").notNull(),
+  /** 'pending' | 'sent' | 'failed' */
+  status: text("status").notNull().default("pending"),
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("last_error"),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 // ─── Support Knowledge Base ───────────────────────────────────────────────────
 
