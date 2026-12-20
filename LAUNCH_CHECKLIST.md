@@ -74,6 +74,18 @@
 ## Test suite (last full run)
 - **521 passed / 0 failed / 2 skipped** (2 skips = live AI provider benchmarks, out of scope).
 
+## AI Technical Support + Quick Help (this block)
+- [x] Backend: supportTickets userId/reference/priority/internalNote/resolvedAt; supportTicketMessages (thread) + supportEmailLog (durable).
+- [x] Routes: POST (auth+GF ref+priority+thread+owner notify), GET my-tickets / thread / follow-up (isolated, reopen), PATCH (reply w/o auto-resolve, priority, internalNote, resolve/reopen).
+- [x] AI-vs-admin message roles (`ai` vs `admin`); manual escalation uses durable email (no silent failure).
+- [x] retryFailedSupportEmails() bounded retry (max 5) + POST /owner/support/retry-emails.
+- [x] DEFAULT_SUPPORT_KNOWLEDGE (config-derived) fallback when admin KB row empty.
+- [x] Customer Quick Help drawer (4 tabs: help/articles, Ask AI, My Tickets, Contact) mounted globally, deployed to DEV dist.
+- [ ] Admin support dashboard UI: reference/priority filter, internal notes, reply-without-resolve, unread badge.
+- [ ] Authenticated browser E2E + screenshots (18-step journey).
+- [ ] Context-sensitive article prioritisation by current section.
+- [ ] Scheduled cron calling retryFailedSupportEmails (node-cron available).
+
 ## Open blockers (owner/third-party)
 1. Live Stripe keys + webhook endpoint for PROD.
 2. PROD domain + SSL cert (currently dev.usegrowthforge.com confirmed).
