@@ -24,8 +24,8 @@
 
 ## 2. Concierge onboarding
 - [~] Backend (requests, admin queue, notifications, premium activation) - committed (`baddd11`).
-- [ ] Customer interface (invitation card, request form, status).
-- [ ] Administrator interface (Concierge Requests section, badge, status/notes/history, acknowledge).
+- [x] Customer interface: optional onboarding invitation (Request Personal Onboarding / Set Up Myself / Remind Me Later), request form, persistent history — verified live in DEV.
+- [x] Administrator interface: /admin/concierge with unread badge, active/total stats, status management, private notes, acknowledge, overdue flag — verified live in DEV.
 - [ ] Owner notification recipient verification + delivery/retry/no-false-success.
 - [ ] Screenshots.
 
