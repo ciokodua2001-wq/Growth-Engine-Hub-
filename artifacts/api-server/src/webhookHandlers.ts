@@ -23,6 +23,12 @@ async function getPlatformOwnerEmail(): Promise<string | null> {
   }
 }
 
+/** True when an incoming Stripe event is newer than (or first vs) the last one seen. */
+export function shouldApplyStripeEvent(existing: Date | null, incoming: Date): boolean {
+  if (!existing) return true;
+  return incoming.getTime() > existing.getTime();
+}
+
 async function notifyPremiumActivation(user: { id: string; plan: string | null; email: string | null }, plan: string): Promise<void> {
   try {
     await db.insert(adminNotificationsTable).values({
@@ -95,9 +101,17 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
       : null;
 
   const [priorUser] = await db
-    .select({ id: usersTable.id, plan: usersTable.plan, email: usersTable.email, subscriptionPeriodStart: usersTable.subscriptionPeriodStart })
+    .select({ id: usersTable.id, plan: usersTable.plan, email: usersTable.email, subscriptionPeriodStart: usersTable.subscriptionPeriodStart, lastStripeEventAt: usersTable.lastStripeEventAt })
     .from(usersTable)
     .where(eq(usersTable.stripeCustomerId, customerId));
+
+  // Out-of-order guard: never let an older webhook event overwrite newer
+  // subscription state (plan/status/period). event.created is the ordering signal.
+  const eventAt = new Date(event.created * 1000);
+  if (!shouldApplyStripeEvent(priorUser?.lastStripeEventAt ?? null, eventAt)) {
+    logger.warn({ customerId, eventType: event.type, eventAt, lastSeen: priorUser?.lastStripeEventAt }, "Stripe: dropped out-of-order subscription event");
+    return;
+  }
 
   // Never let an out-of-order/older webhook overwrite a newer billing period.
   const incomingPeriod = sub.current_period_start ? new Date(sub.current_period_start * 1000) : null;
@@ -106,6 +120,7 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     subscriptionStatus:   status,
     stripeSubscriptionId: sub.id,
     subscriptionPastDueSince: pastDueSince,
+    lastStripeEventAt: eventAt,
   };
   if (incomingPeriod && (!priorUser?.subscriptionPeriodStart || incomingPeriod.getTime() > priorUser.subscriptionPeriodStart.getTime())) {
     setFields.subscriptionPeriodStart = incomingPeriod;

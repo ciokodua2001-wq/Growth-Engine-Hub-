@@ -16,6 +16,8 @@ export const usersTable = pgTable("users", {
   stripeSubscriptionId: text("stripe_subscription_id"),
   /** Authoritative Stripe current_period_start (billing cycle), for period-keyed quotas. */
   subscriptionPeriodStart: timestamp("subscription_period_start", { withTimezone: true }),
+  /** Monotonic guard: last processed Stripe event.created (drop older events). */
+  lastStripeEventAt: timestamp("last_stripe_event_at", { withTimezone: true }),
   plan: text("plan").notNull().default("trial"),
   subscriptionStatus: text("subscription_status").notNull().default("trial"),
   trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }),
