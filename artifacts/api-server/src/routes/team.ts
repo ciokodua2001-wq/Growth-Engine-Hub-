@@ -1,7 +1,7 @@
 import { Router } from "express";
-import { eq, and } from "drizzle-orm";
+import { eq, and, ne } from "drizzle-orm";
 import { db } from "@workspace/db";
-import { teamMembersTable, projectsTable, usersTable } from "@workspace/db";
+import { teamMembersTable, projectsTable, usersTable, user as betterAuthUser } from "@workspace/db";
 import { requireUserId, requireProjectOwnershipParam, requireOwnerOnly } from "../lib/authz.js";
 import { z } from "zod/v4";
 import { randomBytes } from "crypto";
@@ -13,12 +13,14 @@ const INVITE_EXPIRY_DAYS = 7;
 const MAX_ADDITIONAL_SEATS = 5; // one owner + five additional members
 
 /** Unique active team members across EVERY project in the owner's subscription. */
-async function countSubscriptionActiveMembers(ownerId: string): Promise<number> {
+async function countSubscriptionActiveMembers(ownerId: string, excludeEmail?: string): Promise<number> {
+  const conditions = [eq(projectsTable.ownerId, ownerId), eq(teamMembersTable.status, "active")];
+  if (excludeEmail) conditions.push(ne(teamMembersTable.email, excludeEmail));
   const rows = await db
     .selectDistinct({ email: teamMembersTable.email })
     .from(teamMembersTable)
     .innerJoin(projectsTable, eq(teamMembersTable.projectId, projectsTable.id))
-    .where(and(eq(projectsTable.ownerId, ownerId), eq(teamMembersTable.status, "active")));
+    .where(and(...conditions));
   return rows.length;
 }
 
@@ -58,7 +60,7 @@ router.post("/projects/:id/team/invite", requireOwnerOnly, async (req, res): Pro
   const { email, role } = parsed.data;
 
   // Seat limit: one owner + up to MAX_ADDITIONAL_SEATS additional people.
-  const activeSeats = await countSubscriptionActiveMembers(project.ownerId);
+  const activeSeats = await countSubscriptionActiveMembers(project.ownerId, email);
 
   const [existing] = await db
     .select()
@@ -186,10 +188,15 @@ router.post("/team/accept", async (req, res): Promise<void> => {
     return;
   }
 
-  // Verified recipient: authenticated email must exist AND match the invited email.
+  // Verified recipient: authenticated email must exist, be verified by the
+  // authoritative Better Auth system, AND match the invited email.
   const [authUser] = await db.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.id, userId));
-  if (!authUser?.email) {
-    res.status(403).json({ error: "Your account has no verified email address. Add and verify an email to accept this invitation." });
+  const [authIdentity] = await db
+    .select({ emailVerified: betterAuthUser.emailVerified })
+    .from(betterAuthUser)
+    .where(eq(betterAuthUser.id, userId));
+  if (!authUser?.email || !authIdentity?.emailVerified) {
+    res.status(403).json({ error: "Your account's email address is not verified. Verify your email before accepting this invitation." });
     return;
   }
   if (member.email.trim().toLowerCase() !== authUser.email.trim().toLowerCase()) {
@@ -214,7 +221,7 @@ router.post("/team/accept", async (req, res): Promise<void> => {
       .selectDistinct({ email: teamMembersTable.email })
       .from(teamMembersTable)
       .innerJoin(projectsTable, eq(teamMembersTable.projectId, projectsTable.id))
-      .where(and(eq(projectsTable.ownerId, project!.ownerId), eq(teamMembersTable.status, "active")));
+      .where(and(eq(projectsTable.ownerId, project!.ownerId), eq(teamMembersTable.status, "active"), ne(teamMembersTable.email, member.email)));
     if (activeSeats.length >= MAX_ADDITIONAL_SEATS) {
       seatError = `Agency plan includes one owner plus up to ${MAX_ADDITIONAL_SEATS} team members.`;
       return;
