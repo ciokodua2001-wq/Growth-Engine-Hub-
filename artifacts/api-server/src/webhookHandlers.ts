@@ -66,10 +66,30 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
   const customerId = typeof sub.customer === "string" ? sub.customer : sub.customer.id;
   if (!customerId) return;
 
+  // Read prior state + apply the ordering guard BEFORE any mutation (including
+  // cancellation), so an older event can never disable a newer subscription.
+  const [priorUser] = await db
+    .select({ id: usersTable.id, plan: usersTable.plan, email: usersTable.email, subscriptionPeriodStart: usersTable.subscriptionPeriodStart, lastStripeEventAt: usersTable.lastStripeEventAt, stripeSubscriptionId: usersTable.stripeSubscriptionId })
+    .from(usersTable)
+    .where(eq(usersTable.stripeCustomerId, customerId));
+
+  const eventAt = new Date(event.created * 1000);
+  if (!shouldApplyStripeEvent(priorUser?.lastStripeEventAt ?? null, eventAt)) {
+    logger.warn({ customerId, eventType: event.type, eventAt, lastSeen: priorUser?.lastStripeEventAt }, "Stripe: dropped out-of-order subscription event");
+    return;
+  }
+
   if (event.type === "customer.subscription.deleted") {
+    // Identity/idempotency guard: ignore deletion of a subscription that is not
+    // the user's current one (an older subscription's deletion must not cancel a
+    // newer active subscription).
+    if (priorUser?.stripeSubscriptionId && priorUser.stripeSubscriptionId !== sub.id) {
+      logger.warn({ customerId, subId: sub.id, current: priorUser.stripeSubscriptionId }, "Stripe: ignored deletion of a non-current subscription");
+      return;
+    }
     await db
       .update(usersTable)
-      .set({ subscriptionStatus: "cancelled", cancelledAt: new Date(), subscriptionPastDueSince: null })
+      .set({ subscriptionStatus: "cancelled", cancelledAt: new Date(), subscriptionPastDueSince: null, lastStripeEventAt: eventAt })
       .where(eq(usersTable.stripeCustomerId, customerId));
     logger.info({ customerId }, "Stripe: subscription deleted - user marked cancelled");
     return;
@@ -99,19 +119,6 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     status === "past_due"
       ? sql`COALESCE(${usersTable.subscriptionPastDueSince}, ${eventTime})`
       : null;
-
-  const [priorUser] = await db
-    .select({ id: usersTable.id, plan: usersTable.plan, email: usersTable.email, subscriptionPeriodStart: usersTable.subscriptionPeriodStart, lastStripeEventAt: usersTable.lastStripeEventAt })
-    .from(usersTable)
-    .where(eq(usersTable.stripeCustomerId, customerId));
-
-  // Out-of-order guard: never let an older webhook event overwrite newer
-  // subscription state (plan/status/period). event.created is the ordering signal.
-  const eventAt = new Date(event.created * 1000);
-  if (!shouldApplyStripeEvent(priorUser?.lastStripeEventAt ?? null, eventAt)) {
-    logger.warn({ customerId, eventType: event.type, eventAt, lastSeen: priorUser?.lastStripeEventAt }, "Stripe: dropped out-of-order subscription event");
-    return;
-  }
 
   // Never let an out-of-order/older webhook overwrite a newer billing period.
   const incomingPeriod = sub.current_period_start ? new Date(sub.current_period_start * 1000) : null;
