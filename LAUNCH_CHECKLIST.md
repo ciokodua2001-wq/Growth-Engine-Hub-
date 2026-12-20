@@ -92,7 +92,7 @@
 - [x] Admin support dashboard UI: references, priority badges + filter, full-text search, internal private notes, reply-without-resolve, stats (critical/high/escalated/ai/resolved).
 - [x] Concierge onboarding routing: Growth/Agency personal-onboarding requests route into concierge workflow (deduped, admin notification).
 - [x] Daily consolidated ordinary-support digest (cron at 09:00, normal-priority only).
-- [~] Browser E2E: customer Quick Help + Ask AI verified live in DEV (routine policy question answered, no escalation). Admin/authenticated view + image screenshots pending account provisioning.
+- [x] Authenticated browser acceptance: admin Support dashboard (references, priority, filters, search, internal note, reply-without-resolve, stats) + customer Quick Help (context articles) + Ask AI (routine question answered, no escalation) + My Tickets (history survives escalation with GF reference) all verified live in DEV.
 - [ ] Authenticated browser E2E + screenshots (18-step journey).
 
 
