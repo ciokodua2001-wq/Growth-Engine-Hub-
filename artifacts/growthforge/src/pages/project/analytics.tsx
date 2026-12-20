@@ -133,7 +133,11 @@ export default function ProjectAnalytics() {
     generateReport.mutate(
       { id: projectId, data: { type: "performance", period: "monthly" } },
       {
-        onSuccess: () => {
+        onSuccess: (data: any) => {
+          if (data?.noData) {
+            toast({ title: "No performance data yet", description: data?.message ?? "Connect an ad or analytics source first." });
+            return;
+          }
           queryClient.invalidateQueries({ queryKey: getListReportsQueryKey(projectId) });
           toast({ title: "Report generated" });
         },

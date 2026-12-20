@@ -527,8 +527,16 @@ router.get("/projects/:id/reports/:reportId/pdf", async (req, res): Promise<void
     };
 
     // KPI Trends table
-    const kpiTrends = report.kpiTrends as Array<{ metric: string; value: number; change: number; trend: string }> | null;
-    if (kpiTrends && kpiTrends.length > 0) {
+    let kpiTrends: Array<{ metric: string; value: number | null; change: number | null; trend: string }> = [];
+    if (report.kpiTrends) {
+      try {
+        const parsed = JSON.parse(report.kpiTrends);
+        if (Array.isArray(parsed)) kpiTrends = parsed;
+      } catch {
+        kpiTrends = [];
+      }
+    }
+    if (kpiTrends.length > 0) {
       section("KEY PERFORMANCE INDICATORS");
       const colX = [60, 220, 340, 435];
       const headers = ["Metric", "Value", "Change", "Trend"];
@@ -540,13 +548,20 @@ router.get("/projects/:id/reports/:reportId/pdf", async (req, res): Promise<void
 
       kpiTrends.forEach(kpi => {
         if (y > 720) { doc.addPage(); y = 60; }
+        const trendLabel =
+          kpi.trend === "up" ? "↑ Up" :
+          kpi.trend === "down" ? "↓ Down" :
+          kpi.trend === "stable" ? "→ Stable" : "—";
+        const changeLabel = kpi.change == null ? "—" : `${kpi.change >= 0 ? "+" : ""}${kpi.change}%`;
         const cols = [
           kpi.metric,
-          String(kpi.value),
-          `${kpi.change >= 0 ? "+" : ""}${kpi.change}%`,
-          kpi.trend === "up" ? "↑ Up" : "↓ Down",
+          kpi.value == null ? "—" : String(kpi.value),
+          changeLabel,
+          trendLabel,
         ];
-        const trendColor = kpi.trend === "up" ? PDF_GREEN_C : "#ef4444";
+        const trendColor =
+          kpi.trend === "up" ? PDF_GREEN_C :
+          kpi.trend === "down" ? "#ef4444" : PDF_GRAY_C;
         cols.forEach((v, i) => {
           const color = i === 3 ? trendColor : PDF_WHITE_C;
           doc.font(i === 0 ? "Helvetica" : "Helvetica").fontSize(8.5).fillColor(color)
@@ -595,32 +610,73 @@ router.post("/projects/:id/reports", requireActiveSubscription, async (req, res)
   const type = parsed.data.type;
   const period = parsed.data.period ?? "monthly";
 
+  // Establish whether meaningful, verified campaign data exists BEFORE consuming
+  // the report allowance — empty/failed reports must not burn a customer's quota.
+  const campaigns = await db.select().from(campaignsTable).where(eq(campaignsTable.projectId, projectId));
+  const withData = campaigns.filter(
+    (c) => (c.impressions ?? 0) > 0 || (c.clicks ?? 0) > 0 || (c.conversions ?? 0) > 0 || Number(c.spent ?? 0) > 0,
+  );
+
+  if (withData.length === 0) {
+    res.json({
+      noData: true,
+      message: "No verified campaign performance data is available for this project yet.",
+      recommendations:
+        "Connect and sync an advertising or analytics provider (Google Ads, Meta, LinkedIn) and import your campaign metrics, then generate the report again. This won't count toward your monthly report allowance until measurable data exists.",
+    });
+    return;
+  }
+
   const quota = await consumeQuota(projectId, "campaign_reports", 1);
   if (!quota.allowed) { res.status(403).json({ error: quota.message }); return; }
 
-  // Reports must not invent campaign KPIs; populate only from verified sources.
-  const kpiTrends: Array<{ metric: string; value: number | null; change: number | null; trend: "up" | "down" | "stable" | "unavailable" }> = [];
+  // Populate KPIs only from verified campaign metrics (never fabricated).
+  const totals = withData.reduce(
+    (acc, c) => {
+      acc.impressions += c.impressions ?? 0;
+      acc.clicks += c.clicks ?? 0;
+      acc.conversions += c.conversions ?? 0;
+      acc.spend += Number(c.spent ?? 0);
+      acc.roas = Math.max(acc.roas, Number(c.roas ?? 0));
+      return acc;
+    },
+    { impressions: 0, clicks: 0, conversions: 0, spend: 0, roas: 0 },
+  );
+  const ctr = totals.impressions > 0 ? (totals.clicks / totals.impressions) * 100 : 0;
+
+  const kpiTrends: Array<{ metric: string; value: number | null; change: number | null; trend: "up" | "down" | "stable" | "unavailable" }> = [
+    { metric: "Impressions", value: totals.impressions, change: null, trend: "unavailable" },
+    { metric: "Clicks", value: totals.clicks, change: null, trend: "unavailable" },
+    { metric: "Conversions", value: totals.conversions, change: null, trend: "unavailable" },
+    { metric: "Ad Spend", value: Math.round(totals.spend * 100) / 100, change: null, trend: "unavailable" },
+    { metric: "CTR", value: Math.round(ctr * 100) / 100, change: null, trend: "unavailable" },
+    { metric: "ROAS", value: Math.round(totals.roas * 100) / 100, change: null, trend: "unavailable" },
+  ].filter((k) => (k.value ?? 0) > 0);
+
+  const metricBlock = kpiTrends.map((k) => `${k.metric}: ${k.value}`).join(", ");
 
   const ctx = await getGroundingContext(projectId);
-  let summary = `${type.charAt(0).toUpperCase() + type.slice(1)} performance report for the ${period} period. No verified provider performance metrics are available to report yet.`;
-  let recommendations = "Connect and sync an advertising or analytics provider to populate this report with measured performance data.";
+  let summary = `${type.charAt(0).toUpperCase() + type.slice(1)} performance report for the ${period} period. Measured results: ${metricBlock || "limited verified data"}.`;
+  let recommendations = "Review the measured metrics above and connect additional data sources to deepen this report.";
 
   if (ctx) {
     try {
       const insights = await generateJson<{ summary: string; recommendations: string }>({
         system:
           "You are a marketing performance analyst. Write a report summary and recommendations that are " +
-          "specific to the business described, referencing its real products/audience/positioning - not " +
-          "generic marketing platitudes. Respond with ONLY a single JSON object, no prose.",
+          "specific to the business described AND to the verified metrics supplied - not generic platitudes. " +
+          "Never invent traffic, revenue, leads, ROAS, engagement or growth beyond the numbers given. " +
+          "Respond with ONLY a single JSON object, no prose.",
         prompt: `${renderGroundingBlock(ctx)}
 
-This is a ${type} performance report for the ${period} period. No verified performance metrics were supplied.
-Do not claim growth, changes, engagement, revenue, or campaign results. Provide a concise note that verified data
-is unavailable and recommendations for what data source to connect, tailored to this business.
+This is a ${type} performance report for the ${period} period. Verified campaign metrics (totals across ${withData.length} campaign(s)):
+${metricBlock || "No metrics supplied"}
+
+Report these measured numbers honestly. Do not claim positive growth or change the data does not show.
 Return JSON:
 {
-  "summary": "2-4 sentence narrative summary of performance, grounded in this business's context",
-  "recommendations": "3-5 numbered, specific, actionable recommendations tailored to this business's audience, products, and positioning"
+  "summary": "2-4 sentence narrative summary grounded in the measured metrics and this business",
+  "recommendations": "3-5 numbered, specific, actionable recommendations tied to the measured metrics"
 }`,
       });
       summary = insights.summary;
