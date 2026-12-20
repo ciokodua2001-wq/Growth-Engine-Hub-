@@ -23,8 +23,8 @@
 - [x] **Owner-level seat serialization** — pg_advisory_xact_lock scoped to ownerId serializes concurrent acceptances; two racing invites can't both claim the final seat.
 
 ## 2. Concierge onboarding
-- [~] Backend (requests, admin queue, notifications, premium activation) - committed (`baddd11`).
-- [x] Customer interface: optional onboarding invitation (Request Personal Onboarding / Set Up Myself / Remind Me Later), request form, persistent history — verified live in DEV.
+- [x] Concierge backend: server-side entitlements (growth=30m/agency=45m, one COMPLETED session, never replenished/multiplied, duplicate-active guard), GF-ONB-YYYY-XXXXXX reference, lifecycle statuses, owner availability defaults, audit log + grant-session override, cross-device preferences. 5 entitlement tests. Migration 0007.
+- [x] Customer interface: optional onboarding invitation + request form + history (verified live). *Premium scheduling modal/calendar/ICS/Meet link UI + server-side preference wiring still pending.*
 - [x] Administrator interface: /admin/concierge with unread badge, active/total stats, status management, private notes, acknowledge, overdue flag — verified live in DEV.
 - [ ] Owner notification recipient verification + delivery/retry/no-false-success.
 - [ ] Screenshots.
