@@ -17,6 +17,7 @@ export * from "./seo";
 export * from "./seoTools";
 export * from "./team";
 export * from "./avatars";
+export * from "./concierge";
 export * from "./klingSceneJobs";
 export * from "./commercialAssemblies";
 export * from "./videoWallet";

@@ -1,6 +1,6 @@
 import { getStripeSync } from "./stripeClient.js";
 import { db } from "@workspace/db";
-import { usersTable } from "@workspace/db";
+import { usersTable, adminNotificationsTable } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
 import { logger } from "./lib/logger.js";
 import { creditPurchasedSeconds, resetMonthlySecondsForUser } from "./lib/videoWallet.js";
@@ -13,6 +13,39 @@ type StripeEvent = {
     previous_attributes?: Record<string, unknown>;
   };
 };
+
+async function getPlatformOwnerEmail(): Promise<string | null> {
+  try {
+    const [owner] = await db.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.isOwner, true)).limit(1);
+    return owner?.email ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function notifyPremiumActivation(user: { id: string; plan: string | null; email: string | null }, plan: string): Promise<void> {
+  try {
+    await db.insert(adminNotificationsTable).values({
+      type: "subscription_activated",
+      title: `Premium activated — ${plan === "agency" ? "Agency" : "Growth"}`,
+      body: `Customer: ${user.email ?? user.id} · Plan: ${plan} · Status: active`,
+      link: "/admin/users",
+    });
+    const ownerEmail = await getPlatformOwnerEmail();
+    if (ownerEmail && process.env.RESEND_API_KEY) {
+      const { Resend } = await import("resend");
+      const resend = new Resend(process.env.RESEND_API_KEY);
+      await resend.emails.send({
+        from: "GrowthForge <notifications@usegrowthforge.com>",
+        to: ownerEmail,
+        subject: `🎉 Premium activated — ${plan}`,
+        html: `<p>Customer ${user.email ?? user.id} activated ${plan} (status: active).</p>`,
+      }).catch((err) => logger.warn({ err }, "Premium activation owner email failed"));
+    }
+  } catch (err) {
+    logger.warn({ err }, "Premium activation notification failed");
+  }
+}
 
 async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void> {
   const sub = event.data.object as {
@@ -59,6 +92,11 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
       ? sql`COALESCE(${usersTable.subscriptionPastDueSince}, ${eventTime})`
       : null;
 
+  const [priorUser] = await db
+    .select({ id: usersTable.id, plan: usersTable.plan, email: usersTable.email })
+    .from(usersTable)
+    .where(eq(usersTable.stripeCustomerId, customerId));
+
   await db
     .update(usersTable)
     .set({
@@ -70,6 +108,12 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     .where(eq(usersTable.stripeCustomerId, customerId));
 
   logger.info({ customerId, plan, stripeStatus: status }, "Stripe: user plan synced from subscription event");
+
+  // Event A: notify platform owner on NEW Growth/Agency activation or qualifying upgrade
+  // (not on regular monthly renewals where the plan is unchanged).
+  if ((plan === "growth" || plan === "agency") && status === "active" && priorUser && priorUser.plan !== plan) {
+    await notifyPremiumActivation(priorUser, plan);
+  }
 
   // Reset monthly video seconds on subscription renewal/upgrade
   if (event.type === "customer.subscription.updated" || event.type === "customer.subscription.created") {

@@ -36,6 +36,7 @@ import supportRouter from "./support.js";
 import sourcesRouter from "./sources.js";
 import libraryRouter from "./library.js";
 import calendarRouter from "./calendar.js";
+import conciergeRouter from "./concierge.js";
 
 const router: IRouter = Router();
 
@@ -76,5 +77,6 @@ router.use(supportRouter);
 router.use(sourcesRouter);
 router.use(libraryRouter);
 router.use(calendarRouter);
+router.use(conciergeRouter);
 
 export default router;
