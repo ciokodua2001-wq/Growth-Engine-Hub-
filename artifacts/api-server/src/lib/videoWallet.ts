@@ -86,37 +86,9 @@ export async function getOrCreateWallet(userId: string, plan?: string): Promise<
     return toBalance(created!);
   }
 
-  // Check if monthly should auto-reset (elapsed calendar month)
-  if (needsMonthlyReset(existing.lastResetAt)) {
-    const firstOfMonth = new Date(
-      new Date().getFullYear(),
-      new Date().getMonth(),
-      1,
-    );
-    const [updated] = await db
-      .update(videoWalletsTable)
-      .set({
-        plan:                resolvedPlan,
-        monthlyVideoSeconds: monthlyAlloc,
-        monthlySecondsUsed:  0,
-        lastResetAt:         firstOfMonth,
-        updatedAt:           new Date(),
-      })
-      .where(eq(videoWalletsTable.userId, userId))
-      .returning();
-
-    await db.insert(videoSecondLogsTable).values({
-      userId,
-      type:               "monthly_reset",
-      secondsChanged:     monthlyAlloc,
-      fromMonthly:        0,
-      fromPurchased:      0,
-      newMonthlyBalance:  monthlyAlloc,
-      newPurchasedBalance: existing.purchasedVideoSeconds,
-      description:        `Monthly reset (${resolvedPlan} plan)`,
-    });
-    return toBalance(updated!);
-  }
+  // NEVER auto-replenish on calendar month. A paid wallet is reset ONLY by
+  // resetMonthlySecondsForUser, driven by the authoritative Stripe billing
+  // period. Here we only sync plan/allotment changes without touching usage.
 
   // Sync plan change or allotment config change without resetting usage
   if ((plan && plan !== existing.plan) || existing.monthlyVideoSeconds !== monthlyAlloc) {
@@ -412,71 +384,78 @@ export async function giftVideoSeconds(
 
 export async function resetMonthlySecondsForUser(userId: string, plan: string, periodStart?: Date): Promise<void> {
   const monthlyAlloc  = await getMonthlySecondsByPlan(plan);
-  const [existing]    = await db.select().from(videoWalletsTable).where(eq(videoWalletsTable.userId, userId));
   const now           = new Date();
 
-  if (!existing) {
-    // Initial paid subscription: fresh wallet with zero consumed.
-    await db.insert(videoWalletsTable).values({
+  // Row-lock the wallet so concurrent/duplicate webhook deliveries serialize and
+  // cannot double-allocate the monthly allowance.
+  await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(videoWalletsTable)
+      .where(eq(videoWalletsTable.userId, userId))
+      .for("update");
+
+    if (!existing) {
+      // Initial paid subscription: fresh wallet with zero consumed.
+      await tx.insert(videoWalletsTable).values({
+        userId,
+        plan,
+        monthlyVideoSeconds:   monthlyAlloc,
+        monthlySecondsUsed:    0,
+        purchasedVideoSeconds: 0,
+        totalPurchasedSeconds: 0,
+        totalRenderedSeconds:  0,
+        lastResetAt:           now,
+        billingPeriodStart:    periodStart ?? null,
+      });
+      await tx.insert(videoSecondLogsTable).values({
+        userId,
+        type:               "monthly_reset",
+        secondsChanged:     monthlyAlloc,
+        fromMonthly:        0,
+        fromPurchased:      0,
+        newMonthlyBalance:  monthlyAlloc,
+        newPurchasedBalance: 0,
+        description:        `Initial monthly allocation (${plan} plan)`,
+      });
+      logger.info({ userId, plan, monthlyAlloc }, "Video wallet created with initial monthly allocation");
+      return;
+    }
+
+    // Single authoritative reset policy: replenish ONLY on a new Stripe billing
+    // period. Missing period info never triggers a calendar fallback.
+    const shouldReset = periodStart
+      ? shouldResetForPeriod(existing.billingPeriodStart, periodStart)
+      : false;
+
+    if (shouldReset) {
+      await tx
+        .update(videoWalletsTable)
+        .set({ plan, monthlyVideoSeconds: monthlyAlloc, monthlySecondsUsed: 0, lastResetAt: now, billingPeriodStart: periodStart ?? null, updatedAt: new Date() })
+        .where(eq(videoWalletsTable.userId, userId));
+    } else {
+      await tx
+        .update(videoWalletsTable)
+        .set({ plan, monthlyVideoSeconds: monthlyAlloc, updatedAt: new Date() })
+        .where(eq(videoWalletsTable.userId, userId));
+    }
+
+    const newUsed = shouldReset ? 0 : existing.monthlySecondsUsed;
+    await tx.insert(videoSecondLogsTable).values({
       userId,
-      plan,
-      monthlyVideoSeconds:   monthlyAlloc,
-      monthlySecondsUsed:    0,
-      purchasedVideoSeconds: 0,
-      totalPurchasedSeconds: 0,
-      totalRenderedSeconds:  0,
-      lastResetAt:           now,
-      billingPeriodStart:    periodStart ?? null,
-    });
-    await db.insert(videoSecondLogsTable).values({
-      userId,
-      type:               "monthly_reset",
-      secondsChanged:     monthlyAlloc,
+      type:               shouldReset ? "monthly_reset" : "monthly_sync",
+      secondsChanged:     shouldReset ? monthlyAlloc : 0,
       fromMonthly:        0,
       fromPurchased:      0,
-      newMonthlyBalance:  monthlyAlloc,
-      newPurchasedBalance: 0,
-      description:        `Initial monthly allocation (${plan} plan)`,
+      newMonthlyBalance:  Math.max(0, monthlyAlloc - newUsed),
+      newPurchasedBalance: existing.purchasedVideoSeconds,
+      description:        shouldReset
+        ? `Monthly reset on subscription renewal (${plan} plan)`
+        : `Plan sync without reset (${plan} plan)`,
     });
-    logger.info({ userId, plan, monthlyAlloc }, "Video wallet created with initial monthly allocation");
-    return;
-  }
 
-  // Authoritative billing-cycle accounting: replenish only when Stripe reports a
-  // NEW current_period_start. Calendar-month fallback only when period unknown.
-  // Duplicate / out-of-order webhooks share (or precede) the stored period and
-  // therefore never replenish consumed seconds.
-  const shouldReset = periodStart
-    ? shouldResetForPeriod(existing.billingPeriodStart, periodStart)
-    : needsMonthlyReset(existing.lastResetAt, now);
-
-  if (shouldReset) {
-    await db
-      .update(videoWalletsTable)
-      .set({ plan, monthlyVideoSeconds: monthlyAlloc, monthlySecondsUsed: 0, lastResetAt: now, billingPeriodStart: periodStart ?? null, updatedAt: new Date() })
-      .where(eq(videoWalletsTable.userId, userId));
-  } else {
-    await db
-      .update(videoWalletsTable)
-      .set({ plan, monthlyVideoSeconds: monthlyAlloc, updatedAt: new Date() })
-      .where(eq(videoWalletsTable.userId, userId));
-  }
-
-  const newUsed = shouldReset ? 0 : existing.monthlySecondsUsed;
-  await db.insert(videoSecondLogsTable).values({
-    userId,
-    type:               shouldReset ? "monthly_reset" : "monthly_sync",
-    secondsChanged:     shouldReset ? monthlyAlloc : 0,
-    fromMonthly:        0,
-    fromPurchased:      0,
-    newMonthlyBalance:  Math.max(0, monthlyAlloc - newUsed),
-    newPurchasedBalance: existing.purchasedVideoSeconds,
-    description:        shouldReset
-      ? `Monthly reset on subscription renewal (${plan} plan)`
-      : `Plan sync without reset (${plan} plan)`,
+    logger.info({ userId, plan, monthlyAlloc, shouldReset, periodStart }, "Video wallet synced on subscription event");
   });
-
-  logger.info({ userId, plan, monthlyAlloc, shouldReset, periodStart }, "Video wallet synced on subscription event");
 }
 
 // ── Segment refinement billing ───────────────────────────────────────────────
