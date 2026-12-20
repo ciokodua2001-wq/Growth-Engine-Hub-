@@ -78,6 +78,7 @@ async function sendSupportEmail(opts: {
 }): Promise<void> {
   const [log] = await db.insert(supportEmailLogTable).values({
     ticketId: opts.ticketId, kind: opts.kind, recipient: opts.recipient, status: "pending", attempts: 0,
+    subject: opts.subject, html: opts.html,
   }).returning();
   if (!resend) {
     await db.update(supportEmailLogTable)
@@ -101,16 +102,20 @@ async function sendSupportEmail(opts: {
 }
 
 async function notifyOwner(ticket: { id: number; reference: string | null; subject: string; priority: string; category: string; email: string }, reason: string): Promise<void> {
+  const immediateEmail = ticket.priority === "critical" || ticket.priority === "high";
   try {
     await db.insert(adminNotificationsTable).values({
       type: "support_ticket",
-      title: `Support: ${ticket.subject}`,
+      title: `${ticket.priority === "critical" ? "🚨 " : ""}Support: ${ticket.subject}`,
       body: `Ref ${ticket.reference ?? ticket.id} · ${ticket.priority} · ${ticket.category} · ${reason}`,
       link: `/admin/support?ticket=${ticket.id}`,
     });
   } catch (err) {
     logger.warn({ err }, "Support owner notification (in-app) failed");
   }
+  // Ordinary human-assistance requests queue to the dashboard (no immediate
+  // owner email). Critical + high incidents notify the owner immediately.
+  if (!immediateEmail) return;
   const ownerEmail = await getOwnerEmail();
   if (ownerEmail) {
     await sendSupportEmail({
@@ -241,7 +246,11 @@ router.post("/support/tickets", async (req, res): Promise<void> => {
   }
 
   const reference = generateTicketReference();
-  const validPriority = ["normal", "high", "critical"].includes(priority ?? "") ? (priority as string) : "normal";
+  // Deterministic critical rules override; customers can never self-assign critical.
+  const detectedCritical = detectCritical(`${subject} ${message}`);
+  const validPriority = detectedCritical
+    ? "critical"
+    : (["normal", "high"].includes(priority ?? "") ? (priority as string) : "normal");
 
   const [ticket] = await db.insert(supportTicketsTable).values({
     userId,
@@ -301,6 +310,56 @@ router.post("/support/tickets", async (req, res): Promise<void> => {
   }
 
   res.json({ reference, ticketId: ticket.id, aiResponse: aiResult.response, escalated: aiResult.escalate });
+});
+
+// ── Deterministic critical-incident detection + AI-first question endpoint ────
+
+const CRITICAL_PATTERNS: Array<{ re: RegExp; label: string }> = [
+  { re: /duplicate charge|double.?charg|charged twice|charged again|two charges/i, label: "duplicate charge" },
+  { re: /unauthori[sz]ed (transaction|charge|purchase|payment)|fraudulent/i, label: "unauthorized transaction" },
+  { re: /account.{0,15}(compromised|hacked|breached)|stolen|suspicious login|someone else.{0,20}(login|access)/i, label: "account compromise" },
+  { re: /data (loss|lost|breach|leak)|lost (all|my) (data|files|assets|videos)/i, label: "data loss" },
+  { re: /refund|money back|chargeback/i, label: "refund request" },
+  { re: /missing.{0,20}(seconds|credits|video time)|purchased.{0,20}(seconds|credits).{0,20}missing/i, label: "missing purchased video time" },
+];
+
+export function detectCritical(text: string): string | null {
+  for (const { re, label } of CRITICAL_PATTERNS) if (re.test(text)) return label;
+  return null;
+}
+
+/** Dedicated AI support question — no ticket, no email for routine help.
+ *  Public users get general answers only; authenticated users may receive
+ *  read-only account context (their own plan/status). Escalation is offered
+ *  rather than forced, except for deterministic critical incidents. */
+router.post("/support/ai-question", async (req, res): Promise<void> => {
+  const auth = getAuth(req);
+  const userId = auth?.userId ?? null;
+  const { question } = req.body as { question?: string };
+  if (!question?.trim()) { res.status(400).json({ error: "question is required" }); return; }
+
+  const critical = detectCritical(question);
+  if (critical) {
+    res.json({
+      response: `I understand this is urgent (${critical}). I've flagged it for our team — please open a ticket so we can investigate right away.`,
+      critical: true, criticalReason: critical, offerEscalation: true,
+    });
+    return;
+  }
+
+  let context = "";
+  if (userId) {
+    const [user] = await db.select({ plan: usersTable.plan, subscriptionStatus: usersTable.subscriptionStatus })
+      .from(usersTable).where(eq(usersTable.id, userId)).limit(1);
+    if (user) context = `\n\nREAD-ONLY CUSTOMER CONTEXT (do not invent anything beyond this): plan=${user.plan}, subscription_status=${user.subscriptionStatus}`;
+  }
+
+  try {
+    const result = await generateSupportResponse("Customer", "AI support question", question.trim() + context);
+    res.json({ response: result.response, offerEscalation: result.escalate, escalateReason: result.escalateReason });
+  } catch {
+    res.json({ response: "I'm having trouble answering right now. Please use Contact Support and a human will help.", offerEscalation: true });
+  }
 });
 
 // ── Customer: my tickets / thread / follow-up (isolated by userId) ──────────
@@ -548,14 +607,9 @@ export async function retryFailedSupportEmails(): Promise<number> {
   let retried = 0;
   for (const log of pending) {
     if (log.attempts >= EMAIL_MAX_ATTEMPTS) continue;
-    const [ticket] = log.ticketId
-      ? await db.select({ subject: supportTicketsTable.subject, name: supportTicketsTable.name, email: supportTicketsTable.email }).from(supportTicketsTable).where(eq(supportTicketsTable.id, log.ticketId)).limit(1)
-      : [];
     try {
-      const subject = ticket?.subject ?? "GrowthForge Support";
-      const body = log.kind === "customer_reply"
-        ? supportEmailHtml(ticket?.name.split(" ")[0] ?? "there", "This is a follow-up from GrowthForge Support.", subject)
-        : `<div style="font-family:sans-serif"><p>Support notification for ticket #${log.ticketId ?? "—"}.</p></div>`;
+      const subject = log.subject ?? "GrowthForge Support";
+      const body = log.html ?? `<div style="font-family:sans-serif"><p>Support notification for ticket #${log.ticketId ?? "—"}.</p></div>`;
       const out = await resend.emails.send({ from: SUPPORT_FROM, to: log.recipient, subject, html: body });
       if (out.error) throw new Error(out.error.message ?? "resend error");
       await db.update(supportEmailLogTable)
@@ -581,5 +635,13 @@ router.post("/owner/support/retry-emails", requireOwner, async (_req, res): Prom
     res.status(500).json({ error: "Retry failed" });
   }
 });
+
+/** Background bounded email retry — runs every 5 minutes, unref'd so it never
+ *  blocks shutdown. Retries failed deliveries up to EMAIL_MAX_ATTEMPTS times. */
+export function startSupportEmailRetry(): void {
+  setInterval(() => {
+    retryFailedSupportEmails().catch((err) => logger.warn({ err }, "Support email retry sweep failed"));
+  }, 5 * 60 * 1000).unref();
+}
 
 export default router;

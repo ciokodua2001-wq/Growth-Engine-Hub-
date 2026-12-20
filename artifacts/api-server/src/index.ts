@@ -6,6 +6,7 @@ import { startArchivalJob } from "./lib/archivalJob.js";
 import { startStuckPublishRecovery } from "./lib/stuckPublishRecovery.js";
 import { startScheduledPublisher } from "./lib/scheduledPublisher.js";
 import { startConciergeReminder } from "./routes/concierge.js";
+import { startSupportEmailRetry } from "./routes/support.js";
 import { startRenderMonitor } from "./lib/renderMonitor.js";
 import { startAutonomousOptimizer } from "./lib/autonomousOptimizer.js";
 import { checkEncryptionKey, isEncryptedFormat, decryptToken } from "./lib/tokenCrypto.js";
@@ -427,6 +428,7 @@ app.listen(port, (err) => {
   startStuckPublishRecovery();
   startScheduledPublisher();
   startConciergeReminder();
+  startSupportEmailRetry();
   startRenderMonitor();
   startAutonomousOptimizer();
   void runMetaTokenHealthCheck();

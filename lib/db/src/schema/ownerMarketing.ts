@@ -127,6 +127,9 @@ export const supportEmailLogTable = pgTable("support_email_log", {
   status: text("status").notNull().default("pending"),
   attempts: integer("attempts").notNull().default(0),
   lastError: text("last_error"),
+  /** Original content preserved so retries resend the exact message. */
+  subject: text("subject"),
+  html: text("html"),
   sentAt: timestamp("sent_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
