@@ -5,6 +5,7 @@ import PDFDocument from "pdfkit";
 import { PassThrough } from "stream";
 import { campaignsTable, assetsTable, reportsTable, agentMessagesTable, activityTable, competitorsTable, socialPostsTable, emailCampaignsTable, adCreativesTable, videosTable, projectsTable, contentTable, connectedAdAccountsTable, adPlatformActionsTable } from "@workspace/db";
 import { consumeQuota, releaseQuota, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
+import { aggregateCampaignMetrics, hasVerifiedData } from "../lib/campaignMetrics.js";
 import { TRIAL_MAX_VIDEO_BATCH } from "../lib/trialLimits.js";
 import { generateJson, generateJsonFast } from "../lib/aiJson.js";
 import { getGroundingContext, renderGroundingBlock, type GroundingContext } from "../lib/projectContext.js";
@@ -613,11 +614,9 @@ router.post("/projects/:id/reports", requireActiveSubscription, async (req, res)
   // Establish whether meaningful, verified campaign data exists BEFORE consuming
   // the report allowance — empty/failed reports must not burn a customer's quota.
   const campaigns = await db.select().from(campaignsTable).where(eq(campaignsTable.projectId, projectId));
-  const withData = campaigns.filter(
-    (c) => (c.impressions ?? 0) > 0 || (c.clicks ?? 0) > 0 || (c.conversions ?? 0) > 0 || Number(c.spent ?? 0) > 0,
-  );
 
-  if (withData.length === 0) {
+  // Only verified (provider-synced) campaigns with real metrics count as data.
+  if (!hasVerifiedData(campaigns)) {
     res.json({
       noData: true,
       message: "No verified campaign performance data is available for this project yet.",
@@ -631,17 +630,8 @@ router.post("/projects/:id/reports", requireActiveSubscription, async (req, res)
   if (!quota.allowed) { res.status(403).json({ error: quota.message }); return; }
 
   // Populate KPIs only from verified campaign metrics (never fabricated).
-  const totals = withData.reduce(
-    (acc, c) => {
-      acc.impressions += c.impressions ?? 0;
-      acc.clicks += c.clicks ?? 0;
-      acc.conversions += c.conversions ?? 0;
-      acc.spend += Number(c.spent ?? 0);
-      acc.roas = Math.max(acc.roas, Number(c.roas ?? 0));
-      return acc;
-    },
-    { impressions: 0, clicks: 0, conversions: 0, spend: 0, roas: 0 },
-  );
+  // Aggregate portfolio ROAS as total revenue / total spend (never max/avg).
+  const totals = aggregateCampaignMetrics(campaigns);
   const ctr = totals.impressions > 0 ? (totals.clicks / totals.impressions) * 100 : 0;
 
   const kpiTrends: Array<{ metric: string; value: number | null; change: number | null; trend: "up" | "down" | "stable" | "unavailable" }> = [
@@ -650,8 +640,8 @@ router.post("/projects/:id/reports", requireActiveSubscription, async (req, res)
     { metric: "Conversions", value: totals.conversions, change: null, trend: "unavailable" },
     { metric: "Ad Spend", value: Math.round(totals.spend * 100) / 100, change: null, trend: "unavailable" },
     { metric: "CTR", value: Math.round(ctr * 100) / 100, change: null, trend: "unavailable" },
-    { metric: "ROAS", value: Math.round(totals.roas * 100) / 100, change: null, trend: "unavailable" },
-  ].filter((k) => (k.value ?? 0) > 0);
+    { metric: "ROAS", value: totals.roas, change: null, trend: "unavailable" },
+  ].filter((k) => (k.metric === "ROAS" ? totals.spend > 0 : (k.value ?? 0) > 0));
 
   const metricBlock = kpiTrends.map((k) => `${k.metric}: ${k.value}`).join(", ");
 
