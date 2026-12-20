@@ -1,13 +1,16 @@
 import { Router } from "express";
 import { eq, and } from "drizzle-orm";
 import { db } from "@workspace/db";
-import { teamMembersTable, projectsTable } from "@workspace/db";
+import { teamMembersTable, projectsTable, usersTable } from "@workspace/db";
 import { requireUserId, requireProjectOwnershipParam, requireOwnerOnly } from "../lib/authz.js";
 import { z } from "zod/v4";
 import { randomBytes } from "crypto";
 import { Resend } from "resend";
 
 const router = Router();
+
+const INVITE_EXPIRY_DAYS = 7;
+const MAX_ADDITIONAL_SEATS = 5; // one owner + five additional members
 
 router.param("id", requireProjectOwnershipParam());
 
@@ -23,7 +26,8 @@ router.get("/projects/:id/team", async (req, res): Promise<void> => {
         // exclude revoked from list shown to non-owners? No — show all so owner can re-invite
       )
     );
-  res.json({ members });
+  // Never expose invitation tokens or other private fields in listing responses.
+  res.json({ members: members.map(({ inviteToken, invitedByUserId, ...safe }) => safe) });
 });
 
 // ── Invite a team member ──────────────────────────────────────────────────────
@@ -43,7 +47,12 @@ router.post("/projects/:id/team/invite", requireOwnerOnly, async (req, res): Pro
   }
   const { email, role } = parsed.data;
 
-  // Check if already a member
+  // Seat limit: one owner + up to MAX_ADDITIONAL_SEATS additional people.
+  const activeMembers = await db
+    .select()
+    .from(teamMembersTable)
+    .where(and(eq(teamMembersTable.projectId, project.id), eq(teamMembersTable.status, "active")));
+
   const [existing] = await db
     .select()
     .from(teamMembersTable)
@@ -52,37 +61,50 @@ router.post("/projects/:id/team/invite", requireOwnerOnly, async (req, res): Pro
     res.status(409).json({ error: "This person is already an active team member." });
     return;
   }
+  if (!existing && activeMembers.length >= MAX_ADDITIONAL_SEATS) {
+    res.status(403).json({ error: `Agency plan includes one owner plus up to ${MAX_ADDITIONAL_SEATS} team members. Remove a member to invite someone new.` });
+    return;
+  }
 
   const token = randomBytes(32).toString("hex");
   const userId = requireUserId(req, res);
   if (!userId) return;
 
+  let memberId: number;
   if (existing) {
     // Resend invite (update token + reset to pending)
-    await db
+    const [updated] = await db
       .update(teamMembersTable)
       .set({ inviteToken: token, status: "pending", invitedAt: new Date(), acceptedAt: null, role, invitedByUserId: userId })
-      .where(eq(teamMembersTable.id, existing.id));
+      .where(eq(teamMembersTable.id, existing.id))
+      .returning({ id: teamMembersTable.id });
+    memberId = updated.id;
   } else {
-    await db.insert(teamMembersTable).values({
+    const [inserted] = await db.insert(teamMembersTable).values({
       projectId: project.id,
       invitedByUserId: userId,
       email,
       role,
       status: "pending",
       inviteToken: token,
-    });
+    }).returning({ id: teamMembersTable.id });
+    memberId = inserted.id;
   }
 
-  // Send invite email
+  // Persist the invitation BEFORE attempting delivery; report delivery honestly.
   const apiKey = process.env.RESEND_API_KEY;
-  if (apiKey) {
-    const resend = new Resend(apiKey);
-    const domain = (process.env.REPLIT_DOMAINS ?? "").split(",")[0]?.trim();
-    const appUrl = domain ? `https://${domain}` : "https://usegrowthforge.com";
-    const acceptUrl = `${appUrl}/team/accept?token=${token}`;
+  if (!apiKey) {
+    await db.update(teamMembersTable).set({ status: "delivery_failed" }).where(eq(teamMembersTable.id, memberId));
+    res.status(502).json({ ok: false, error: "Email delivery is not configured. The invitation was not sent." });
+    return;
+  }
 
-    await resend.emails.send({
+  const resend = new Resend(apiKey);
+  const domain = (process.env.REPLIT_DOMAINS ?? "").split(",")[0]?.trim();
+  const appUrl = domain ? `https://${domain}` : "https://usegrowthforge.com";
+  const acceptUrl = `${appUrl}/team/accept?token=${token}`;
+
+  const sendResult = await resend.emails.send({
       from: "GrowthForge AI <team@usegrowthforge.com>",
       to: [email],
       subject: `You've been invited to collaborate on ${project.name}`,
@@ -100,7 +122,12 @@ router.post("/projects/:id/team/invite", requireOwnerOnly, async (req, res): Pro
           </div>
         </div>
       `,
-    }).catch((err) => req.log?.warn({ err }, "Team invite email failed to send"));
+    }).catch((err) => ({ error: err }));
+
+  if ((sendResult as { error?: unknown })?.error) {
+    await db.update(teamMembersTable).set({ status: "delivery_failed" }).where(eq(teamMembersTable.id, memberId));
+    res.status(502).json({ ok: false, error: "Invitation email failed to send. No invitation was delivered." });
+    return;
   }
 
   res.status(201).json({ ok: true, message: `Invitation sent to ${email}` });
@@ -120,7 +147,7 @@ router.delete("/projects/:id/team/:memberId", requireOwnerOnly, async (req, res)
 
   await db
     .update(teamMembersTable)
-    .set({ status: "revoked" })
+    .set({ status: "revoked", inviteToken: null })
     .where(eq(teamMembersTable.id, memberId));
 
   res.json({ ok: true });
@@ -143,6 +170,21 @@ router.post("/team/accept", async (req, res): Promise<void> => {
   if (!member) { res.status(404).json({ error: "Invitation not found or already used." }); return; }
   if (member.status === "active") { res.json({ ok: true, projectId: member.projectId, alreadyMember: true }); return; }
   if (member.status === "revoked") { res.status(403).json({ error: "This invitation has been revoked." }); return; }
+  if (member.status === "delivery_failed") { res.status(403).json({ error: "This invitation was not delivered. Ask the owner to resend it." }); return; }
+
+  // Expiring invitations
+  const expiresAt = member.invitedAt.getTime() + INVITE_EXPIRY_DAYS * 24 * 60 * 60 * 1000;
+  if (Date.now() > expiresAt) {
+    res.status(410).json({ error: "This invitation has expired. Ask the owner to resend it." });
+    return;
+  }
+
+  // Verified recipient: authenticated email must match the invited email.
+  const [authUser] = await db.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.id, userId));
+  if (authUser?.email && member.email.trim().toLowerCase() !== authUser.email.trim().toLowerCase()) {
+    res.status(403).json({ error: "This invitation was sent to a different email address. Sign in with that address to accept." });
+    return;
+  }
 
   await db
     .update(teamMembersTable)

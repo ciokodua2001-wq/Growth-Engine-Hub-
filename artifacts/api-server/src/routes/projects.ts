@@ -14,6 +14,7 @@ import {
   emailCampaignsTable,
   adCreativesTable,
   marketingStrategyTable,
+  teamMembersTable,
 } from "@workspace/db";
 import {
   CreateProjectBody,
@@ -35,12 +36,24 @@ router.param("id", requireProjectOwnershipParam());
 router.get("/projects", async (req, res): Promise<void> => {
   const userId = requireUserId(req, res);
   if (!userId) return;
-  const projects = await db
+  const owned = await db
     .select()
     .from(projectsTable)
     .where(and(eq(projectsTable.ownerId, userId), isNull(projectsTable.deletedAt)))
     .orderBy(desc(projectsTable.createdAt));
-  res.json(projects);
+
+  // "Shared With Me": projects where the user is an active team member.
+  const sharedRows = await db
+    .select({ project: projectsTable })
+    .from(teamMembersTable)
+    .innerJoin(projectsTable, eq(teamMembersTable.projectId, projectsTable.id))
+    .where(and(eq(teamMembersTable.userId, userId), eq(teamMembersTable.status, "active"), isNull(projectsTable.deletedAt)));
+  const ownedIds = new Set(owned.map((p) => p.id));
+  const shared = sharedRows
+    .filter((r) => !ownedIds.has(r.project.id))
+    .map((r) => ({ ...r.project, isOwner: false, isShared: true }));
+
+  res.json([...owned.map((p) => ({ ...p, isOwner: true, isShared: false })), ...shared]);
 });
 
 // Plan tier ordering — higher index = higher tier
