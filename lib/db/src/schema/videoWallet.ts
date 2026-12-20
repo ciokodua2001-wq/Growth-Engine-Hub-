@@ -11,6 +11,8 @@ export const videoWalletsTable = pgTable("video_wallets", {
   totalPurchasedSeconds: integer("total_purchased_seconds").notNull().default(0),
   totalRenderedSeconds:  integer("total_rendered_seconds").notNull().default(0),
   lastResetAt:           timestamp("last_reset_at", { withTimezone: true }).notNull().defaultNow(),
+  /** Authoritative Stripe current_period_start (billing cycle), not calendar month. */
+  billingPeriodStart:    timestamp("billing_period_start", { withTimezone: true }),
   updatedAt:             timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   createdAt:             timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

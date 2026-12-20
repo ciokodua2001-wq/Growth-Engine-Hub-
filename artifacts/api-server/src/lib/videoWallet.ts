@@ -26,6 +26,12 @@ export function needsMonthlyReset(lastResetAt: Date, now: Date = new Date()): bo
   );
 }
 
+/** Authoritative billing-period reset decision (Stripe current_period_start). */
+export function shouldResetForPeriod(previous: Date | null, next: Date): boolean {
+  if (!previous) return true; // first known billing period
+  return next.getTime() > previous.getTime();
+}
+
 function toBalance(row: typeof videoWalletsTable.$inferSelect): VideoWalletBalance {
   const monthlyRemaining = Math.max(0, row.monthlyVideoSeconds - row.monthlySecondsUsed);
   return {
@@ -404,11 +410,10 @@ export async function giftVideoSeconds(
   return toBalance(updated);
 }
 
-export async function resetMonthlySecondsForUser(userId: string, plan: string): Promise<void> {
+export async function resetMonthlySecondsForUser(userId: string, plan: string, periodStart?: Date): Promise<void> {
   const monthlyAlloc  = await getMonthlySecondsByPlan(plan);
   const [existing]    = await db.select().from(videoWalletsTable).where(eq(videoWalletsTable.userId, userId));
   const now           = new Date();
-  const firstOfMonth  = new Date(now.getFullYear(), now.getMonth(), 1);
 
   if (!existing) {
     // Initial paid subscription: fresh wallet with zero consumed.
@@ -420,7 +425,8 @@ export async function resetMonthlySecondsForUser(userId: string, plan: string): 
       purchasedVideoSeconds: 0,
       totalPurchasedSeconds: 0,
       totalRenderedSeconds:  0,
-      lastResetAt:           firstOfMonth,
+      lastResetAt:           now,
+      billingPeriodStart:    periodStart ?? null,
     });
     await db.insert(videoSecondLogsTable).values({
       userId,
@@ -436,15 +442,18 @@ export async function resetMonthlySecondsForUser(userId: string, plan: string): 
     return;
   }
 
-  // Idempotent: only replenish consumed allowance when the monthly period has
-  // actually rolled over. Routine updates, duplicate webhook deliveries, metadata
-  // changes and same-period upgrades/downgrades must NOT reset consumed seconds.
-  const shouldReset = needsMonthlyReset(existing.lastResetAt, now);
+  // Authoritative billing-cycle accounting: replenish only when Stripe reports a
+  // NEW current_period_start. Calendar-month fallback only when period unknown.
+  // Duplicate / out-of-order webhooks share (or precede) the stored period and
+  // therefore never replenish consumed seconds.
+  const shouldReset = periodStart
+    ? shouldResetForPeriod(existing.billingPeriodStart, periodStart)
+    : needsMonthlyReset(existing.lastResetAt, now);
 
   if (shouldReset) {
     await db
       .update(videoWalletsTable)
-      .set({ plan, monthlyVideoSeconds: monthlyAlloc, monthlySecondsUsed: 0, lastResetAt: now, updatedAt: new Date() })
+      .set({ plan, monthlyVideoSeconds: monthlyAlloc, monthlySecondsUsed: 0, lastResetAt: now, billingPeriodStart: periodStart ?? null, updatedAt: new Date() })
       .where(eq(videoWalletsTable.userId, userId));
   } else {
     await db
@@ -467,7 +476,7 @@ export async function resetMonthlySecondsForUser(userId: string, plan: string): 
       : `Plan sync without reset (${plan} plan)`,
   });
 
-  logger.info({ userId, plan, monthlyAlloc, shouldReset }, "Video wallet synced on subscription event");
+  logger.info({ userId, plan, monthlyAlloc, shouldReset, periodStart }, "Video wallet synced on subscription event");
 }
 
 // ── Segment refinement billing ───────────────────────────────────────────────

@@ -52,6 +52,8 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     id: string;
     customer: string | { id: string };
     status: string;
+    current_period_start?: number;
+    current_period_end?: number;
     items?: { data: Array<{ price: { product: string } }> };
   };
 
@@ -123,7 +125,7 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
         .from(usersTable)
         .where(eq(usersTable.stripeCustomerId, customerId));
       if (user?.id) {
-        await resetMonthlySecondsForUser(user.id, plan);
+        await resetMonthlySecondsForUser(user.id, plan, sub.current_period_start ? new Date(sub.current_period_start * 1000) : undefined);
         logger.info({ userId: user.id, plan }, "Monthly video seconds reset on subscription event");
       }
     } catch (err) {
