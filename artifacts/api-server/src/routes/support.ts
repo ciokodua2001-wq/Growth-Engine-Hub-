@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
-import { supportTicketsTable, supportKnowledgeBaseTable, supportTicketMessagesTable, supportEmailLogTable, adminNotificationsTable, usersTable } from "@workspace/db";
-import { eq, desc, count, asc } from "drizzle-orm";
+import { supportTicketsTable, supportKnowledgeBaseTable, supportTicketMessagesTable, supportEmailLogTable, adminNotificationsTable, usersTable, videoWalletsTable, storageUsageTable } from "@workspace/db";
+import { eq, desc, count, asc, and, gte } from "drizzle-orm";
 import { Resend } from "resend";
 import { randomBytes } from "crypto";
 import { generateJsonFast } from "../lib/aiJson.js";
@@ -246,11 +246,13 @@ router.post("/support/tickets", async (req, res): Promise<void> => {
   }
 
   const reference = generateTicketReference();
-  // Deterministic critical rules override; customers can never self-assign critical.
-  const detectedCritical = detectCritical(`${subject} ${message}`);
-  const validPriority = detectedCritical
+  // Deterministic classification overrides; customers can never self-assign critical.
+  const incident = classifyIncident(`${subject} ${message}`);
+  const validPriority = incident.level === "critical"
     ? "critical"
-    : (["normal", "high"].includes(priority ?? "") ? (priority as string) : "normal");
+    : incident.level === "human"
+      ? "high"
+      : (["normal", "high"].includes(priority ?? "") ? (priority as string) : "normal");
 
   const [ticket] = await db.insert(supportTicketsTable).values({
     userId,
@@ -314,18 +316,48 @@ router.post("/support/tickets", async (req, res): Promise<void> => {
 
 // ── Deterministic critical-incident detection + AI-first question endpoint ────
 
-const CRITICAL_PATTERNS: Array<{ re: RegExp; label: string }> = [
-  { re: /duplicate charge|double.?charg|charged twice|charged again|two charges/i, label: "duplicate charge" },
-  { re: /unauthori[sz]ed (transaction|charge|purchase|payment)|fraudulent/i, label: "unauthorized transaction" },
-  { re: /account.{0,15}(compromised|hacked|breached)|stolen|suspicious login|someone else.{0,20}(login|access)/i, label: "account compromise" },
-  { re: /data (loss|lost|breach|leak)|lost (all|my) (data|files|assets|videos)/i, label: "data loss" },
-  { re: /refund|money back|chargeback/i, label: "refund request" },
-  { re: /missing.{0,20}(seconds|credits|video time)|purchased.{0,20}(seconds|credits).{0,20}missing/i, label: "missing purchased video time" },
-];
+export type IncidentLevel = "routine" | "human" | "critical";
 
+/** Intent-aware classification. Informational questions ("what is your refund
+ *  policy?") are routine; actionable requests ("I want a refund") need human
+ *  review; genuine financial/security incidents are critical. */
+export function classifyIncident(text: string): { level: IncidentLevel; reason?: string } {
+  const t = text.toLowerCase();
+  // Critical — genuine incidents (deterministic, never AI-only)
+  if (/(duplicate charge|double.?charg|charged twice|charged again|two charges|overcharged twice)/.test(t)) return { level: "critical", reason: "duplicate charge" };
+  if (/(unauthori[sz]ed (transaction|charge|purchase|payment)|fraudulent)/.test(t)) return { level: "critical", reason: "unauthorized transaction" };
+  if (/(account.{0,15}(compromised|hacked|breached)|stolen|suspicious login|someone else.{0,20}(login|access))/i.test(t)) return { level: "critical", reason: "account compromise" };
+  if (/(data (loss|lost|breach|leak)|lost (all|my) (data|files|assets|videos))/.test(t)) return { level: "critical", reason: "data loss" };
+  // Human review — actionable requests (not policy questions)
+  if (/(want|need|request|give me|i'd like|i would like|please|can i (get|have)).{0,30}refund/.test(t) || /refund (for|my|this|yesterday|the|a) /.test(t)) return { level: "human", reason: "refund request" };
+  if (/missing.{0,20}(seconds|credits|video time)|purchased.{0,20}(seconds|credits).{0,20}(missing|not|zero|gone)/.test(t)) return { level: "human", reason: "missing purchased video time" };
+  if (/(repeated|multiple|keeps?|still|again).{0,20}(fail|error|not working|broken)/.test(t)) return { level: "human", reason: "repeated generation failures" };
+  return { level: "routine" };
+}
+
+/** Back-compat: returns a non-null reason for any human/critical incident. */
 export function detectCritical(text: string): string | null {
-  for (const { re, label } of CRITICAL_PATTERNS) if (re.test(text)) return label;
-  return null;
+  const c = classifyIncident(text);
+  return c.level === "routine" ? null : (c.reason ?? c.level);
+}
+
+/** Read-only account diagnostics for authenticated support (never fabricated). */
+async function buildDiagnostics(userId: string): Promise<string> {
+  const parts: string[] = [];
+  const [user] = await db.select({ plan: usersTable.plan, status: usersTable.subscriptionStatus, periodStart: usersTable.subscriptionPeriodStart })
+    .from(usersTable).where(eq(usersTable.id, userId)).limit(1);
+  if (user) {
+    parts.push(`plan=${user.plan}`, `subscription_status=${user.status}`);
+    if (user.periodStart) parts.push(`renewal_date=${user.periodStart.toISOString().slice(0, 10)}`);
+  }
+  const [wallet] = await db.select().from(videoWalletsTable).where(eq(videoWalletsTable.userId, userId)).limit(1);
+  if (wallet) {
+    const remaining = Math.max(0, wallet.monthlyVideoSeconds - wallet.monthlySecondsUsed);
+    parts.push(`monthly_video_allowance=${wallet.monthlyVideoSeconds}s`, `remaining_monthly_video=${remaining}s`, `purchased_video_balance=${wallet.purchasedVideoSeconds}s`);
+  }
+  const [storage] = await db.select().from(storageUsageTable).where(eq(storageUsageTable.userId, userId)).limit(1);
+  if (storage) parts.push(`storage_used_bytes=${storage.usedBytes}`);
+  return parts.length ? `\n\nREAD-ONLY CUSTOMER DIAGNOSTICS (verbatim, do not invent beyond this): ${parts.join(", ")}` : "";
 }
 
 /** Dedicated AI support question — no ticket, no email for routine help.
@@ -335,25 +367,66 @@ export function detectCritical(text: string): string | null {
 router.post("/support/ai-question", async (req, res): Promise<void> => {
   const auth = getAuth(req);
   const userId = auth?.userId ?? null;
-  const { question } = req.body as { question?: string };
+  const { question, name, email } = req.body as { question?: string; name?: string; email?: string };
   if (!question?.trim()) { res.status(400).json({ error: "question is required" }); return; }
 
-  const critical = detectCritical(question);
-  if (critical) {
+  const cls = classifyIncident(question);
+
+  // Authenticated human/critical incident -> auto-create a ticket + notify + dedupe.
+  if ((cls.level === "critical" || cls.level === "human") && userId) {
+    const priority = cls.level === "critical" ? "critical" : "high";
+    const reason = cls.reason ?? cls.level;
+
+    // Dedupe: same user + same reason + still open within 24h.
+    const since = new Date(Date.now() - 24 * 3600 * 1000);
+    const [existing] = await db.select().from(supportTicketsTable)
+      .where(and(eq(supportTicketsTable.userId, userId), eq(supportTicketsTable.category, reason), gte(supportTicketsTable.createdAt, since)))
+      .orderBy(desc(supportTicketsTable.createdAt)).limit(1);
+    if (existing) {
+      res.json({ response: `A ticket for this is already open (${existing.reference}). Our team is on it — no need to open another.`, reference: existing.reference, ticketId: existing.id, critical: cls.level === "critical", alreadyOpen: true });
+      return;
+    }
+
+    const [user] = await db.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.id, userId)).limit(1);
+    const reference = generateTicketReference();
+    const customerEmail = email?.trim() || user?.email || "";
+    const [ticket] = await db.insert(supportTicketsTable).values({
+      userId, reference,
+      name: name?.trim() || "Customer",
+      email: customerEmail,
+      subject: question.trim().slice(0, 160),
+      message: question.trim(),
+      status: cls.level === "critical" ? "escalated" : "open",
+      priority,
+      category: reason,
+      escalatedAt: cls.level === "critical" ? new Date() : null,
+    }).returning();
+
+    await db.insert(supportTicketMessagesTable).values({ ticketId: ticket.id, role: "customer", body: question.trim() });
+    const diag = userId ? await buildDiagnostics(userId) : "";
+    await db.insert(supportTicketMessagesTable).values({ ticketId: ticket.id, role: "ai", body: `AI diagnostic summary — ${reason}.${diag}` });
+    await notifyOwner({ id: ticket.id, reference, subject: ticket.subject, priority, category: reason, email: customerEmail }, reason);
+
     res.json({
-      response: `I understand this is urgent (${critical}). I've flagged it for our team — please open a ticket so we can investigate right away.`,
-      critical: true, criticalReason: critical, offerEscalation: true,
+      response: cls.level === "critical"
+        ? `This is urgent — I've opened a critical support request (${reference}) and notified our team immediately.`
+        : `I've opened a support request (${reference}) for this. A human will review it.`,
+      reference, ticketId: ticket.id, critical: cls.level === "critical",
     });
     return;
   }
 
-  let context = "";
-  if (userId) {
-    const [user] = await db.select({ plan: usersTable.plan, subscriptionStatus: usersTable.subscriptionStatus })
-      .from(usersTable).where(eq(usersTable.id, userId)).limit(1);
-    if (user) context = `\n\nREAD-ONLY CUSTOMER CONTEXT (do not invent anything beyond this): plan=${user.plan}, subscription_status=${user.subscriptionStatus}`;
+  // Anonymous human/critical -> collect contact info before confirming escalation.
+  if (!userId && cls.level !== "routine") {
+    res.json({
+      response: `This needs a human. Please use Contact Support and provide your name and email so we can reach you.`,
+      offerEscalation: true, needContact: true, critical: cls.level === "critical", criticalReason: cls.reason,
+    });
+    return;
   }
 
+  // Routine -> AI answer (with read-only diagnostics for authenticated users).
+  const context = userId ? await buildDiagnostics(userId) : "";
   try {
     const result = await generateSupportResponse("Customer", "AI support question", question.trim() + context);
     res.json({ response: result.response, offerEscalation: result.escalate, escalateReason: result.escalateReason });
