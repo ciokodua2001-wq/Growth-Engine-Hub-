@@ -1,7 +1,8 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
-import { supportTicketsTable, supportKnowledgeBaseTable, supportTicketMessagesTable, supportEmailLogTable, adminNotificationsTable, usersTable, videoWalletsTable, storageUsageTable } from "@workspace/db";
+import { supportTicketsTable, supportKnowledgeBaseTable, supportTicketMessagesTable, supportEmailLogTable, adminNotificationsTable, usersTable, videoWalletsTable, storageUsageTable, conciergeRequestsTable } from "@workspace/db";
 import { eq, desc, count, asc, and, gte, sql } from "drizzle-orm";
+import cron from "node-cron";
 import { Resend } from "resend";
 import { randomBytes } from "crypto";
 import { generateJsonFast } from "../lib/aiJson.js";
@@ -61,7 +62,32 @@ async function getOwnerEmail(): Promise<string | null> {
 
 // ── Ticket reference + durable email delivery ───────────────────────────────
 
-function incidentFingerprint(text: string): string {
+/** Detect personal-onboarding intent (optional Growth/Agency concierge). */
+export function detectOnboarding(text: string): boolean {
+  return /personal onboarding|onboarding session|onboarding call|get me started|white.?glove|setup (assistance|call|session)|1-on-1 setup|one on one setup/i.test(text);
+}
+
+/** Route eligible Growth/Agency onboarding requests into the concierge workflow. */
+async function routeOnboardingToConcierge(userId: string, customerName: string, email: string): Promise<void> {
+  const [user] = await db.select({ plan: usersTable.plan }).from(usersTable).where(eq(usersTable.id, userId)).limit(1);
+  if (!user || !["growth", "agency"].includes(user.plan)) return; // trial/starter/get-going not eligible
+  const [existing] = await db.select().from(conciergeRequestsTable)
+    .where(and(eq(conciergeRequestsTable.userId, userId), eq(conciergeRequestsTable.status, "new")))
+    .limit(1);
+  if (existing) return; // already queued
+  await db.insert(conciergeRequestsTable).values({
+    userId, customerName: customerName || null, comments: "Routed from AI support (personal onboarding request)",
+    status: "new", notifiedOwnerAt: new Date(),
+  });
+  await db.insert(adminNotificationsTable).values({
+    type: "onboarding_request",
+    title: `Onboarding requested - ${customerName || email}`,
+    body: "Routed from AI support · Growth/Agency personal onboarding",
+    link: "/admin/concierge",
+  }).catch((err) => logger.warn({ err }, "Concierge: admin notification insert failed"));
+}
+
+export function incidentFingerprint(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 }
 
@@ -81,7 +107,7 @@ async function sendSupportEmail(opts: {
   html: string;
 }): Promise<void> {
   const [log] = await db.insert(supportEmailLogTable).values({
-    ticketId: opts.ticketId, kind: opts.kind, recipient: opts.recipient, status: "pending", attempts: 0,
+    ticketId: opts.ticketId ?? null, kind: opts.kind, recipient: opts.recipient, status: "pending", attempts: 0,
     subject: opts.subject, html: opts.html,
   }).returning();
   if (!resend) {
@@ -269,6 +295,11 @@ router.post("/support/tickets", async (req, res): Promise<void> => {
     priority: validPriority,
     dedupeKey: incidentFingerprint(`${subject} ${message}`),
   }).returning();
+
+  // Personal onboarding on eligible plans routes into the concierge workflow.
+  if (userId && detectOnboarding(`${subject} ${message}`)) {
+    await routeOnboardingToConcierge(userId, name.trim(), email.trim().toLowerCase()).catch((err) => logger.warn({ err }, "Concierge routing failed"));
+  }
 
   await db.insert(supportTicketMessagesTable).values({ ticketId: ticket.id, role: "customer", body: message.trim() });
 
@@ -749,6 +780,31 @@ router.post("/owner/support/retry-emails", requireOwner, async (_req, res): Prom
 
 /** Background bounded email retry — runs every 5 minutes, unref'd so it never
  *  blocks shutdown. Retries failed deliveries up to EMAIL_MAX_ATTEMPTS times. */
+/** Daily consolidated digest of ordinary (normal-priority) support requests,
+ *  sent once a day instead of immediate owner emails. */
+export async function sendDailySupportDigest(): Promise<void> {
+  const since = new Date(Date.now() - 24 * 3600 * 1000);
+  const ordinary = await db.select().from(supportTicketsTable)
+    .where(and(eq(supportTicketsTable.priority, "normal"), gte(supportTicketsTable.createdAt, since)));
+  if (ordinary.length === 0) return;
+  const ownerEmail = await getOwnerEmail();
+  if (!ownerEmail) return;
+  const rows = ordinary.map((t) => `<li><b>${t.reference ?? t.id}</b> · ${t.subject} · ${t.category} · ${t.status}</li>`).join("");
+  await sendSupportEmail({
+    ticketId: null,
+    kind: "daily_digest",
+    recipient: ownerEmail,
+    subject: `Daily support digest: ${ordinary.length} ordinary request(s)`,
+    html: `<div style="font-family:sans-serif"><h3>Daily Support Digest</h3><p>${ordinary.length} ordinary request(s) in the last 24h (no immediate email sent):</p><ul>${rows}</ul></div>`,
+  });
+}
+
+export function startSupportDailyDigest(): void {
+  cron.schedule("0 9 * * *", () => {
+    sendDailySupportDigest().catch((err) => logger.warn({ err }, "Daily support digest failed"));
+  });
+}
+
 export function startSupportEmailRetry(): void {
   setInterval(() => {
     retryFailedSupportEmails().catch((err) => logger.warn({ err }, "Support email retry sweep failed"));
