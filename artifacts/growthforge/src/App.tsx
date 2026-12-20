@@ -16,6 +16,7 @@ import AdminIntegrity from "@/pages/admin/integrity";
 import AdminAI from "@/pages/admin/ai";
 import AdminContent from "@/pages/admin/content";
 import AdminSupport from "@/pages/admin/support";
+import AdminConcierge from "@/pages/admin/concierge";
 import AdminAnalytics from "@/pages/admin/analytics";
 import AdminFeatures from "@/pages/admin/features";
 import AdminAnnouncements from "@/pages/admin/announcements";
@@ -124,6 +125,7 @@ function AppRoutes() {
       <Route path="/admin/ai" component={AdminAI} />
       <Route path="/admin/content" component={AdminContent} />
       <Route path="/admin/support" component={AdminSupport} />
+      <Route path="/admin/concierge" component={AdminConcierge} />
       <Route path="/admin/analytics" component={AdminAnalytics} />
       <Route path="/admin/features" component={AdminFeatures} />
       <Route path="/admin/announcements" component={AdminAnnouncements} />

@@ -6,7 +6,7 @@ import {
   FileText, HeadphonesIcon, BarChart2, ToggleLeft, Settings,
   Activity, Shield, Megaphone, ChevronLeft, ChevronRight,
   LogOut, Menu, Loader2, DatabaseZap, Wallet, Crown,
-  TrendingUp, Mail, BookUser,
+  TrendingUp, Mail, BookUser, ConciergeBell,
 } from "lucide-react";
 import { Logo } from "@/components/ui/logo";
 import { useIsOwner } from "@/hooks/use-is-owner";
@@ -21,6 +21,7 @@ const NAV = [
   { label: "AI Usage",      href: "/admin/ai",           icon: Brain },
   { label: "Content",       href: "/admin/content",      icon: FileText },
   { label: "Support",       href: "/admin/support",      icon: HeadphonesIcon },
+  { label: "Concierge",    href: "/admin/concierge",   icon: ConciergeBell },
   { label: "Analytics",     href: "/admin/analytics",    icon: BarChart2 },
   { label: "Feature Flags", href: "/admin/features",     icon: ToggleLeft },
   { label: "Announcements", href: "/admin/announcements",icon: Megaphone },

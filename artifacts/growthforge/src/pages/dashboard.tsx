@@ -15,6 +15,7 @@ import { Plus, Globe, Zap, ArrowRight, Loader2, X, Brain, ChevronRight, Crown, T
 import { useToast } from "@/hooks/use-toast";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { Logo } from "@/components/ui/logo";
+import ConciergeInvitation from "@/components/concierge/ConciergeInvitation";
 
 const PROJECT_SHORTCUTS = [
   { label: "Campaigns", path: "campaigns", icon: Target, color: "text-emerald-400" },
@@ -281,6 +282,8 @@ export default function DashboardPage() {
             New Project
           </motion.button>
         </div>
+
+        <ConciergeInvitation />
 
         {/* Meta reconnect banners - one per project with a broken/undecryptable token */}
         {projects && projects.length > 0 && (
