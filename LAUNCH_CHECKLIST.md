@@ -1,0 +1,75 @@
+# GrowthForge - Launch Checklist
+
+> **Deadline:** <10 hours from directive.
+> **Repo:** github-growthforge:ciokodua2001-wq/Growth-Engine-Hub-.git
+> **HEAD:** `697ea0c` (all fixes committed + pushed + deployed to DEV).
+> **Last updated:** this turn.
+
+## Status legend
+- [x] Done + verified this programme
+- [~] Partially done (backend only / no UI)
+- [ ] Not started
+- [!] Requires owner/third-party action
+
+---
+
+## 1. Subscription accounting
+- [x] Video wallet: single authoritative billing period, no calendar-month reset, row-locked idempotent reset, DB integration tests (Dec29→Jan1 no reset, Jan29 renewal once, concurrent renewals, purchased preserved, missing-period no reset).
+- [x] Plan quotas (`planLimits`): `consumeQuota`/`releaseQuota`/`getQuotaRemaining`/`getQuotaUsage` keyed to `users.subscriptionPeriodStart` (Stripe `current_period_start`), calendar month only as trial/legacy fallback.
+- [x] Webhook: sets `subscriptionPeriodStart` with out-of-order guard (older event never overwrites newer period).
+- [x] Agency seats: subscription-wide distinct-email count, Better Auth `emailVerified` required, existing-member exclusion (second project = no new seat).
+- [ ] **Owner-level seat serialization** (lock on a subscription row, not per-invitation) for two simultaneous acceptances competing for the final seat. *Current: row-lock on the individual invitation only.*
+
+## 2. Concierge onboarding
+- [~] Backend (requests, admin queue, notifications, premium activation) - committed (`baddd11`).
+- [ ] Customer interface (invitation card, request form, status).
+- [ ] Administrator interface (Concierge Requests section, badge, status/notes/history, acknowledge).
+- [ ] Owner notification recipient verification + delivery/retry/no-false-success.
+- [ ] Screenshots.
+
+## 3. White-label reporting
+- [~] DB columns + PDF footer fields (`3933d59`).
+- [ ] Customer branding settings UI (logo/name/colour/website/contact/footer + preview + save + persistence).
+- [ ] Four authenticated application-generated PDFs.
+- [ ] Screenshots.
+
+## 4. Campaign functionality
+- [ ] Transactional quota reservation (durable records + idempotent finalize/release).
+- [ ] Reporting-period accuracy (period-restrict query, lifetime vs monthly, real vs estimated).
+- [ ] Allowance preview/confirmation UI verification.
+
+## 5. Authenticated customer acceptance testing
+- [ ] Provision synthetic accounts (trial/starter/get-going/growth/agency-owner/admin/member/seat-limit/unrelated).
+- [ ] Full authenticated workflow matrix (account/billing/core/premium/social).
+- [ ] Mocked Meta + AI + email delivery.
+
+## 6. Production readiness (READ-ONLY audit - done this turn)
+- [x] Server healthy: disk 154G @ 4%, Postgres 18 running, Caddy HTTPS running.
+- [x] Services: `growthforge-dev-api`, `growthforge-prod-api`, `growthforge-ffmpeg-worker`, `caddy`, `postgresql@18`.
+- [x] Daily backups (cron): `backup-to-wasabi.sh`, `backup-prod-db.sh`, `backup-dev-db.sh`.
+- [x] Env keys present: Stripe, Stripe webhook, Resend, Google OAuth, Meta, Wasabi/object storage, Better Auth, Supabase, Grok/Kling/Fal/Wavespeed providers.
+- [!] Confirm PROD Stripe keys are **live** (not test mode).
+- [!] Confirm PROD domain + Caddy site + SSL cert (Caddyfile currently shows `dev.usegrowthforge.com`; prod domain needs confirming).
+- [!] Confirm PROD database is isolated from DEV (both API services on same host - verify `DATABASE_URL` for prod service points to a separate DB).
+- [!] Privacy Policy, Terms of Service, Refund Policy, cancellation flow - confirm live/accurate.
+- [!] Confirm scheduled background workers (publisher, concierge reminders, quota reconciliation) are enabled in PROD.
+
+## 7. Final launch preparation
+- [ ] Production deployment package.
+- [ ] Reviewed version-controlled migrations (current: `drizzle-kit push --force` - additive only, but must be captured as migration files).
+- [ ] Rollback procedure.
+- [ ] Production smoke-test checklist.
+- [x] Subscription structure verified consistent: Starter $39 / Get-Going $99 / Growth $249 / Agency $599; video 120/300/750/1800s; storage 5/15/50/150 GB.
+
+## Test suite (last full run)
+- **513 passed / 0 failed / 2 skipped** (2 skips = live AI provider benchmarks, out of scope).
+
+## Open blockers (owner/third-party)
+1. Live Stripe keys + webhook endpoint for PROD.
+2. PROD domain + SSL cert (currently dev.usegrowthforge.com confirmed).
+3. PROD DB isolation from DEV.
+4. Legal pages (Privacy/TOS/Refund) + cancellation flow live.
+5. Confirm PROD scheduled workers enabled.
+
+## Deployment history (this programme)
+`46c11bd` wallet idempotency+seats+dialogue → `a0759e2` billing period → `7c6d2c3` Instagram fixture → `4c72e77` remove calendar resets + DB tests → `f0f2bca` Better Auth seats → `697ea0c` period-keyed quotas.
