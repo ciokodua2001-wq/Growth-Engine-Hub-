@@ -7,6 +7,7 @@ import {
 import { ObjectStorageService, ObjectNotFoundError } from "../lib/objectStorage";
 import { ObjectPermission } from "../lib/objectAcl";
 import { getAuth } from "../lib/supabaseAuth.js";
+import { getStorageUsage, recomputeStorageUsage } from "../lib/storageAccounting.js";
 
 const router: IRouter = Router();
 const objectStorageService = new ObjectStorageService();
@@ -126,6 +127,44 @@ router.get("/storage/objects/*path", async (req: Request, res: Response) => {
     }
     req.log.error({ err: error }, "Error serving object");
     res.status(500).json({ error: "Failed to serve object" });
+  }
+});
+
+/**
+ * GET /storage/usage
+ * Current workspace storage accounting. Tracking is on; enforcement is off by default.
+ */
+router.get("/storage/usage", async (req: Request, res: Response) => {
+  const userId = getAuth(req)?.userId;
+  if (!userId) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+  try {
+    const usage = await getStorageUsage(userId);
+    res.json(usage);
+  } catch (error) {
+    req.log.error({ err: error }, "Error computing storage usage");
+    res.status(500).json({ error: "Failed to compute storage usage" });
+  }
+});
+
+/**
+ * POST /storage/recompute
+ * Force recomputation of the authenticated user's storage usage (DEV validation).
+ */
+router.post("/storage/recompute", async (req: Request, res: Response) => {
+  const userId = getAuth(req)?.userId;
+  if (!userId) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+  try {
+    const usedBytes = await recomputeStorageUsage(userId);
+    res.json({ usedBytes });
+  } catch (error) {
+    req.log.error({ err: error }, "Error recomputing storage usage");
+    res.status(500).json({ error: "Failed to recompute storage usage" });
   }
 });
 

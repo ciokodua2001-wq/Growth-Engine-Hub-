@@ -13,6 +13,7 @@ import { Loader2, Settings, Globe, Zap, Bot, Save, FileText, Lock } from "lucide
 import { useToast } from "@/hooks/use-toast";
 import { useState, useEffect } from "react";
 import { useCurrentUser } from "@/hooks/use-current-user";
+import { StorageIndicator } from "@/components/ui/storage-indicator";
 
 const ACCENT_PRESETS = [
   "#00E676", "#00D4FF", "#14F195", "#FF6B35",
@@ -332,6 +333,9 @@ export default function ProjectSettings() {
           <div className="flex items-center gap-3">
             <div className="text-sm font-bold capitalize text-primary bg-primary/10 border border-primary/20 px-3 py-1.5 rounded-lg">{project?.plan ?? "starter"}</div>
             <span className="text-sm text-muted-foreground">Current Plan</span>
+          </div>
+          <div className="mt-4">
+            <StorageIndicator />
           </div>
         </motion.div>
       </div>

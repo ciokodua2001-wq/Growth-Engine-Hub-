@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { StorageIndicator } from "@/components/ui/storage-indicator";
 import { useParams } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
@@ -102,6 +103,9 @@ export default function ProjectAssets() {
       <div className="mb-6">
         <h1 className="text-3xl font-black tracking-tight">Asset Library</h1>
         <p className="text-muted-foreground mt-1">Every generated and uploaded asset in this project, in one place</p>
+        <div className="mt-3 max-w-md">
+          <StorageIndicator />
+        </div>
       </div>
 
       {/* Controls */}

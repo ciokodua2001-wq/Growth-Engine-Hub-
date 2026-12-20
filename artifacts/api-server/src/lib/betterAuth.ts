@@ -115,6 +115,15 @@ export const auth = betterAuth({
     window: 60, // seconds
     max: 60, // requests per window per IP
   },
+  // Trust reverse proxies (local Caddy + the old migration proxy) so
+  // Better Auth resolves the real client IP from X-Forwarded-For
+  // instead of rate-limiting every proxied customer as one IP.
+  advanced: {
+    ipAddress: {
+      ipAddressHeaders: ["x-forwarded-for", "x-real-ip"],
+      trustedProxies: ["15.222.206.60", "127.0.0.1", "::1"],
+    },
+  },
   socialProviders: googleConfigured
     ? {
         google: {

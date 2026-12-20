@@ -11,6 +11,7 @@ import {
   SearchCheck, Users,
 } from "lucide-react";
 import { Logo } from "@/components/ui/logo";
+import { StorageIndicator } from "@/components/ui/storage-indicator";
 import { cn } from "@/lib/utils";
 
 interface NavItem {
@@ -251,7 +252,8 @@ export default function ProjectLayout({ projectId, children }: ProjectLayoutProp
 
             {/* Footer */}
             {!effectiveCollapsed && (
-              <div className="px-4 pb-3 border-t border-sidebar-border pt-2">
+              <div className="px-4 pb-3 border-t border-sidebar-border pt-2 space-y-2">
+                <StorageIndicator compact />
                 <div className="text-[10px] text-muted-foreground/50 font-mono">GrowthForge v1.0</div>
               </div>
             )}
