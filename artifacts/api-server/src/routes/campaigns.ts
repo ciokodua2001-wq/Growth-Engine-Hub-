@@ -4,7 +4,7 @@ import { db } from "@workspace/db";
 import PDFDocument from "pdfkit";
 import { PassThrough } from "stream";
 import { campaignsTable, assetsTable, reportsTable, agentMessagesTable, activityTable, competitorsTable, socialPostsTable, emailCampaignsTable, adCreativesTable, videosTable, projectsTable, contentTable, connectedAdAccountsTable, adPlatformActionsTable } from "@workspace/db";
-import { consumeQuota, releaseQuota, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
+import { consumeQuota, releaseQuota, getQuotaRemaining, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
 import { aggregateCampaignMetrics, hasVerifiedData } from "../lib/campaignMetrics.js";
 import { TRIAL_MAX_VIDEO_BATCH } from "../lib/trialLimits.js";
 import { generateJson, generateJsonFast } from "../lib/aiJson.js";
@@ -966,7 +966,11 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
 
   // Preview mode: report what WILL be consumed without reserving or generating.
   if ((req.body as Record<string, unknown>)?.preview === true) {
-    res.json({ consumption });
+    const remaining: Record<string, number> = {};
+    for (const item of consumption) {
+      remaining[item.feature] = await getQuotaRemaining(projectId, item.feature);
+    }
+    res.json({ consumption, remaining });
     return;
   }
 

@@ -696,13 +696,14 @@ const CAMPAIGN_CHANNELS = [
 ];
 
 function AICampaignBuilderModal({ projectId, onClose, onBuilt, initialGoal, initialTheme, initialChannels }: { projectId: number; onClose: () => void; onBuilt: () => void; initialGoal?: string; initialTheme?: string; initialChannels?: string[] }) {
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [goal, setGoal] = useState(initialGoal ?? "Product Launch");
   const [theme, setTheme] = useState(initialTheme ?? "");
   const [channels, setChannels] = useState<string[]>(initialChannels ?? ["social", "email", "ads"]);
   const [isBuilding, setIsBuilding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CampaignBuilderResult | null>(null);
+  const [preview, setPreview] = useState<{ consumption: Array<{ feature: string; label: string; amount: number }>; remaining: Record<string, number> } | null>(null);
 
   const toggleChannel = (c: string) => setChannels(prev => prev.includes(c) ? prev.filter(x => x !== c) : [...prev, c]);
 
@@ -725,6 +726,25 @@ function AICampaignBuilderModal({ projectId, onClose, onBuilt, initialGoal, init
       setError("Something went wrong. Try again.");
     } finally {
       setIsBuilding(false);
+    }
+  };
+
+  const handlePreview = async () => {
+    if (!theme.trim() || channels.length === 0) return;
+    setError(null);
+    try {
+      const r = await fetch(`/api/projects/${projectId}/campaigns/build`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ goal, theme, channels, preview: true }),
+      });
+      const d = await r.json() as { consumption: Array<{ feature: string; label: string; amount: number }>; remaining: Record<string, number>; error?: string };
+      if (!r.ok) { setError(d.error ?? "Failed to preview campaign"); return; }
+      setPreview(d);
+      setStep(4);
+    } catch {
+      setError("Something went wrong. Try again.");
     }
   };
 
@@ -804,6 +824,36 @@ function AICampaignBuilderModal({ projectId, onClose, onBuilt, initialGoal, init
             </div>
           )}
 
+          {step === 4 && preview && (
+            <div className="space-y-3">
+              <div>
+                <p className="text-sm font-bold">Confirm Campaign Build</p>
+                <p className="text-xs text-muted-foreground mt-0.5">This will generate coordinated content and deduct the following from your monthly allowances.</p>
+              </div>
+              <div className="space-y-2">
+                {preview.consumption.map(item => {
+                  const after = Math.max(0, (preview.remaining[item.feature] ?? 0) - item.amount);
+                  return (
+                    <div key={item.feature} className="flex items-center justify-between p-3 rounded-xl bg-secondary/50 border border-border">
+                      <div>
+                        <p className="text-sm font-bold">{item.label}</p>
+                        <p className="text-xs text-muted-foreground">Generates {item.amount}</p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-xs text-muted-foreground">-{item.amount}</p>
+                        <p className="text-xs font-semibold">{after} remaining</p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Channels: {channels.map(ch => ch === "social" ? "Social Posts" : ch === "email" ? "Email Campaign" : "Ad Creatives").join(", ")}
+              </p>
+              {error && <p className="text-xs text-red-400">{error}</p>}
+            </div>
+          )}
+
           {step === 3 && result && (
             <div className="space-y-3">
               <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
@@ -859,9 +909,20 @@ function AICampaignBuilderModal({ projectId, onClose, onBuilt, initialGoal, init
               <button onClick={() => setStep(1)} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors">
                 <ChevronLeft className="h-4 w-4" /> Back
               </button>
-              <button onClick={handleBuild} disabled={channels.length === 0 || isBuilding}
+              <button onClick={handlePreview} disabled={channels.length === 0 || isBuilding}
                 className="flex items-center gap-2 bg-primary hover:bg-primary/90 disabled:opacity-50 text-primary-foreground font-bold px-5 py-2.5 rounded-xl text-sm transition-colors">
-                {isBuilding ? <><Loader2 className="h-4 w-4 animate-spin" /> Building...</> : <><Wand2 className="h-4 w-4" /> Build Campaign</>}
+                <Wand2 className="h-4 w-4" /> Review & Confirm
+              </button>
+            </>
+          )}
+          {step === 4 && (
+            <>
+              <button onClick={() => setStep(2)} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors">
+                <ChevronLeft className="h-4 w-4" /> Back
+              </button>
+              <button onClick={handleBuild} disabled={isBuilding}
+                className="flex items-center gap-2 bg-primary hover:bg-primary/90 disabled:opacity-50 text-primary-foreground font-bold px-5 py-2.5 rounded-xl text-sm transition-colors">
+                {isBuilding ? <><Loader2 className="h-4 w-4 animate-spin" /> Generating...</> : <><Wand2 className="h-4 w-4" /> Confirm & Generate</>}
               </button>
             </>
           )}
