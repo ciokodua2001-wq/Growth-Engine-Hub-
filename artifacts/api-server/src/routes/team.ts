@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { eq, and, ne } from "drizzle-orm";
+import { eq, and, ne, sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { teamMembersTable, projectsTable, usersTable, user as betterAuthUser } from "@workspace/db";
 import { requireUserId, requireProjectOwnershipParam, requireOwnerOnly } from "../lib/authz.js";
@@ -214,6 +214,12 @@ router.post("/team/accept", async (req, res): Promise<void> => {
   let accepted = false;
   let seatError: string | null = null;
   await db.transaction(async (tx) => {
+    // Serialize concurrent acceptances for the same owner's subscription. Locking
+    // the individual invitation row is not enough: two different invitations
+    // racing simultaneously each lock their own row and can both pass the
+    // subscription-wide seat count below. An owner-scoped advisory lock makes
+    // the final-seat race impossible.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${"agency-seat:" + project!.ownerId}))`);
     const [locked] = await tx.select().from(teamMembersTable).where(eq(teamMembersTable.id, member.id)).for("update");
     if (!locked || locked.status !== "pending" || !locked.inviteToken) return;
 

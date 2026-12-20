@@ -43,6 +43,13 @@
       "when": 1792551403876,
       "tag": "0005_numerous_fenris",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797803722120,
+      "tag": "0006_stormy_hawkeye",
+      "breakpoints": true
     }
   ]
 }
