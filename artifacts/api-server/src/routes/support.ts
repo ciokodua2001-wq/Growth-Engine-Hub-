@@ -6,6 +6,7 @@ import { Resend } from "resend";
 import { randomBytes } from "crypto";
 import { generateJsonFast } from "../lib/aiJson.js";
 import { getAuth } from "../lib/supabaseAuth.js";
+import { DEFAULT_SUPPORT_KNOWLEDGE } from "../lib/supportKnowledge.js";
 import { logger } from "../lib/logger.js";
 import { requireOwner } from "./owner.js";
 
@@ -28,7 +29,7 @@ async function getKnowledgeBase(): Promise<string> {
   }
   try {
     const [row] = await db.select().from(supportKnowledgeBaseTable).limit(1);
-    let content = row?.content ?? "";
+    let content = row?.content?.trim() ? row.content : DEFAULT_SUPPORT_KNOWLEDGE;
     if (content.length > KB_MAX_CHARS) {
       content = content.slice(0, KB_MAX_CHARS) + "\n[Knowledge base truncated due to length limit]";
     }
@@ -281,7 +282,7 @@ router.post("/support/tickets", async (req, res): Promise<void> => {
     .where(eq(supportTicketsTable.id, ticket.id));
 
   if (aiResult.response?.trim()) {
-    await db.insert(supportTicketMessagesTable).values({ ticketId: ticket.id, role: "admin", body: aiResult.response });
+    await db.insert(supportTicketMessagesTable).values({ ticketId: ticket.id, role: "ai", body: aiResult.response });
   }
 
   await sendSupportEmail({
@@ -459,14 +460,13 @@ router.post("/owner/support/tickets/:id/escalate", requireOwner, async (req, res
       .set({ status: "escalated", escalatedAt: new Date(), updatedAt: new Date() })
       .where(eq(supportTicketsTable.id, id));
 
-    if (resend) {
-      resend.emails.send({
-        from: SUPPORT_FROM,
-        to: ESCALATION_EMAIL,
-        subject: `🚨 Manually escalated: ${ticket.subject}`,
-        html: escalationEmailHtml(ticket.name, ticket.email, ticket.subject, ticket.message, ticket.aiResponse ?? "(no AI response)", "Manually escalated by admin"),
-      }).catch(() => {});
-    }
+    await sendSupportEmail({
+      ticketId: id,
+      kind: "escalation",
+      recipient: ESCALATION_EMAIL,
+      subject: `🚨 Manually escalated: ${ticket.subject}`,
+      html: escalationEmailHtml(ticket.name, ticket.email, ticket.subject, ticket.message, ticket.aiResponse ?? "(no AI response)", "Manually escalated by admin"),
+    });
 
     res.json({ success: true });
   } catch (err) {
@@ -532,6 +532,53 @@ router.put("/owner/support/knowledge-base", requireOwner, async (req, res): Prom
     });
   } catch (err) {
     res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// ── Durable email retry (bounded, idempotent) ────────────────────────────────
+
+const EMAIL_MAX_ATTEMPTS = 5;
+
+export async function retryFailedSupportEmails(): Promise<number> {
+  if (!resend) return 0;
+  const pending = await db
+    .select()
+    .from(supportEmailLogTable)
+    .where(eq(supportEmailLogTable.status, "failed"));
+  let retried = 0;
+  for (const log of pending) {
+    if (log.attempts >= EMAIL_MAX_ATTEMPTS) continue;
+    const [ticket] = log.ticketId
+      ? await db.select({ subject: supportTicketsTable.subject, name: supportTicketsTable.name, email: supportTicketsTable.email }).from(supportTicketsTable).where(eq(supportTicketsTable.id, log.ticketId)).limit(1)
+      : [];
+    try {
+      const subject = ticket?.subject ?? "GrowthForge Support";
+      const body = log.kind === "customer_reply"
+        ? supportEmailHtml(ticket?.name.split(" ")[0] ?? "there", "This is a follow-up from GrowthForge Support.", subject)
+        : `<div style="font-family:sans-serif"><p>Support notification for ticket #${log.ticketId ?? "—"}.</p></div>`;
+      const out = await resend.emails.send({ from: SUPPORT_FROM, to: log.recipient, subject, html: body });
+      if (out.error) throw new Error(out.error.message ?? "resend error");
+      await db.update(supportEmailLogTable)
+        .set({ status: "sent", sentAt: new Date(), attempts: log.attempts + 1, lastError: null })
+        .where(eq(supportEmailLogTable.id, log.id));
+      retried++;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await db.update(supportEmailLogTable)
+        .set({ attempts: log.attempts + 1, lastError: msg })
+        .where(eq(supportEmailLogTable.id, log.id));
+    }
+  }
+  return retried;
+}
+
+router.post("/owner/support/retry-emails", requireOwner, async (_req, res): Promise<void> => {
+  try {
+    const retried = await retryFailedSupportEmails();
+    res.json({ retried });
+  } catch (err) {
+    logger.warn({ err }, "Support email retry failed");
+    res.status(500).json({ error: "Retry failed" });
   }
 });
 

@@ -110,7 +110,7 @@ export type InsertSupportTicket = typeof supportTicketsTable.$inferInsert;
 export const supportTicketMessagesTable = pgTable("support_ticket_messages", {
   id: serial("id").primaryKey(),
   ticketId: integer("ticket_id").notNull().references(() => supportTicketsTable.id, { onDelete: "cascade" }),
-  /** 'customer' | 'admin' */
+  /** 'customer' | 'ai' | 'admin' */
   role: text("role").notNull(),
   body: text("body").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
