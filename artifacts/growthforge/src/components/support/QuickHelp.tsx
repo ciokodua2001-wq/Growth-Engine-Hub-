@@ -52,11 +52,30 @@ export function QuickHelp({ open, onOpenChange }: { open: boolean; onOpenChange:
   const [form, setForm] = useState({ name: "", email: "", subject: "", message: "" });
   const [done, setDone] = useState<string | null>(null);
 
+  const section = useMemo(() => {
+    const path = typeof window !== "undefined" ? window.location.pathname.toLowerCase() : "";
+    if (path.includes("video")) return "Commercial Video Studio";
+    if (path.includes("image")) return "Creative Image Studio";
+    if (path.includes("asset")) return "Asset Library";
+    if (path.includes("billing") || path.includes("plan") || path.includes("settings") || path.includes("wallet")) return "Billing & subscriptions";
+    if (path.includes("campaign")) return "Campaign Builder";
+    if (path.includes("calendar") || path.includes("social") || path.includes("schedul")) return "Social scheduling";
+    if (path.includes("agency") || path.includes("team") || path.includes("white")) return "Agency team management";
+    if (path.includes("seo")) return "SEO";
+    return "";
+  }, []);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return ARTICLES;
-    return ARTICLES.filter((a) => (a.title + a.section + a.body).toLowerCase().includes(q));
-  }, [query]);
+    const base = q ? ARTICLES.filter((a) => (a.title + a.section + a.body).toLowerCase().includes(q)) : ARTICLES;
+    if (!section) return base;
+    // Context-sensitive: relevant-section articles first.
+    return [...base].sort((a, b) => {
+      const am = a.section === section ? 0 : 1;
+      const bm = b.section === section ? 0 : 1;
+      return am - bm;
+    });
+  }, [query, section]);
 
   useEffect(() => {
     if (!open) return;
@@ -80,17 +99,21 @@ export function QuickHelp({ open, onOpenChange }: { open: boolean; onOpenChange:
     } catch { setThread([]); }
   }
 
+  const [offerEscalation, setOfferEscalation] = useState(false);
+
   async function askAi() {
     if (!aiInput.trim()) return;
-    setBusy(true); setAiReply(null);
+    setBusy(true); setAiReply(null); setOfferEscalation(false);
     try {
-      const { aiResponse } = await apiFetch<{ aiResponse: string; reference: string; escalated: boolean }>(`${API}/support/tickets`, {
-        method: "POST", body: JSON.stringify({ name: "Customer", email: "", subject: "AI support question", message: aiInput.trim() }),
+      const r = await apiFetch<{ response: string; offerEscalation?: boolean; critical?: boolean }>(`${API}/support/ai-question`, {
+        method: "POST", body: JSON.stringify({ question: aiInput.trim() }),
       });
-      setAiReply(aiResponse);
+      setAiReply(r.response);
+      setOfferEscalation(!!r.offerEscalation);
       setAiInput("");
-    } catch (e) {
+    } catch {
       setAiReply("I couldn't reach the assistant right now. Please use Contact Support and a human will help you.");
+      setOfferEscalation(true);
     } finally { setBusy(false); }
   }
 
@@ -159,6 +182,11 @@ export function QuickHelp({ open, onOpenChange }: { open: boolean; onOpenChange:
                   placeholder="e.g. How much video time do I get on Growth?" className="flex-1 rounded-lg bg-white/5 border border-white/10 px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#00E676]/50" />
                 <Button onClick={askAi} disabled={busy || !aiInput.trim()} className="bg-[#00E676] text-[#040B14] hover:bg-[#00e676]/90">{busy ? "..." : "Ask"}</Button>
               </div>
+              {offerEscalation && (
+                <button onClick={() => setTab("contact")} className="w-full rounded-lg bg-red-500/15 border border-red-500/30 px-3 py-2 text-sm font-medium text-red-200 hover:bg-red-500/25">
+                  Escalate to a human →
+                </button>
+              )}
               <p className="text-xs text-slate-500">Need a person? Go to <button onClick={() => setTab("contact")} className="text-[#00E676] underline">Contact</button>.</p>
             </div>
           )}
