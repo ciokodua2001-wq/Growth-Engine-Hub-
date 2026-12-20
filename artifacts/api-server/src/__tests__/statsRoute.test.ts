@@ -186,6 +186,7 @@ const BASE_IG_POST = {
   statsComments: null,
   statsReach: null,
   statsUpdatedAt: null,
+  imageUrl: "https://example.com/test.jpg",
 };
 
 const BASE_FB_POST = {
