@@ -205,19 +205,24 @@ export async function runTextModel<T>(params: {
     }
     const wsRates = getWavespeedCostRates();
     const maxTokens = params.maxTokens ?? 8192;
-    trialReservedUsd = maxTokens * (wsRates.costPerInputToken + wsRates.costPerOutputToken);
+    // Independently bounded input and output token costs: input estimated from
+    // the actual (enriched) prompt bytes with a conservative chars-per-token
+    // ratio, output bounded by the explicit maxTokens cap.
+    const inputTokensEst = Math.ceil((transportParams.system.length + transportParams.prompt.length) / 3.5) + 32;
+    const outputTokensEst = maxTokens;
+    trialReservedUsd = inputTokensEst * wsRates.costPerInputToken + outputTokensEst * wsRates.costPerOutputToken;
     await reserveTrialTextSpend(params.userId, trialReservedUsd);
   }
 
   try {
     const outcome = await runTextModelInner<T>(params, chain, transportParams);
     if (isTrial && params.userId) {
-      await reconcileTrialTextSpend(params.userId, trialReservedUsd, outcome.costUsd).catch(() => {});
+      await reconcileTrialTextSpend(params.userId, trialReservedUsd, outcome.costUsd).catch((err) => console.error("[trial-budget] reconcile failed", err));
     }
     return outcome;
   } catch (err) {
     if (isTrial && params.userId && trialReservedUsd > 0) {
-      await releaseTrialTextSpend(params.userId, trialReservedUsd).catch(() => {});
+      await releaseTrialTextSpend(params.userId, trialReservedUsd).catch((err) => console.error("[trial-budget] release failed", err));
     }
     throw err;
   }

@@ -71,6 +71,17 @@ export function resolveTextProviderChainForPlan(plan: string | null | undefined)
  * than falling back to an expensive production model. Default 0 = ceiling
  * enforcement disabled ONLY until the operator sets a real figure.
  */
+export function getTrialExpenditureTargetUsd(): number {
+  const raw = Number(process.env.TRIAL_TEXT_EXPENDITURE_TARGET_USD ?? "0.09");
+  return Number.isFinite(raw) && raw >= 0 ? raw : 0.09;
+}
+
+export function getTrialSoftThresholdUsd(): number {
+  const raw = Number(process.env.TRIAL_TEXT_SOFT_THRESHOLD_USD ?? "0.11");
+  return Number.isFinite(raw) && raw >= 0 ? raw : 0.11;
+}
+
+/** Absolute hard ceiling — blocking reservation beyond this fails closed. */
 export function getTrialExpenditureCeilingUsd(): number {
   const raw = Number(process.env.TRIAL_TEXT_EXPENDITURE_CEILING_USD ?? "0.14");
   return Number.isFinite(raw) && raw >= 0 ? raw : 0.14;
