@@ -142,8 +142,18 @@ export async function getBusyIntervals(start: Date, end: Date): Promise<{ start:
     }),
   });
   if (!res.ok) throw new Error(`Google freeBusy failed: ${res.status}`);
-  const data = (await res.json()) as { calendars: Record<string, { busy: { start: string; end: string }[] }> };
-  const cal = Object.values(data.calendars ?? {})[0];
+  const data = (await res.json()) as {
+    calendars?: Record<string, { busy?: { start: string; end: string }[]; errors?: { reason: string }[] }>;
+  };
+  // A 200 response can still carry calendar-specific errors. Missing calendar
+  // data or an error entry is a provider failure, NOT "no busy time".
+  if (!data.calendars || Object.keys(data.calendars).length === 0) {
+    throw new Error("Google freeBusy returned no calendar data (provider error).");
+  }
+  const cal = Object.values(data.calendars)[0];
+  if (cal?.errors?.length) {
+    throw new Error(`Google freeBusy error: ${cal.errors[0]?.reason ?? "unknown"}`);
+  }
   return cal?.busy ?? [];
 }
 

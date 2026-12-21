@@ -1,6 +1,6 @@
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import { db } from "@workspace/db";
-import { conciergeRequestsTable, adminNotificationsTable, usersTable, onboardingPreferencesTable, onboardingAuditLogTable } from "@workspace/db";
+import { conciergeRequestsTable, adminNotificationsTable, usersTable, onboardingPreferencesTable, onboardingAuditLogTable, onboardingAvailabilityTable } from "@workspace/db";
 import { eq, desc, and, lt, isNull, count } from "drizzle-orm";
 import { z } from "zod/v4";
 import { Resend } from "resend";
@@ -264,7 +264,8 @@ router.post("/admin/concierge/:id/status", requireAdmin, async (req, res): Promi
 router.post("/admin/concierge/:id/acknowledge", requireAdmin, async (req, res): Promise<void> => {
   const id = parseInt(String(req.params.id ?? ""), 10);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
-  await db.update(conciergeRequestsTable).set({ status: "acknowledged", acknowledgedAt: new Date() }).where(eq(conciergeRequestsTable.id, id));
+  // Mark the request as seen without mutating the lifecycle status.
+  await db.update(conciergeRequestsTable).set({ acknowledgedAt: new Date() }).where(eq(conciergeRequestsTable.id, id));
   res.json({ ok: true });
 });
 
@@ -305,6 +306,129 @@ router.post("/admin/notifications/:id/read", requireAdmin, async (req, res): Pro
 export default router;
 
 // ── 24h unacknowledged reminder ───────────────────────────────────────────────
+// ── Onboarding availability (admin) ──────────────────────────────────────────
+const AVAILABILITY_DEFAULTS = {
+  adminTimezone: "America/Edmonton", weekdays: "2,3,4", startTime: "10:00",
+  endTime: "14:00", bufferMinutes: 15, minNoticeHours: 24, maxAdvanceDays: 14,
+  maxPerDay: 3, maxPerWeek: 9, paused: false, vacationMode: false,
+  pausedMessage: "", blockedDates: "[]", autoConfirm: false,
+};
+
+async function getAvailability() {
+  const [row] = await db.select().from(onboardingAvailabilityTable).limit(1);
+  return row ?? AVAILABILITY_DEFAULTS;
+}
+
+router.get("/admin/onboarding/availability", requireAdmin, async (_req, res): Promise<void> => {
+  res.json(await getAvailability());
+});
+
+router.post("/admin/onboarding/availability", requireAdmin, async (req, res): Promise<void> => {
+  const schema = z.object({
+    adminTimezone: z.string().optional(),
+    weekdays: z.string().optional(),
+    startTime: z.string().optional(),
+    endTime: z.string().optional(),
+    bufferMinutes: z.number().int().min(0).max(120).optional(),
+    minNoticeHours: z.number().int().min(0).max(168).optional(),
+    maxAdvanceDays: z.number().int().min(1).max(90).optional(),
+    maxPerDay: z.number().int().min(1).max(20).optional(),
+    maxPerWeek: z.number().int().min(1).max(100).optional(),
+    paused: z.boolean().optional(),
+    vacationMode: z.boolean().optional(),
+    pausedMessage: z.string().max(300).optional(),
+    blockedDates: z.string().optional(),
+    autoConfirm: z.boolean().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  const data = parsed.data as Record<string, unknown>;
+  const [existing] = await db.select().from(onboardingAvailabilityTable).limit(1);
+  if (existing) {
+    await db.update(onboardingAvailabilityTable).set({ ...data, updatedAt: new Date() }).where(eq(onboardingAvailabilityTable.id, existing.id));
+  } else {
+    await db.insert(onboardingAvailabilityTable).values({ id: 1, ...data } as never);
+  }
+  res.json({ ok: true });
+});
+
+// ── Customer availability: compute slots from admin config + Google free/busy ─
+function tzOffsetMinutes(timeZone: string, date: Date): number {
+  try {
+    const fmt = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "shortOffset" });
+    const part = fmt.formatToParts(date).find((p) => p.type === "timeZoneName")?.value ?? "";
+    const m = part.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/);
+    if (!m) return 0;
+    const sign = m[1] === "-" ? -1 : 1;
+    return sign * (parseInt(m[2], 10) * 60 + parseInt(m[3] ?? "0", 10));
+  } catch {
+    return 0;
+  }
+}
+
+router.get("/concierge/availability", async (req, res): Promise<void> => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+  const schema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), durationMinutes: z.coerce.number().int().min(15).max(120).default(30) });
+  const parsed = schema.safeParse(req.query);
+  if (!parsed.success) { res.status(400).json({ error: "date (YYYY-MM-DD) required" }); return; }
+
+  const av = await getAvailability();
+  const blocked = (() => { try { return JSON.parse(av.blockedDates || "[]") as string[]; } catch { return []; } })();
+  if (av.paused || av.vacationMode) {
+    res.json({ slots: [], reason: av.pausedMessage || "Onboarding bookings are currently paused." });
+    return;
+  }
+  if (blocked.includes(parsed.data.date)) { res.json({ slots: [], reason: "This date is unavailable." }); return; }
+
+  const day = new Date(`${parsed.data.date}T00:00:00Z`).getUTCDay(); // weekday of the date
+  const weekdays = (av.weekdays || "2,3,4").split(",").map(Number);
+  if (!weekdays.includes(day)) { res.json({ slots: [], reason: "No availability on this day." }); return; }
+
+  const now = Date.now();
+  const minStart = now + (av.minNoticeHours ?? 24) * 3600_000;
+  const maxStart = now + (av.maxAdvanceDays ?? 14) * 24 * 3600_000;
+
+  const offset = tzOffsetMinutes(av.adminTimezone ?? "America/Edmonton", new Date(`${parsed.data.date}T12:00:00Z`));
+  const [sh, sm] = (av.startTime ?? "10:00").split(":").map(Number);
+  const [eh, em] = (av.endTime ?? "14:00").split(":").map(Number);
+  const duration = parsed.data.durationMinutes;
+  const buffer = av.bufferMinutes ?? 15;
+  const step = duration + buffer;
+  const slots: { start: string; end: string; localTime: string }[] = [];
+  const dayStartUtc = Date.UTC(new Date(`${parsed.data.date}T00:00:00Z`).getUTCFullYear(), new Date(`${parsed.data.date}T00:00:00Z`).getUTCMonth(), new Date(`${parsed.data.date}T00:00:00Z`).getUTCDate());
+  for (let t = sh * 60 + sm; t + duration <= eh * 60 + em; t += step) {
+    const startMs = dayStartUtc + (t - offset) * 60_000;
+    if (startMs < minStart || startMs > maxStart) continue;
+    slots.push({
+      start: new Date(startMs).toISOString(),
+      end: new Date(startMs + duration * 60_000).toISOString(),
+      localTime: `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`,
+    });
+  }
+
+  // Remove slots conflicting with Google Calendar busy periods.
+  const conn = await getConnection();
+  if (conn?.refreshTokenEnc && conn.status === "connected") {
+    try {
+      const dayStart = new Date(dayStartUtc);
+      const dayEnd = new Date(dayStartUtc + 24 * 3600_000);
+      const busy = await getBusyIntervals(dayStart, dayEnd);
+      const free = slots.filter((s) => {
+        const ss = new Date(s.start).getTime(), se = new Date(s.end).getTime();
+        return !busy.some((b) => new Date(b.start).getTime() < se && new Date(b.end).getTime() > ss);
+      });
+      res.json({ slots: free, timeZone: av.adminTimezone });
+      return;
+    } catch (err) {
+      // Provider error must NOT look like "everything free".
+      res.status(502).json({ error: `Availability unavailable: ${(err as Error).message}` });
+      return;
+    }
+  }
+  res.json({ slots, timeZone: av.adminTimezone });
+});
+
 export function startConciergeReminder(): void {
   const check = async () => {
     try {

@@ -36,14 +36,17 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-const STATUS_OPTIONS = ["new", "acknowledged", "scheduled", "in_progress", "completed", "cancelled"] as const;
+// Authoritative onboarding lifecycle statuses (shared with the backend).
+const STATUS_OPTIONS = ["requested", "awaiting_confirmation", "confirmed", "reschedule_requested", "completed", "cancelled", "no_show", "action_required"] as const;
 const STATUS_COLOR: Record<string, string> = {
-  new: "bg-blue-500/15 text-blue-400 border-blue-500/25",
-  acknowledged: "bg-amber-500/15 text-amber-400 border-amber-500/25",
-  scheduled: "bg-cyan-500/15 text-cyan-400 border-cyan-500/25",
-  in_progress: "bg-purple-500/15 text-purple-400 border-purple-500/25",
+  requested: "bg-blue-500/15 text-blue-400 border-blue-500/25",
+  awaiting_confirmation: "bg-amber-500/15 text-amber-400 border-amber-500/25",
+  confirmed: "bg-cyan-500/15 text-cyan-400 border-cyan-500/25",
+  reschedule_requested: "bg-purple-500/15 text-purple-400 border-purple-500/25",
   completed: "bg-emerald-500/15 text-emerald-400 border-emerald-500/25",
   cancelled: "bg-white/10 text-white/50 border-white/15",
+  no_show: "bg-red-500/15 text-red-400 border-red-500/25",
+  action_required: "bg-orange-500/15 text-orange-400 border-orange-500/25",
 };
 
 function timeAgo(iso: string): string {
@@ -68,13 +71,8 @@ function RequestRow({ req }: { req: ConciergeRequest }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["concierge"] }),
   });
 
-  const acknowledge = useMutation({
-    mutationFn: () => apiFetch<{ ok: boolean }>(`/api/admin/concierge/${req.id}/acknowledge`, { method: "POST", body: JSON.stringify({}) }),
-    onSuccess: () => { setStatus("acknowledged"); qc.invalidateQueries({ queryKey: ["concierge"] }); },
-  });
-
   const identity = req.businessName || req.customerName || "A customer";
-  const overdue = req.status === "new" && Date.now() - new Date(req.createdAt).getTime() > 24 * 3600 * 1000 && !req.remindedAt;
+  const overdue = req.status === "requested" && Date.now() - new Date(req.createdAt).getTime() > 24 * 3600 * 1000 && !req.remindedAt;
 
   return (
     <div className="border border-white/8 rounded-xl overflow-hidden" style={{ background: "rgba(255,255,255,0.015)" }}>
@@ -127,12 +125,6 @@ function RequestRow({ req }: { req: ConciergeRequest }) {
               style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)" }}>
               {STATUS_OPTIONS.map(s => <option key={s} value={s} className="text-black">{s.replace("_", " ")}</option>)}
             </select>
-            {req.status !== "acknowledged" && req.status !== "completed" && (
-              <button onClick={() => acknowledge.mutate()} disabled={acknowledge.isPending}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold bg-[#00E676] text-black disabled:opacity-50">
-                {acknowledge.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <BadgeCheck className="h-3 w-3" />} Acknowledge
-              </button>
-            )}
             {req.acknowledgedAt && (
               <span className="text-[10px] text-white/30 flex items-center gap-1"><CheckCircle2 className="h-3 w-3" /> Ack {new Date(req.acknowledgedAt).toLocaleString()}</span>
             )}
@@ -203,7 +195,7 @@ export default function AdminConcierge() {
         <div className="flex items-center justify-between">
           <div>
             <h1 className="text-2xl font-black text-white tracking-tight flex items-center gap-2">
-              Concierge Requests
+              Concierge & Onboarding
               {unread > 0 && <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-red-500 text-white">{unread}</span>}
             </h1>
             <p className="text-white/40 text-sm mt-0.5">Personal onboarding requests from Growth & Agency customers</p>
