@@ -61,10 +61,11 @@
 - [ ] Screenshots.
 
 ## 3. White-label reporting
-- [~] DB columns + PDF footer fields (`3933d59`).
-- [ ] Customer branding settings UI (logo/name/colour/website/contact/footer + preview + save + persistence).
-- [ ] Four authenticated application-generated PDFs.
-- [ ] Screenshots.
+- [x] DB columns + branding API (GET/PUT, server-enforced Growth/Agency, owner-only write, nullable reset) + settings UI (all fields + logo upload/URL + preview + save/reset).
+- [x] Shared PDF branding component (`reportBranding`/`reportPdf`/`reportLogo`) + logo upload endpoints (presigned PUT + confirm, internal /objects/ refs accepted).
+- [x] Four PDF routes: Website Analysis, Competitor, Strategy, Campaign — all wired to the shared branding resolver.
+- [ ] OPEN acceptance: project-specific uploaded-object ownership; actual logo upload + persistence E2E; four downloadable branded PDFs; visual inspection of every page; ordinary-customer entitlement (Growth/Agency/Starter/Get-Going/Trial/unrelated); branding isolation across projects.
+- [ ] Screenshots (settings + logo preview + download controls).
 
 ## 4. Campaign functionality
 - [ ] Transactional quota reservation (durable records + idempotent finalize/release).
@@ -97,7 +98,8 @@
 ## Video enhancements (this turn)
 - [x] `getActiveVideoProvider` default → `minimax` (approved MiniMax H3 Lite / WaveSpeed); no silent fallback to another paid vendor on missing/invalid config.
 - [x] `minimaxRenderer.ts` confirmed `MINIMAX_RESOLUTION = "768p"` (generation). Final FFMPEG assembly targets standard 1080p containers (upscale) — generation res is 768p, not misrepresented.
-- [x] CREDIT_BUNDLES → Quick Boost(60/$10), Starter Boost(120/$19/−5%), Creator Pack(300/$45/−10%·recommended), Business Pack(600/$85/−15%), Agency Pack(1200/$160/−20%·best value). Backend + `getBundleBySeconds` + tests. *Frontend pack UI + low-balance notification + "Add Video Time" CTA still pending.*
+- [x] CREDIT_BUNDLES → Quick Boost(60/$10), Starter Boost(120/$19/−5%), Creator Pack(300/$45/−10%·recommended), Business Pack(600/$85/−15%), Agency Pack(1200/$160/−20%·best value). Backend + `getBundleBySeconds` + tests.
+- [x] Video wallet widget: balance (monthly/purchased/total), progress bar, low-balance warning, estimated capacity, authoritative renewal date (billingPeriodStart), purchase history, "Add Video Time" modal with Recommended/Best-Value badges + one-time disclosure + Stripe checkout + success/cancel return handling with auto-refresh.
 - [~] Blueprint-allowance vs purchased-seconds reconciliation: still pending (item 4).
 - [x] Presenter eye-contact direction: spokespersons hold direct camera eye contact during customer-facing dialogue; two-character scenes stay off-camera.
 - [x] Cost-protection (video): reserved-seconds reconciliation + duplicate/concurrent/cross-account payment protection verified in billingIntegrity tests.
