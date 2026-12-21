@@ -26,6 +26,7 @@
 - [x] Concierge backend: server-side entitlements (growth=30m/agency=45m, one COMPLETED session, never replenished/multiplied, duplicate-active guard), GF-ONB-YYYY-XXXXXX reference, lifecycle statuses, owner availability defaults, audit log + grant-session override, cross-device preferences. 5 entitlement tests. Migration 0007.
 - [x] Customer interface: optional onboarding invitation + request form + history (verified live). *Premium scheduling modal/calendar/ICS/Meet link UI + server-side preference wiring still pending.*
 - [x] Administrator interface: /admin/concierge with unread badge, active/total stats, status management, private notes, acknowledge, overdue flag — verified live in DEV.
+- [x] Google Calendar & Meet integration (Phase 6): admin-only OAuth (status/authorize/callback/disconnect/availability), AES-256-GCM encrypted token storage, auto-refresh, free/busy checks, unique Meet links, event cancel/reschedule, admin Connect card. Awaiting owner OAuth credentials + Google Cloud config (see docs/GOOGLE_CALENDAR_SETUP.md).
 - [ ] Owner notification recipient verification + delivery/retry/no-false-success.
 - [ ] Screenshots.
 
