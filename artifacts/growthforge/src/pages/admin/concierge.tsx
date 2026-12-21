@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ConciergeBell, ChevronDown, ChevronUp, Loader2, RefreshCw, CheckCircle2,
-  Clock, User, Globe, CalendarClock, StickyNote, BadgeCheck,
+  Clock, User, Globe, CalendarClock, StickyNote, BadgeCheck, CalendarPlus, Unplug,
 } from "lucide-react";
 import AdminLayout from "@/components/admin/admin-layout";
 
@@ -143,6 +143,48 @@ function RequestRow({ req }: { req: ConciergeRequest }) {
   );
 }
 
+function CalendarStatus() {
+  const qc = useQueryClient();
+  const { data, isLoading } = useQuery({
+    queryKey: ["calendar-status"],
+    queryFn: () => apiFetch<{ configured: boolean; connected: boolean; status: string; googleEmail: string | null; lastSyncAt: string | null; lastError: string | null }>("/api/admin/google-calendar/status"),
+    refetchInterval: 30_000,
+  });
+  const disconnect = useMutation({
+    mutationFn: () => apiFetch<{ ok: boolean }>("/api/admin/google-calendar/disconnect", { method: "POST", body: JSON.stringify({}) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["calendar-status"] }),
+  });
+
+  if (isLoading) return null;
+  return (
+    <div className="rounded-2xl border border-white/8 p-5" style={{ background: "rgba(255,255,255,0.015)" }}>
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <CalendarPlus className="w-4 h-4 text-white/50" />
+          <span className="font-bold text-sm text-white">Google Calendar & Meet</span>
+          {data?.connected
+            ? <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">CONNECTED</span>
+            : <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-white/50 border border-white/15">{data?.configured ? "NOT CONNECTED" : "NOT CONFIGURED"}</span>}
+        </div>
+        {data?.connected ? (
+          <button onClick={() => disconnect.mutate()} disabled={disconnect.isPending}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-white/15 text-white/60 hover:text-white">
+            <Unplug className="h-3 w-3" /> Disconnect
+          </button>
+        ) : (
+          <a href="/api/admin/google-calendar/authorize"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-black" style={{ background: "#00E676" }}>
+            <CalendarPlus className="h-3 w-3" /> Connect Google Calendar
+          </a>
+        )}
+      </div>
+      {data?.googleEmail && <p className="text-xs text-white/40 mt-2">Connected as {data.googleEmail}{data.lastSyncAt ? ` · last sync ${new Date(data.lastSyncAt).toLocaleString()}` : ""}</p>}
+      {data?.lastError && <p className="text-xs text-red-400 mt-1">Error: {data.lastError}</p>}
+      {!data?.configured && <p className="text-xs text-amber-300/70 mt-2">Set GOOGLE_CALENDAR_CLIENT_ID / GOOGLE_CALENDAR_CLIENT_SECRET / GOOGLE_CALENDAR_REDIRECT_URI to enable.</p>}
+    </div>
+  );
+}
+
 export default function AdminConcierge() {
   const qc = useQueryClient();
   const { data, isLoading, isError } = useQuery({
@@ -171,6 +213,8 @@ export default function AdminConcierge() {
             <RefreshCw className="h-3 w-3" /> Refresh
           </button>
         </div>
+
+        <CalendarStatus />
 
         <div className="grid grid-cols-3 gap-4">
           <div className="p-4 rounded-2xl border border-white/8"><div className="text-2xl font-black text-white">{active}</div><div className="text-xs text-white/40">Active requests</div></div>

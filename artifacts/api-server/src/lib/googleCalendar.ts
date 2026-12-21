@@ -1,0 +1,188 @@
+import { createCipheriv, createDecipheriv, randomBytes, createHash } from "crypto";
+import { db, googleCalendarConnectionsTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
+
+const OAUTH_BASE = "https://accounts.google.com/o/oauth2/v2/auth";
+const TOKEN_URL = "https://oauth2.googleapis.com/token";
+const CALENDAR_BASE = "https://www.googleapis.com/calendar/v3";
+
+const SCOPES = ["https://www.googleapis.com/auth/calendar"];
+
+function cfg() {
+  return {
+    clientId: process.env.GOOGLE_CALENDAR_CLIENT_ID ?? "",
+    clientSecret: process.env.GOOGLE_CALENDAR_CLIENT_SECRET ?? "",
+    redirectUri: process.env.GOOGLE_CALENDAR_REDIRECT_URI ?? "https://dev.usegrowthforge.com/api/admin/google-calendar/callback",
+  };
+}
+
+export function isGoogleCalendarConfigured(): boolean {
+  const c = cfg();
+  return Boolean(c.clientId && c.clientSecret);
+}
+
+/** AES-256-GCM encryption of refresh/access tokens at rest. */
+function encryptionKey(): Buffer {
+  const raw = process.env.CALENDAR_TOKEN_ENCRYPTION_KEY;
+  if (raw) return createHash("sha256").update(raw).digest(); // 32 bytes
+  // DEV-only deterministic fallback; production MUST set the env key.
+  return createHash("sha256").update("growthforge-dev-calendar-key").digest();
+}
+
+export function encryptToken(plain: string): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", encryptionKey(), iv);
+  const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("base64")}.${tag.toString("base64")}.${enc.toString("base64")}`;
+}
+
+export function decryptToken(payload: string): string {
+  const [ivB64, tagB64, dataB64] = payload.split(".");
+  const decipher = createDecipheriv("aes-256-gcm", encryptionKey(), Buffer.from(ivB64, "base64"));
+  decipher.setAuthTag(Buffer.from(tagB64, "base64"));
+  return Buffer.concat([decipher.update(Buffer.from(dataB64, "base64")), decipher.final()]).toString("utf8");
+}
+
+/** Build the administrator-only OAuth authorization URL. */
+export function buildAuthUrl(state: string): string {
+  const c = cfg();
+  const params = new URLSearchParams({
+    client_id: c.clientId,
+    redirect_uri: c.redirectUri,
+    response_type: "code",
+    access_type: "offline", // force refresh token
+    prompt: "consent",
+    scope: SCOPES.join(" "),
+    state,
+  });
+  return `${OAUTH_BASE}?${params.toString()}`;
+}
+
+interface TokenResponse {
+  access_token: string;
+  refresh_token?: string;
+  expires_in: number;
+}
+
+export async function exchangeCode(code: string): Promise<TokenResponse> {
+  const c = cfg();
+  const res = await fetch(TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      code, client_id: c.clientId, client_secret: c.clientSecret,
+      redirect_uri: c.redirectUri, grant_type: "authorization_code",
+    }),
+  });
+  if (!res.ok) { const t = await res.text(); throw new Error(`Google token exchange failed: ${res.status} ${t.slice(0, 200)}`); }
+  return res.json() as Promise<TokenResponse>;
+}
+
+async function refreshAccessToken(refreshToken: string): Promise<TokenResponse> {
+  const c = cfg();
+  const res = await fetch(TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: c.clientId, client_secret: c.clientSecret,
+      refresh_token: refreshToken, grant_type: "refresh_token",
+    }),
+  });
+  if (!res.ok) throw new Error(`Google token refresh failed: ${res.status}`);
+  return res.json() as Promise<TokenResponse>;
+}
+
+/** Get the single admin connection row. */
+export async function getConnection() {
+  const [row] = await db.select().from(googleCalendarConnectionsTable).orderBy(googleCalendarConnectionsTable.id).limit(1);
+  return row ?? null;
+}
+
+/** Return a fresh access token for the stored connection (auto-refreshing). */
+async function getAccessToken(): Promise<string> {
+  const conn = await getConnection();
+  if (!conn?.refreshTokenEnc) throw new Error("Google Calendar is not connected");
+  if (conn.accessTokenEnc && conn.accessExpiresAt && conn.accessExpiresAt.getTime() > Date.now() + 60_000) {
+    return decryptToken(conn.accessTokenEnc);
+  }
+  const tok = await refreshAccessToken(decryptToken(conn.refreshTokenEnc));
+  await db.update(googleCalendarConnectionsTable).set({
+    accessTokenEnc: encryptToken(tok.access_token),
+    accessExpiresAt: new Date(Date.now() + (tok.expires_in ?? 3600) * 1000),
+    lastSyncAt: new Date(), status: "connected", lastError: null,
+  }).where(eq(googleCalendarConnectionsTable.id, conn.id));
+  return tok.access_token;
+}
+
+/** Free/busy availability for a time window. Returns busy intervals (UTC). */
+export async function getBusyIntervals(start: Date, end: Date): Promise<{ start: string; end: string }[]> {
+  const token = await getAccessToken();
+  const conn = await getConnection();
+  const res = await fetch(`${CALENDAR_BASE}/freeBusy`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      timeMin: start.toISOString(),
+      timeMax: end.toISOString(),
+      items: [{ id: conn?.calendarId || "primary" }],
+    }),
+  });
+  if (!res.ok) throw new Error(`Google freeBusy failed: ${res.status}`);
+  const data = (await res.json()) as { calendars: Record<string, { busy: { start: string; end: string }[] }> };
+  const cal = Object.values(data.calendars ?? {})[0];
+  return cal?.busy ?? [];
+}
+
+/** Create a calendar event with a unique Google Meet conference. */
+export async function createMeetEvent(input: {
+  summary: string;
+  description: string;
+  start: Date;
+  end: Date;
+  timeZone: string;
+  attendeeEmail?: string;
+}): Promise<{ eventId: string; meetLink: string }> {
+  const token = await getAccessToken();
+  const conn = await getConnection();
+  const res = await fetch(`${CALENDAR_BASE}/calendars/${encodeURIComponent(conn?.calendarId || "primary")}/events?conferenceDataVersion=1`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      summary: input.summary,
+      description: input.description,
+      start: { dateTime: input.start.toISOString(), timeZone: input.timeZone },
+      end: { dateTime: input.end.toISOString(), timeZone: input.timeZone },
+      attendees: input.attendeeEmail ? [{ email: input.attendeeEmail }] : [],
+      conferenceData: {
+        createRequest: { requestId: randomBytes(16).toString("hex"), conferenceSolutionKey: { type: "hangoutsMeet" } },
+      },
+      reminders: { useDefault: true },
+    }),
+  });
+  if (!res.ok) { const t = await res.text(); throw new Error(`Google event create failed: ${res.status} ${t.slice(0, 200)}`); }
+  const ev = (await res.json()) as { id: string; hangoutLink?: string; conferenceData?: { entryPoints?: { uri: string }[] } };
+  const meetLink = ev.hangoutLink ?? ev.conferenceData?.entryPoints?.find((e) => e.uri?.startsWith("https://meet.google.com/"))?.uri ?? "";
+  return { eventId: ev.id, meetLink };
+}
+
+/** Delete an event (cancellation). */
+export async function deleteEvent(eventId: string): Promise<void> {
+  const token = await getAccessToken();
+  const conn = await getConnection();
+  const res = await fetch(`${CALENDAR_BASE}/calendars/${encodeURIComponent(conn?.calendarId || "primary")}/events/${eventId}`, {
+    method: "DELETE", headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok && res.status !== 410) throw new Error(`Google event delete failed: ${res.status}`);
+}
+
+/** Fetch calendar profile (email) for the connected account. */
+export async function fetchCalendarProfile(accessTokenOverride?: string): Promise<{ email: string }> {
+  const token = accessTokenOverride ?? await getAccessToken();
+  const res = await fetch(`${CALENDAR_BASE}/users/me/settings?maxResults=1`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new Error(`Google calendar profile failed: ${res.status}`);
+  // use the tokeninfo endpoint for the email instead
+  const info = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${token}`);
+  const j = (await info.json()) as { email?: string };
+  return { email: j.email ?? "" };
+}
