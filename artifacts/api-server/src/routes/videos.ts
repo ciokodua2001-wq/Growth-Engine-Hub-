@@ -2,7 +2,7 @@ import { Router, type IRouter } from "express";
 import { eq, desc, and } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { videosTable, activityTable } from "@workspace/db";
-import { consumeQuota, getQuotaRemaining } from "../lib/planLimits.js";
+import { consumeQuota, getQuotaRemaining, releaseQuota } from "../lib/planLimits.js";
 import { TRIAL_MAX_VIDEO_BATCH } from "../lib/trialLimits.js";
 import { getGroundingContext } from "../lib/projectContext.js";
 import { generateVideoBlueprints, type VideoBlueprintResult } from "../lib/contentGenerators.js";
@@ -105,6 +105,9 @@ router.post("/projects/:id/videos", requireActiveSubscription, async (req, res):
   try {
     videoResults = await generateVideoBlueprints(ctx, { count, type: parsed.data.type, prompt: parsed.data.prompt, sampleScript: parsed.data.sampleScript, targetDuration: parsed.data.targetDuration, locale: parsed.data.targetLocale ?? undefined });
   } catch (err) {
+    // Restore the reserved quota so a failed generation never permanently
+    // consumes blueprint allowance (idempotent: releaseQuota floors at 0).
+    await releaseQuota(projectId, "video_blueprints", count).catch((relErr) => req.log.error({ err: relErr }, "Failed to release video blueprint quota"));
     req.log.error({ err }, "Video blueprint generation failed");
     res.status(502).json({ error: "Failed to generate video blueprints" });
     return;
