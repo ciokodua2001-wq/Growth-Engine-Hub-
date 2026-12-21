@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "wouter";
-import { Zap, Plus, AlertTriangle, Clock, ShoppingBag, ChevronDown, ChevronUp, History } from "lucide-react";
+import { Zap, Plus, AlertTriangle, Clock, ShoppingBag, ChevronDown, ChevronUp, History, LayoutTemplate } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
 interface VideoWalletBalance {
@@ -9,6 +9,8 @@ interface VideoWalletBalance {
   monthlySecondsUsed: number;
   monthlySecondsRemaining: number;
   purchasedSecondsRemaining: number;
+  purchasedBlueprints: number;
+  totalPurchasedBlueprints: number;
   totalRemaining: number;
   plan: string;
   billingPeriodStart: string | null;
@@ -19,6 +21,7 @@ interface VideoWalletBalance {
 
 interface CreditBundle {
   seconds: number;
+  blueprints: number;
   priceUsd: number;
   label: string;
   minutes: number;
@@ -40,6 +43,7 @@ interface WalletData {
   pctMonthlyLeft: number;
   bundles: CreditBundle[];
   retailPricePerSecond: number;
+  monthlyBlueprintsTotal: number;
   subscription?: SubscriptionInfo | null;
 }
 
@@ -154,7 +158,7 @@ function PurchaseModal({ bundles, onClose, projectId }: { bundles: CreditBundle[
                       )}
                     </div>
                     <div className="text-white/35 text-xs">
-                      {b.equivalent15s} × 15s videos · {fmtSec(b.seconds)}
+                      {b.equivalent15s} × 15s videos · +{b.blueprints} blueprints
                     </div>
                   </div>
                 </div>
@@ -288,9 +292,11 @@ export default function VideoWalletWidget({ compact = false, projectId }: { comp
 
   if (isLoading || error || !data) return null;
 
-  const { balance, lowMonthlyBalance, pctMonthlyLeft, bundles } = data;
+  const { balance, lowMonthlyBalance, pctMonthlyLeft, bundles, monthlyBlueprintsTotal } = data;
   const totalRemaining = balance.totalRemaining;
   const hasPurchased   = balance.purchasedSecondsRemaining > 0;
+  const purchasedBlueprints = balance.purchasedBlueprints ?? 0;
+  const totalBlueprints = monthlyBlueprintsTotal + purchasedBlueprints;
   const estRemainingVideos = Math.floor(totalRemaining / 15);
 
   // Authoritative renewal/expiration from subscription fields (never invented).
@@ -370,6 +376,20 @@ export default function VideoWalletWidget({ compact = false, projectId }: { comp
           </div>
         )}
 
+        {/* Blueprints */}
+        <div className="flex justify-between items-center py-1.5 px-2.5 rounded-lg" style={{ background: "rgba(168,85,247,0.06)", border: "1px solid rgba(168,85,247,0.12)" }}>
+          <span className="text-purple-300/70 text-xs flex items-center gap-1.5">
+            <LayoutTemplate className="w-3 h-3" /> AI Blueprints
+          </span>
+          <span className="text-purple-200 text-xs font-bold">{totalBlueprints}</span>
+        </div>
+        {(monthlyBlueprintsTotal > 0 || purchasedBlueprints > 0) && (
+          <div className="text-[10px] text-white/30 flex justify-between">
+            <span>Monthly {monthlyBlueprintsTotal}</span>
+            <span>Purchased {purchasedBlueprints}</span>
+          </div>
+        )}
+
         {lowMonthlyBalance && !hasPurchased && balance.monthlySecondsTotal > 0 && (
           <div className="flex items-start gap-2 px-2.5 py-2 rounded-lg text-xs" style={{ background: "rgba(245,158,11,0.08)", border: "1px solid rgba(245,158,11,0.15)" }}>
             <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
@@ -421,12 +441,16 @@ export default function VideoWalletWidget({ compact = false, projectId }: { comp
 
         <button
           onClick={() => setShowPurchase(true)}
-          className="w-full flex items-center justify-center gap-2 py-2 rounded-xl text-xs font-bold text-black transition-all hover:scale-[1.02]"
+          className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-bold text-black transition-all hover:scale-[1.02]"
           style={{ background: "#00E676" }}
         >
-          <Plus className="w-3.5 h-3.5" />
+          <Plus className="w-4 h-4" />
           Add Video Time
         </button>
+        <div className="text-center text-[10px] text-white/35 space-y-0.5">
+          <div>Packs from $10 · Additional AI blueprints included</div>
+          <div>Unused purchased capacity carries forward</div>
+        </div>
       </div>
 
       {showPurchase && <PurchaseModal bundles={bundles} projectId={resolvedProjectId} onClose={() => setShowPurchase(false)} />}

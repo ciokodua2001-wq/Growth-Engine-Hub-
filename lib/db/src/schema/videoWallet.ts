@@ -9,6 +9,8 @@ export const videoWalletsTable = pgTable("video_wallets", {
   monthlySecondsUsed:    integer("monthly_seconds_used").notNull().default(0),
   purchasedVideoSeconds: integer("purchased_video_seconds").notNull().default(0),
   totalPurchasedSeconds: integer("total_purchased_seconds").notNull().default(0),
+  purchasedBlueprints:   integer("purchased_blueprints").notNull().default(0),
+  totalPurchasedBlueprints: integer("total_purchased_blueprints").notNull().default(0),
   totalRenderedSeconds:  integer("total_rendered_seconds").notNull().default(0),
   lastResetAt:           timestamp("last_reset_at", { withTimezone: true }).notNull().defaultNow(),
   /** Authoritative Stripe current_period_start (billing cycle), not calendar month. */
@@ -28,6 +30,8 @@ export const videoSecondLogsTable = pgTable("video_second_logs", {
   fromPurchased:         integer("from_purchased").notNull().default(0),
   newMonthlyBalance:     integer("new_monthly_balance").notNull().default(0),
   newPurchasedBalance:   integer("new_purchased_balance").notNull().default(0),
+  blueprintChanged:      integer("blueprint_changed").notNull().default(0),
+  newBlueprintBalance:   integer("new_blueprint_balance").notNull().default(0),
   description:           text("description").notNull(),
   stripeSessionId:       text("stripe_session_id"),
   amountPaidUsd:         real("amount_paid_usd"),

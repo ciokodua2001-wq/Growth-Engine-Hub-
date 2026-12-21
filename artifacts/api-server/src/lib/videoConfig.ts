@@ -58,6 +58,7 @@ export async function getMonthlySecondsByPlan(plan: string): Promise<number> {
 
 export type CreditBundle = {
   seconds: number;
+  blueprints: number;       // included additional AI video blueprint capacity
   priceUsd: number;
   label: string;            // pack name
   minutes: number;          // minutes purchased
@@ -67,11 +68,11 @@ export type CreditBundle = {
 };
 
 export const CREDIT_BUNDLES: CreditBundle[] = [
-  { seconds: 60,   priceUsd: 10,  label: "Quick Boost",  minutes: 1,  equivalent15s: 4,   savingsPct: 0,  highlight: undefined },
-  { seconds: 120,  priceUsd: 19,  label: "Starter Boost", minutes: 2,  equivalent15s: 8,   savingsPct: 5,  highlight: undefined },
-  { seconds: 300,  priceUsd: 45,  label: "Creator Pack",  minutes: 5,  equivalent15s: 20,  savingsPct: 10, highlight: "recommended" },
-  { seconds: 600,  priceUsd: 85,  label: "Business Pack", minutes: 10, equivalent15s: 40,  savingsPct: 15, highlight: undefined },
-  { seconds: 1200, priceUsd: 160, label: "Agency Pack",   minutes: 20, equivalent15s: 80,  savingsPct: 20, highlight: "best-value" },
+  { seconds: 60,   blueprints: 4,   priceUsd: 10,  label: "Quick Boost",  minutes: 1,  equivalent15s: 4,   savingsPct: 0,  highlight: undefined },
+  { seconds: 120,  blueprints: 8,   priceUsd: 19,  label: "Starter Boost", minutes: 2,  equivalent15s: 8,   savingsPct: 5,  highlight: undefined },
+  { seconds: 300,  blueprints: 20,  priceUsd: 45,  label: "Creator Pack",  minutes: 5,  equivalent15s: 20,  savingsPct: 10, highlight: "recommended" },
+  { seconds: 600,  blueprints: 40,  priceUsd: 85,  label: "Business Pack", minutes: 10, equivalent15s: 40,  savingsPct: 15, highlight: undefined },
+  { seconds: 1200, blueprints: 80,  priceUsd: 160, label: "Agency Pack",   minutes: 20, equivalent15s: 80,  savingsPct: 20, highlight: "best-value" },
 ];
 
 export function getBundleBySeconds(seconds: number): CreditBundle | null {

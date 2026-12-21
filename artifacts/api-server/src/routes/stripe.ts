@@ -329,6 +329,7 @@ router.get("/stripe/checkout/video-credits/verify", async (req, res) => {
       paid,
       fulfilled: paid && !!log,
       creditedSeconds: log ? Math.max(0, log.secondsChanged) : 0,
+      creditedBlueprints: log ? Math.max(0, log.blueprintChanged) : 0,
       amountPaidUsd: log?.amountPaidUsd ?? null,
       type: session.metadata?.type ?? null,
     });

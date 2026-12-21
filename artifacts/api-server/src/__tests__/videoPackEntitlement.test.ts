@@ -1,0 +1,83 @@
+/**
+ * DB-backed integration tests for the approved combined video-pack entitlement
+ * (rendering seconds + blueprint capacity credited atomically from one purchase).
+ * Runs against the isolated local `growthforge_test` database.
+ */
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { db, usersTable, videoWalletsTable, videoSecondLogsTable } from "@workspace/db";
+import { eq, sql } from "drizzle-orm";
+import {
+  creditPurchasedSeconds,
+  deductPurchasedBlueprints,
+  refundPurchasedBlueprints,
+  deductVideoSeconds,
+  getOrCreateWallet,
+} from "../lib/videoWallet.js";
+
+const UID = "__test_video_pack_entitlement__";
+
+async function cleanup() {
+  await db.delete(videoSecondLogsTable).where(eq(videoSecondLogsTable.userId, UID));
+  await db.delete(videoWalletsTable).where(eq(videoWalletsTable.userId, UID));
+  await db.delete(usersTable).where(eq(usersTable.id, UID));
+}
+
+beforeAll(async () => {
+  await cleanup();
+  await db.insert(usersTable).values({ id: UID, plan: "starter", email: `${UID}@example.com` });
+});
+
+afterAll(cleanup);
+
+describe("combined video-pack entitlement (Creator Pack: 300s + 20 blueprints)", () => {
+  it("credits both entitlements atomically and never double-credits on replay", async () => {
+    // Starter monthly exhausted: 120 used of 120.
+    await getOrCreateWallet(UID, "starter");
+    await db.update(videoWalletsTable)
+      .set({ monthlySecondsUsed: 120, monthlyVideoSeconds: 120, purchasedVideoSeconds: 0, purchasedBlueprints: 0 })
+      .where(eq(videoWalletsTable.userId, UID));
+
+    const b1 = await creditPurchasedSeconds(UID, 300, "cs_test_pack_1", 45, "starter", 20);
+    expect(b1.purchasedSecondsRemaining).toBe(300);
+    expect(b1.purchasedBlueprints).toBe(20);
+
+    // Replay the same Stripe session -> no additional credit.
+    const b2 = await creditPurchasedSeconds(UID, 300, "cs_test_pack_1", 45, "starter", 20);
+    expect(b2.purchasedSecondsRemaining).toBe(300);
+    expect(b2.purchasedBlueprints).toBe(20);
+
+    // Acceptance scenario A: generate one blueprint -> purchased blueprints 19, seconds unchanged.
+    const deduct = await deductPurchasedBlueprints(UID, 1, null, "Blueprint generation");
+    expect(deduct.ok).toBe(true);
+    const b3 = await getOrCreateWallet(UID, "starter");
+    expect(b3.purchasedBlueprints).toBe(19);
+    expect(b3.purchasedSecondsRemaining).toBe(300);
+
+    // Render a mocked 15s video -> purchased seconds 285, blueprints stay 19.
+    await deductVideoSeconds(UID, 15, 990001, null, "Render 15s");
+    const b4 = await getOrCreateWallet(UID, "starter");
+    expect(b4.purchasedSecondsRemaining).toBe(285);
+    expect(b4.purchasedBlueprints).toBe(19);
+  });
+
+  it("restores reserved blueprint capacity exactly once on refund", async () => {
+    const before = await getOrCreateWallet(UID, "starter");
+    const start = before.purchasedBlueprints;
+
+    await deductPurchasedBlueprints(UID, 2, null, "test reserve");
+    const mid = await getOrCreateWallet(UID, "starter");
+    expect(mid.purchasedBlueprints).toBe(start - 2);
+
+    await refundPurchasedBlueprints(UID, 2, null, "test refund");
+    const after = await getOrCreateWallet(UID, "starter");
+    expect(after.purchasedBlueprints).toBe(start);
+  });
+
+  it("rejects deduction when purchased blueprint balance is insufficient", async () => {
+    const balance = await getOrCreateWallet(UID, "starter");
+    const r = await deductPurchasedBlueprints(UID, balance.purchasedBlueprints + 100, null, "overdraw");
+    expect(r.ok).toBe(false);
+    const after = await getOrCreateWallet(UID, "starter");
+    expect(after.purchasedBlueprints).toBe(balance.purchasedBlueprints);
+  });
+});

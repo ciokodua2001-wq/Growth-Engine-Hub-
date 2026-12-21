@@ -11,6 +11,8 @@ export type VideoWalletBalance = {
   monthlySecondsUsed: number;
   monthlySecondsRemaining: number;
   purchasedSecondsRemaining: number;
+  purchasedBlueprints: number;
+  totalPurchasedBlueprints: number;
   totalRemaining: number;
   plan: string;
   billingPeriodStart: Date | null;
@@ -63,6 +65,8 @@ function toBalance(row: typeof videoWalletsTable.$inferSelect): VideoWalletBalan
     monthlySecondsUsed:       row.monthlySecondsUsed,
     monthlySecondsRemaining:  monthlyRemaining,
     purchasedSecondsRemaining: row.purchasedVideoSeconds,
+    purchasedBlueprints:      row.purchasedBlueprints,
+    totalPurchasedBlueprints: row.totalPurchasedBlueprints,
     totalRemaining:           monthlyRemaining + row.purchasedVideoSeconds,
     plan:                     row.plan,
     billingPeriodStart:       row.billingPeriodStart,
@@ -309,6 +313,7 @@ export async function creditPurchasedSeconds(
   stripeSessionId: string,
   amountPaidUsd: number,
   plan?: string,
+  blueprints = 0,
 ): Promise<VideoWalletBalance> {
   await getOrCreateWallet(userId, plan);
 
@@ -338,8 +343,10 @@ export async function creditPurchasedSeconds(
     const [updated] = await tx
       .update(videoWalletsTable)
       .set({
-        purchasedVideoSeconds: sql`purchased_video_seconds + ${seconds}`,
-        totalPurchasedSeconds: sql`total_purchased_seconds + ${seconds}`,
+        purchasedVideoSeconds:   sql`purchased_video_seconds + ${seconds}`,
+        totalPurchasedSeconds:   sql`total_purchased_seconds + ${seconds}`,
+        purchasedBlueprints:     sql`purchased_blueprints + ${blueprints}`,
+        totalPurchasedBlueprints: sql`total_purchased_blueprints + ${blueprints}`,
         updatedAt: new Date(),
       })
       .where(eq(videoWalletsTable.userId, userId))
@@ -353,9 +360,11 @@ export async function creditPurchasedSeconds(
       .update(videoSecondLogsTable)
       .set({
         secondsChanged:      seconds,
+        blueprintChanged:    blueprints,
         newMonthlyBalance,
         newPurchasedBalance: updated.purchasedVideoSeconds,
-        description:         `Purchased ${seconds}s video credit`,
+        newBlueprintBalance: updated.purchasedBlueprints,
+        description:         `Purchased ${seconds}s video credit + ${blueprints} blueprints`,
       })
       .where(eq(videoSecondLogsTable.id, inserted[0].id));
 
@@ -369,6 +378,62 @@ export async function creditPurchasedSeconds(
 
   logger.info({ userId, seconds, stripeSessionId }, "Purchased video seconds credited");
   return result.balance;
+}
+
+/**
+ * Atomically consume purchased blueprint capacity. Uses a row lock + balance
+ * check so two concurrent generations cannot both spend the final blueprint.
+ */
+export async function deductPurchasedBlueprints(
+  userId: string,
+  count: number,
+  projectId: number | null,
+  description: string,
+): Promise<{ ok: boolean }> {
+  if (count <= 0) return { ok: true };
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select().from(videoWalletsTable)
+      .where(eq(videoWalletsTable.userId, userId)).for("update");
+    if (!row || row.purchasedBlueprints < count) return { ok: false };
+    const newBalance = row.purchasedBlueprints - count;
+    await tx.update(videoWalletsTable)
+      .set({ purchasedBlueprints: newBalance, updatedAt: new Date() })
+      .where(eq(videoWalletsTable.userId, userId));
+    await tx.insert(videoSecondLogsTable).values({
+      userId, projectId, type: "blueprint_deduction",
+      secondsChanged: 0, fromMonthly: 0, fromPurchased: 0,
+      newMonthlyBalance: 0, newPurchasedBalance: 0,
+      blueprintChanged: -count, newBlueprintBalance: newBalance,
+      description,
+    });
+    return { ok: true };
+  });
+}
+
+/** Restore purchased blueprint capacity after a failed generation. */
+export async function refundPurchasedBlueprints(
+  userId: string,
+  count: number,
+  projectId: number | null,
+  description: string,
+): Promise<void> {
+  if (count <= 0) return;
+  await db.transaction(async (tx) => {
+    const [row] = await tx.select().from(videoWalletsTable)
+      .where(eq(videoWalletsTable.userId, userId)).for("update");
+    if (!row) return;
+    const newBalance = row.purchasedBlueprints + count;
+    await tx.update(videoWalletsTable)
+      .set({ purchasedBlueprints: newBalance, updatedAt: new Date() })
+      .where(eq(videoWalletsTable.userId, userId));
+    await tx.insert(videoSecondLogsTable).values({
+      userId, projectId, type: "blueprint_refund",
+      secondsChanged: 0, fromMonthly: 0, fromPurchased: 0,
+      newMonthlyBalance: 0, newPurchasedBalance: 0,
+      blueprintChanged: count, newBlueprintBalance: newBalance,
+      description,
+    });
+  });
 }
 
 export async function giftVideoSeconds(

@@ -4,6 +4,7 @@ import { usersTable, adminNotificationsTable } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
 import { logger } from "./lib/logger.js";
 import { creditPurchasedSeconds, resetMonthlySecondsForUser } from "./lib/videoWallet.js";
+import { getBundleBySeconds } from "./lib/videoConfig.js";
 
 type StripeEvent = {
   type: string;
@@ -184,6 +185,7 @@ async function handleCheckoutCompleted(event: StripeEvent): Promise<void> {
   }
 
   const seconds      = parseInt(secondsStr, 10);
+  const blueprints   = getBundleBySeconds(seconds)?.blueprints ?? Math.floor(seconds / 15);
   const amountPaidUsd = (session.amount_total ?? 0) / 100;
 
   if (!Number.isFinite(seconds) || seconds <= 0) {
@@ -197,8 +199,8 @@ async function handleCheckoutCompleted(event: StripeEvent): Promise<void> {
   }
 
   try {
-    const balance = await creditPurchasedSeconds(userId, seconds, session.id, amountPaidUsd, plan);
-    logger.info({ userId, seconds, amountPaidUsd, newBalance: balance.purchasedSecondsRemaining }, "Video credits purchased and applied");
+    const balance = await creditPurchasedSeconds(userId, seconds, session.id, amountPaidUsd, plan, blueprints);
+    logger.info({ userId, seconds, blueprints, amountPaidUsd, newSeconds: balance.purchasedSecondsRemaining, newBlueprints: balance.purchasedBlueprints }, "Video credits + blueprints purchased and applied");
   } catch (err) {
     logger.error({ err, userId, seconds, sessionId: session.id }, "Failed to credit purchased video seconds");
     throw err;
