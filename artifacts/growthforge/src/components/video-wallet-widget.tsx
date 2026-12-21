@@ -379,7 +379,7 @@ export default function VideoWalletWidget({
               )}
               <div className="flex justify-between pt-0.5">
                 <span>{cancelScheduled ? "Expires" : "Renews"}</span>
-                <span className="text-white/70">{renewsAt ? fmtDate(renewsAt.toISOString()) : "On billing period"}</span>
+                <span className="text-white/70">{renewsAt ? fmtDate(renewsAt.toISOString()) : "Not available"}</span>
               </div>
             </div>
           </section>

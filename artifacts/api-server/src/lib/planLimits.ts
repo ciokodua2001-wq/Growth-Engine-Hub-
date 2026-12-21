@@ -95,7 +95,7 @@ export const PLAN_PROJECT_LIMITS: Record<string, number> = {
   agency: 20,
 };
 
-const FEATURE_LABELS: Record<PlanFeature, string> = {
+export const FEATURE_LABELS: Record<PlanFeature, string> = {
   analysis: "website analysis",
   competitors: "competitor discovery",
   personas: "persona generation",
@@ -137,7 +137,9 @@ export function currentPeriodStart(): Date {
 
 /** Authoritative billing period for a paid subscription holder, falling back to
  *  calendar month only when no Stripe period has been recorded yet (trial/legacy). */
-async function resolvePeriodStart(userId: string | null): Promise<Date> {
+/** Authoritative billing period start for a subscription holder. Exported for
+ *  the transactional reservation service to reuse the same period boundary. */
+export async function resolvePeriodStart(userId: string | null): Promise<Date> {
   if (userId) {
     const [u] = await db
       .select({ subscriptionPeriodStart: usersTable.subscriptionPeriodStart })

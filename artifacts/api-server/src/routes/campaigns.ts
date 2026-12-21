@@ -5,6 +5,8 @@ import PDFDocument from "pdfkit";
 import { PassThrough } from "stream";
 import { campaignsTable, assetsTable, reportsTable, agentMessagesTable, activityTable, competitorsTable, socialPostsTable, emailCampaignsTable, adCreativesTable, videosTable, projectsTable, contentTable, connectedAdAccountsTable, adPlatformActionsTable } from "@workspace/db";
 import { consumeQuota, releaseQuota, getQuotaRemaining, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
+import { reserveCampaignQuota, finalizeCampaignReservation, releaseCampaignReservation } from "../lib/campaignReservation.js";
+import { randomUUID } from "node:crypto";
 import { aggregateCampaignMetrics, hasVerifiedData } from "../lib/campaignMetrics.js";
 import { TRIAL_MAX_VIDEO_BATCH } from "../lib/trialLimits.js";
 import { generateJson, generateJsonFast } from "../lib/aiJson.js";
@@ -975,27 +977,20 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
     return;
   }
 
-  // Atomically reserve every selected channel; release earlier reservations if a
-  // later channel fails, so a partial failure never leaves partially-consumed quota.
-  const reserved: { feature: PlanFeature; amount: number }[] = [];
-  const releaseReserved = async () => {
-    for (const r of reserved) await releaseQuota(projectId, r.feature, r.amount).catch(() => {});
-  };
-
-  if (selected.social) {
-    const q = await consumeQuota(projectId, "social_posts", SOCIAL_COUNT);
-    if (!q.allowed) { res.status(403).json({ error: q.message }); return; }
-    reserved.push({ feature: "social_posts", amount: SOCIAL_COUNT });
-  }
-  if (selected.email) {
-    const q = await consumeQuota(projectId, "email_campaigns", EMAIL_COUNT);
-    if (!q.allowed) { await releaseReserved(); res.status(403).json({ error: q.message }); return; }
-    reserved.push({ feature: "email_campaigns", amount: EMAIL_COUNT });
-  }
-  if (selected.ads) {
-    const q = await consumeQuota(projectId, "ads", ADS_COUNT);
-    if (!q.allowed) { await releaseReserved(); res.status(403).json({ error: q.message }); return; }
-    reserved.push({ feature: "ads", amount: ADS_COUNT });
+  // Transactional multi-channel reservation: consume all selected channels in a
+  // single atomic, operation-idempotent transaction — a partial failure can never
+  // leave partially-consumed quota, and a retry never double-consumes.
+  const operationKey = randomUUID();
+  const reservation = await reserveCampaignQuota({
+    operationKey,
+    userId: req.project!.ownerId!,
+    plan: req.project!.plan ?? "trial",
+    projectId,
+    items: consumption.map((c) => ({ feature: c.feature, amount: c.amount })),
+  });
+  if (!reservation.ok) {
+    res.status(403).json({ error: reservation.message });
+    return;
   }
 
   // Generation + persistence wrapped so any failure releases all reservations.
@@ -1052,8 +1047,12 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
     description: `Built AI campaign: "${theme.trim().slice(0, 60)}"`,
   });
 
+    // Durable commit: mark the reservation finalized (consumption is permanent).
+    await finalizeCampaignReservation(operationKey);
+
   } catch (err) {
-    await releaseReserved();
+    // Exactly-once release restores every reserved channel.
+    await releaseCampaignReservation(operationKey).catch(() => {});
     req.log.error({ err, projectId }, "Campaign Builder: generation/persistence failed");
     res.status(500).json({ error: "Campaign build failed. Your allowances were not consumed." });
     return;

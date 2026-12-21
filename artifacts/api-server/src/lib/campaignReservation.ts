@@ -1,0 +1,183 @@
+import { db, planUsageTable, campaignReservationsTable } from "@workspace/db";
+import { eq, and, lt } from "drizzle-orm";
+import {
+  PLAN_LIMITS,
+  FEATURE_LABELS,
+  resolvePeriodStart,
+  type PlanFeature,
+  type PaidPlan,
+} from "./planLimits.js";
+
+export type ReservationItem = { feature: PlanFeature; amount: number };
+
+export type ReserveResult =
+  | { ok: true; reservationId: number }
+  | { ok: false; message: string };
+
+/**
+ * Atomically reserve every selected channel's quota in a single transaction.
+ * Rows are locked in deterministic (feature-sorted) order so two concurrent
+ * submissions cannot both spend the final allowance, and the operation-keyed
+ * ledger makes retries idempotent (a replay returns the existing reservation).
+ */
+export async function reserveCampaignQuota(opts: {
+  operationKey: string;
+  userId: string;
+  plan: string;
+  projectId: number;
+  items: ReservationItem[];
+}): Promise<ReserveResult> {
+  const { operationKey, userId, plan, projectId, items } = opts;
+  if (items.length === 0) return { ok: true, reservationId: 0 };
+
+  const periodStart = await resolvePeriodStart(userId);
+  const planLimits = PLAN_LIMITS[plan as PaidPlan];
+  if (!planLimits) {
+    return { ok: false, message: "Your plan does not include this feature. Upgrade your plan to continue." };
+  }
+
+  // Deterministic order avoids deadlocks between concurrent multi-channel requests.
+  const sorted = [...items].sort((a, b) => a.feature.localeCompare(b.feature));
+
+  return db.transaction(async (tx) => {
+    // Idempotency: a replayed operation returns the existing reservation without
+    // consuming anything again.
+    const [existing] = await tx
+      .select({ id: campaignReservationsTable.id })
+      .from(campaignReservationsTable)
+      .where(eq(campaignReservationsTable.operationKey, operationKey))
+      .for("update");
+    if (existing) return { ok: true, reservationId: existing.id };
+
+    // Phase 1 - lock all feature rows and validate limits before any mutation.
+    for (const item of sorted) {
+      const [row] = await tx
+        .select({ count: planUsageTable.count })
+        .from(planUsageTable)
+        .where(
+          and(
+            eq(planUsageTable.userId, userId),
+            eq(planUsageTable.feature, item.feature),
+            eq(planUsageTable.periodStart, periodStart),
+          ),
+        )
+        .for("update");
+
+      const current = row?.count ?? 0;
+      const limit = planLimits[item.feature];
+      if (limit !== null && limit !== undefined && current + item.amount > limit) {
+        return {
+          ok: false,
+          message: `Monthly limit reached: ${FEATURE_LABELS[item.feature] ?? item.feature} is limited to ${limit} per month on your plan.`,
+        };
+      }
+    }
+
+    // Phase 2 - apply increments (same locked rows).
+    for (const item of sorted) {
+      const [row] = await tx
+        .select({ id: planUsageTable.id, count: planUsageTable.count })
+        .from(planUsageTable)
+        .where(
+          and(
+            eq(planUsageTable.userId, userId),
+            eq(planUsageTable.feature, item.feature),
+            eq(planUsageTable.periodStart, periodStart),
+          ),
+        )
+        .for("update");
+
+      if (row) {
+        await tx
+          .update(planUsageTable)
+          .set({ count: row.count + item.amount })
+          .where(eq(planUsageTable.id, row.id));
+      } else {
+        await tx.insert(planUsageTable).values({
+          userId,
+          projectId,
+          feature: item.feature,
+          count: item.amount,
+          periodStart,
+        });
+      }
+    }
+
+    const [res] = await tx
+      .insert(campaignReservationsTable)
+      .values({ operationKey, userId, projectId, periodStart, items: sorted, status: "reserved" })
+      .returning({ id: campaignReservationsTable.id });
+
+    return { ok: true, reservationId: res.id };
+  });
+}
+
+/** Mark a reservation as durably committed after successful generation. */
+export async function finalizeCampaignReservation(operationKey: string): Promise<void> {
+  await db
+    .update(campaignReservationsTable)
+    .set({ status: "finalized", finalizedAt: new Date(), updatedAt: new Date() })
+    .where(
+      and(
+        eq(campaignReservationsTable.operationKey, operationKey),
+        eq(campaignReservationsTable.status, "reserved"),
+      ),
+    );
+}
+
+/** Release a reservation exactly once (idempotent), restoring each channel. */
+export async function releaseCampaignReservation(operationKey: string): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [res] = await tx
+      .select()
+      .from(campaignReservationsTable)
+      .where(eq(campaignReservationsTable.operationKey, operationKey))
+      .for("update");
+    if (!res || res.status !== "reserved") return;
+
+    for (const item of res.items) {
+      const [row] = await tx
+        .select({ id: planUsageTable.id, count: planUsageTable.count })
+        .from(planUsageTable)
+        .where(
+          and(
+            eq(planUsageTable.userId, res.userId),
+            eq(planUsageTable.feature, item.feature),
+            eq(planUsageTable.periodStart, res.periodStart),
+          ),
+        )
+        .for("update");
+      if (row) {
+        await tx
+          .update(planUsageTable)
+          .set({ count: Math.max(0, row.count - item.amount) })
+          .where(eq(planUsageTable.id, row.id));
+      }
+    }
+
+    await tx
+      .update(campaignReservationsTable)
+      .set({ status: "released", releasedAt: new Date(), updatedAt: new Date() })
+      .where(eq(campaignReservationsTable.id, res.id));
+  });
+}
+
+/** Release abandoned `reserved` reservations older than `olderThanMs` (default 30m). */
+export async function reconcileStaleCampaignReservations(olderThanMs = 30 * 60 * 1000): Promise<number> {
+  const cutoff = new Date(Date.now() - olderThanMs);
+  const stale = await db
+    .select({ operationKey: campaignReservationsTable.operationKey })
+    .from(campaignReservationsTable)
+    .where(
+      and(
+        eq(campaignReservationsTable.status, "reserved"),
+        lt(campaignReservationsTable.createdAt, cutoff),
+      ),
+    )
+    .limit(100);
+
+  for (const row of stale) {
+    await releaseCampaignReservation(row.operationKey);
+  }
+  return stale.length;
+}
