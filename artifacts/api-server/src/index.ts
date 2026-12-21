@@ -9,6 +9,7 @@ import { startConciergeReminder } from "./routes/concierge.js";
 import { startSupportEmailRetry, startSupportDailyDigest } from "./routes/support.js";
 import { startRenderMonitor } from "./lib/renderMonitor.js";
 import { startAutonomousOptimizer } from "./lib/autonomousOptimizer.js";
+import { startCampaignReservationRecovery } from "./lib/campaignReservation.js";
 import { checkEncryptionKey, isEncryptedFormat, decryptToken } from "./lib/tokenCrypto.js";
 import { db } from "@workspace/db";
 import { metaConnectionsTable, commercialAssembliesTable } from "@workspace/db";
@@ -432,6 +433,7 @@ app.listen(port, (err) => {
   startSupportDailyDigest();
   startRenderMonitor();
   startAutonomousOptimizer();
+  startCampaignReservationRecovery();
   void runMetaTokenHealthCheck();
   void ensureSupportTicketsTable();
   void ensureSupportKnowledgeBaseTable();

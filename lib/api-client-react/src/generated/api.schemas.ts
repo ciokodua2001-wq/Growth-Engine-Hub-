@@ -520,6 +520,8 @@ export interface VideoInput {
   sampleScript?: string;
   /** Optional transparent-PNG logo asset id to composite onto the finished render. */
   logoAssetId?: number;
+  /** Client-supplied idempotency key; stable across retries of the same logical generation request. */
+  operationKey?: string;
 }
 
 export type VideoDialogueTranscriptItem = { [key: string]: unknown };

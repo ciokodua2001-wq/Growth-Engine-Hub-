@@ -1,3 +1,4 @@
+import pino from "pino";
 import { db, planUsageTable, campaignReservationsTable } from "@workspace/db";
 import { eq, and, lt } from "drizzle-orm";
 import {
@@ -180,4 +181,40 @@ export async function reconcileStaleCampaignReservations(olderThanMs = 30 * 60 *
     await releaseCampaignReservation(row.operationKey);
   }
   return stale.length;
+}
+
+
+const campaignRecoveryLogger = pino({ name: "campaignReservationRecovery" });
+
+/**
+ * Scheduled worker that reconciles abandoned campaign reservations. Guards
+ * against overlapping runs, performs an immediate recovery pass at startup
+ * (restart recovery), and unrefs the timer so it never blocks shutdown.
+ */
+let campaignRecoveryRunning = false;
+export function startCampaignReservationRecovery(
+  intervalMs = 10 * 60 * 1000,
+  staleAfterMs = 30 * 60 * 1000,
+): NodeJS.Timeout {
+  const run = async (): Promise<void> => {
+    if (campaignRecoveryRunning) return; // prevent overlapping execution
+    campaignRecoveryRunning = true;
+    try {
+      const released = await reconcileStaleCampaignReservations(staleAfterMs);
+      if (released > 0) {
+        campaignRecoveryLogger.warn({ released }, "[CampaignReservation] released stale reservations");
+      }
+    } catch (err) {
+      campaignRecoveryLogger.error({ err }, "[CampaignReservation] recovery cycle failed");
+    } finally {
+      campaignRecoveryRunning = false;
+    }
+  };
+
+  campaignRecoveryLogger.info({ intervalMs, staleAfterMs }, "[CampaignReservation] starting recovery worker");
+  void run(); // immediate startup/restart recovery pass
+
+  const interval = setInterval(() => { void run(); }, intervalMs);
+  interval.unref();
+  return interval;
 }

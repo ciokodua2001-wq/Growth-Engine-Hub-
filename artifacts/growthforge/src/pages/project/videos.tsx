@@ -1427,6 +1427,9 @@ export default function ProjectVideos() {
   const [myScriptSaved, setMyScriptSaved] = useState(false);
   const [targetDuration, setTargetDuration] = useState<15 | 30 | 45 | 60 | 90>(45);
   const [blueprintCount, setBlueprintCount] = useState(5);
+  // Stable operation identifier: reused on retry of the same logical generation,
+  // rotated after each successful submission (prevents duplicate provider charges).
+  const generationOpKey = useRef<string>(crypto.randomUUID());
   const [modalOpen, setModalOpen]         = useState(false);
   const [imgModalOpen, setImgModalOpen]   = useState(false);
   const [selectedVideo, setSelectedVideo] = useState<number | null>(null);
@@ -1474,9 +1477,9 @@ export default function ProjectVideos() {
   const handleSubmit = (_url: string, instructions: string, locale: string, sampleScript: string): Promise<void> =>
     new Promise((resolve, reject) => {
       generateVideos.mutate(
-        { id: projectId, data: { mode, count: blueprintCount, prompt: mode === "my_script" ? (myScript || instructions || sampleScript || undefined) : (instructions || undefined), sampleScript: mode === "my_script" ? undefined : (sampleScript || undefined), targetDuration, targetLocale: locale || undefined, logoAssetId: blueprintLogoId ?? undefined } },
+        { id: projectId, data: { mode, count: blueprintCount, prompt: mode === "my_script" ? (myScript || instructions || sampleScript || undefined) : (instructions || undefined), sampleScript: mode === "my_script" ? undefined : (sampleScript || undefined), targetDuration, targetLocale: locale || undefined, logoAssetId: blueprintLogoId ?? undefined, operationKey: generationOpKey.current } },
         {
-          onSuccess: () => { queryClient.invalidateQueries({ queryKey: getListVideosQueryKey(projectId) }); resolve(); },
+          onSuccess: () => { queryClient.invalidateQueries({ queryKey: getListVideosQueryKey(projectId) }); generationOpKey.current = crypto.randomUUID(); resolve(); },
           onError: reject,
         },
       );
@@ -1610,10 +1613,11 @@ export default function ProjectVideos() {
                     setMyScriptSaveError(null);
                     setMyScriptSaved(false);
                     generateVideos.mutate(
-                      { id: projectId, data: { mode: "my_script", prompt: myScript, targetDuration, logoAssetId: blueprintLogoId ?? undefined } },
+                      { id: projectId, data: { mode: "my_script", prompt: myScript, targetDuration, logoAssetId: blueprintLogoId ?? undefined, operationKey: generationOpKey.current } },
                       {
                         onSuccess: () => {
                           setMyScript("");
+                          generationOpKey.current = crypto.randomUUID();
                           setMyScriptSaved(true);
                           queryClient.invalidateQueries({ queryKey: getListVideosQueryKey(projectId) });
                           window.setTimeout(() => setMyScriptSaved(false), 3000);

@@ -75,8 +75,36 @@
     {
       "idx": 10,
       "version": "7",
+      "when": 1797825000000,
+      "tag": "0010_plan_usage_backfill",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
       "when": 1797827617722,
       "tag": "0011_branding_secondary_phone",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797827617723,
+      "tag": "0012_blueprint_entitlement",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797827617724,
+      "tag": "0013_blueprint_operation_idempotency",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797827617725,
+      "tag": "0014_campaign_reservations",
       "breakpoints": true
     }
   ]
