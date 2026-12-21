@@ -156,7 +156,7 @@ router.post("/concierge/request", async (req, res): Promise<void> => {
     )).limit(1);
   if (existing) { res.status(409).json({ error: "You already have a confirmed onboarding session." }); return; }
 
-  const [customerProfile] = await db.select({ email: usersTable.email, name: usersTable.name }).from(usersTable).where(eq(usersTable.id, userId));
+  const [customerProfile] = await db.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.id, userId));
 
   // Validate the chosen appointment slot (server-derived duration, never client-supplied).
   let appointmentAt: Date | null = null;
@@ -175,7 +175,7 @@ router.post("/concierge/request", async (req, res): Promise<void> => {
     reference: generateOnboardingReference(),
     plan: entitlement.plan,
     durationMinutes: entitlement.durationMinutes,
-    customerName: parsed.data.customerName ?? customerProfile?.name ?? null,
+    customerName: parsed.data.customerName ?? null,
     businessName: parsed.data.businessName,
     email: customerProfile?.email ?? null,
     timezone: parsed.data.timezone,
