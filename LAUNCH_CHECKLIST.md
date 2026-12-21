@@ -2,14 +2,44 @@
 
 > **Deadline (UTC):** 2026-12-21T05:54:53Z  (countdown started 2026-12-20T19:54:53Z)
 > **Time remaining:** ~9h45m at last update.
-> **HEAD:** `1c2a4cd` (all fixes committed + pushed + deployed to DEV).
-> **Last updated:** 2026-12-20T19:54:53Z.
+> **HEAD:** `845ee4d` (concierge booking lifecycle + serializer + server TZ + centralised confirmation).
+> **Last updated:** 2026-12-21 (launch-completion mode).
 
 ## Status legend
 - [x] Done + verified this programme
 - [~] Partially done (backend only / no UI)
 - [ ] Not started
 - [!] Requires owner/third-party action
+
+---
+
+
+## 0. Commercial GO / NO-GO decision matrix (evidence-based)
+> "GO" = backend tested + essential journey verifiable; "NO-GO" = a genuine launch blocker remains.
+> Genuine blockers (not optional polish) are marked **BLOCKER**.
+
+| Product | GO / NO-GO | Remaining blockers |
+|---|---|---|
+| Public website | GO | none identified (landing/pricing/legal pages present) |
+| Free Trial | GO (conditional) | full authenticated E2E + screenshots not yet exported |
+| Starter | GO (conditional) | video-pack UI + paid-benefit acceptance not yet verified in browser |
+| Get-Going | GO (conditional) | paid-benefit acceptance not yet verified in browser |
+| Growth | CONDITIONAL GO | concierge manual flow complete; auto-confirm intentionally disabled (safe manual fallback) |
+| Agency | NO-GO | white-label settings UI + 4 authenticated PDFs + seat serialization acceptance incomplete — **BLOCKER** for Agency activation |
+
+**Genuine launch blockers (not optional):**
+1. Live Stripe keys + webhook endpoint for PROD (owner).
+2. PROD domain + SSL cert (currently dev.usegrowthforge.com).
+3. PROD database isolation from DEV.
+4. Legal pages (Privacy/TOS/Refund) + cancellation flow confirmed live.
+5. PROD scheduled workers confirmed enabled.
+6. Agency white-label UI + PDF exports + acceptance (before enabling Agency checkout).
+
+**Optional post-launch backlog (do NOT block launch):**
+- Advanced calendar visualisation (week/day overlays).
+- Sophisticated scheduling automation (auto-confirm, reminders, retry queues).
+- Advanced onboarding analytics.
+- Nonessential dashboard refinements.
 
 ---
 
@@ -24,8 +54,8 @@
 
 ## 2. Concierge onboarding
 - [x] Concierge backend: server-side entitlements (growth=30m/agency=45m, one COMPLETED session, never replenished/multiplied, duplicate-active guard), GF-ONB-YYYY-XXXXXX reference, lifecycle statuses, owner availability defaults, audit log + grant-session override, cross-device preferences. 5 entitlement tests. Migration 0007.
-- [x] Customer interface: optional onboarding invitation + request form + history (verified live). *Premium scheduling modal/calendar/ICS/Meet link UI + server-side preference wiring still pending.*
-- [x] Administrator interface: /admin/concierge with unread badge, active/total stats, status management, private notes, acknowledge, overdue flag — verified live in DEV.
+- [x] Customer interface: premium 3-step booking modal (details -> appointment -> confirm), real availability slots, server-authoritative timezone + customer-local times, status-specific result screen, private-note-safe serializer (no adminNotes/eventId leak).
+- [x] Administrator interface: full appointment details (admin+customer local start-end, TZ labels, tier, reference, project, topics-as-badges), contextual action buttons (confirm/propose/decline/join/open/reschedule/cancel/complete/no-show), independent notes persistence, strict Meet-link confirmation, durable cancel (retain eventId + notify).
 - [x] Google Calendar & Meet integration (Phase 6): admin-only OAuth with crypto state validation + identity verification + least-privilege scope, AES-256-GCM token storage, appointment confirm/cancel wiring, no-false-confirm guard. OAuth credentials mapped to DEV .env from Toolbox (configured=true verified), CALENDAR_TOKEN_ENCRYPTION_KEY generated, existing keys preserved. READY for owner authorisation at Admin -> Concierge -> Connect Google Calendar.
 - [ ] Owner notification recipient verification + delivery/retry/no-false-success.
 - [ ] Screenshots.
