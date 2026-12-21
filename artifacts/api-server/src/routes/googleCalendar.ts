@@ -6,7 +6,7 @@ import { requireUserId } from "../lib/authz.js";
 import {
   isGoogleCalendarConfigured, buildAuthUrl, exchangeCode, encryptToken,
   getConnection, getBusyIntervals, fetchCalendarProfile,
-  generateOAuthState, hashState,
+  generateOAuthState, hashState, assertExpectedAccount,
 } from "../lib/googleCalendar.js";
 
 const router: IRouter = Router();
@@ -99,13 +99,8 @@ router.get("/admin/google-calendar/callback", async (req, res): Promise<void> =>
     const tok = await exchangeCode(code);
     // Verify the ACTUAL connected Google account identity (no hardcoded fallback).
     const profile = await fetchCalendarProfile(tok.access_token);
-    if (!profile.email) {
-      throw new Error("Could not verify the connected Google account identity.");
-    }
-    const expected = process.env.GOOGLE_CALENDAR_EXPECTED_EMAIL?.trim();
-    if (expected && profile.email.toLowerCase() !== expected.toLowerCase()) {
-      throw new Error(`Connected account ${profile.email} does not match expected onboarding account ${expected}.`);
-    }
+    // Enforce the dedicated onboarding account (throws on mismatch/unverified).
+    assertExpectedAccount(profile.email, process.env.GOOGLE_CALENDAR_EXPECTED_EMAIL);
 
     // Preserve any existing working connection until this replacement is fully
     // validated (exchange + identity succeeded above). Update in place, no delete.

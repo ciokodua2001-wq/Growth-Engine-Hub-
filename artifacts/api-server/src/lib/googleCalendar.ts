@@ -189,13 +189,38 @@ export async function deleteEvent(eventId: string): Promise<void> {
   if (!res.ok && res.status !== 410) throw new Error(`Google event delete failed: ${res.status}`);
 }
 
-/** Fetch calendar profile (email) for the connected account. */
-export async function fetchCalendarProfile(accessTokenOverride?: string): Promise<{ email: string }> {
+const USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo";
+
+export interface GoogleIdentity {
+  email: string;
+  emailVerified: boolean;
+  sub: string;
+}
+
+/** Verify the connected Google identity via the OIDC UserInfo endpoint.
+ *  Requires only the openid/email/profile scopes already requested; it does
+ *  NOT call the Calendar settings API (which would need broader permissions).
+ *  Throws on HTTP errors (including expired/invalid tokens) so a failure can
+ *  never be mistaken for a valid identity. */
+export async function fetchCalendarProfile(accessTokenOverride?: string): Promise<GoogleIdentity> {
   const token = accessTokenOverride ?? await getAccessToken();
-  const res = await fetch(`${CALENDAR_BASE}/users/me/settings?maxResults=1`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!res.ok) throw new Error(`Google calendar profile failed: ${res.status}`);
-  // use the tokeninfo endpoint for the email instead
-  const info = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${token}`);
-  const j = (await info.json()) as { email?: string };
-  return { email: j.email ?? "" };
+  const res = await fetch(USERINFO_URL, { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403) throw new Error("Google identity token is expired or invalid.");
+    throw new Error(`Google identity lookup failed: HTTP ${res.status}`);
+  }
+  const j = (await res.json()) as { email?: string; email_verified?: boolean; sub?: string };
+  if (!j.email || !j.email_verified || !j.sub) {
+    throw new Error("Google identity is incomplete or email is not verified.");
+  }
+  return { email: j.email, emailVerified: j.email_verified, sub: j.sub };
+}
+
+/** Reject any connected account other than the expected onboarding account. */
+export function assertExpectedAccount(actual: string, expected?: string): void {
+  const exp = expected?.trim();
+  if (!exp) return;
+  if (actual.toLowerCase() !== exp.toLowerCase()) {
+    throw new Error(`Connected account ${actual} does not match expected onboarding account ${exp}.`);
+  }
 }
