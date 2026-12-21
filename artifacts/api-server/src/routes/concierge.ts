@@ -110,7 +110,7 @@ async function validateAppointmentSlot(start: Date, durationMinutes: number): Pr
 
   // Existing active bookings in the same day/week count toward caps.
   const dayStart = new Date(Date.UTC(yy, mm - 1, dd)); const dayEnd = new Date(dayStart.getTime() + 24 * 3600_000);
-  const active = await db.select({ appointmentAt: conciergeRequestsTable.appointmentAt }).from(conciergeRequestsTable)
+  const active = await db.select({ appointmentAt: conciergeRequestsTable.appointmentAt, durationMinutes: conciergeRequestsTable.durationMinutes }).from(conciergeRequestsTable)
     .where(and(isNotNull(conciergeRequestsTable.appointmentAt), inArray(conciergeRequestsTable.status, ["awaiting_confirmation", "confirmed", "requested"])));
   const sameDay = active.filter((r) => r.appointmentAt && r.appointmentAt >= dayStart && r.appointmentAt < dayEnd);
   if (sameDay.length >= (av.maxPerDay ?? 3)) return { ok: false, reason: "That day is fully booked." };
@@ -119,8 +119,19 @@ async function validateAppointmentSlot(start: Date, durationMinutes: number): Pr
   const sameWeek = active.filter((r) => r.appointmentAt && r.appointmentAt >= weekStart && r.appointmentAt < weekEnd);
   if (sameWeek.length >= (av.maxPerWeek ?? 9)) return { ok: false, reason: "That week is fully booked." };
 
-  // Concurrency: exact-slot collision already taken.
-  if (active.some((r) => r.appointmentAt && Math.abs(r.appointmentAt.getTime() - start.getTime()) < 60_000)) return { ok: false, reason: "That slot was just taken. Please pick another." };
+  // Concurrency: interval-overlap protection using each appointment's own
+  // duration + the configured buffer, so overlapping start times (not just
+  // identical ones) are rejected regardless of differing durations.
+  const buffer = av.bufferMinutes ?? 15;
+  const s = start.getTime() - buffer * 60_000;
+  const e = end.getTime() + buffer * 60_000;
+  const overlaps = active.some((r) => {
+    if (!r.appointmentAt) return false;
+    const rs = r.appointmentAt.getTime();
+    const re = rs + (r.durationMinutes ?? durationMinutes) * 60_000;
+    return rs < e && re > s;
+  });
+  if (overlaps) return { ok: false, reason: "That slot overlaps another appointment. Please pick another." };
   return { ok: true };
 }
 
@@ -209,18 +220,21 @@ router.post("/concierge/request", async (req, res): Promise<void> => {
   // Notify platform owner (email + in-app admin notification).
   const ownerEmail = await getPlatformOwnerEmail();
   const identity = parsed.data.businessName || parsed.data.customerName || "A customer";
+  const apptSummary = appointmentAt
+    ? `Appointment: ${appointmentAt.toLocaleString("en-US", { timeZone: parsed.data.timezone ?? "UTC", dateStyle: "medium", timeStyle: "short" })} (${entitlement.durationMinutes} min)`
+    : "No appointment time selected.";
   if (resend && ownerEmail) {
     await resend.emails.send({
       from: FROM,
       to: ownerEmail,
       subject: `🛎️ Onboarding requested - ${identity}`,
-      html: `<p>${identity} requested personal onboarding.</p><p>Timezone: ${parsed.data.timezone ?? "-"} · Availability: ${parsed.data.preferredAvailability ?? "-"}</p>`,
+      html: `<p>${identity} requested personal onboarding.</p><p>${apptSummary}</p><p>Time zone: ${parsed.data.timezone ?? "-"} · Tier: ${entitlement.plan}</p>`,
     }).catch((err) => logger.warn({ err }, "Concierge: owner notification email failed"));
   }
   await db.insert(adminNotificationsTable).values({
     type: "onboarding_request",
     title: `Onboarding requested - ${identity}`,
-    body: `Timezone: ${parsed.data.timezone ?? "-"} · Availability: ${parsed.data.preferredAvailability ?? "-"}`,
+    body: `${apptSummary} · Time zone: ${parsed.data.timezone ?? "-"} · Tier: ${entitlement.plan}`,
     link: "/admin/concierge",
   }).catch((err) => logger.warn({ err }, "Concierge: admin notification insert failed"));
 

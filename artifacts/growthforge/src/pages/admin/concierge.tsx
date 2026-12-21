@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  ConciergeBell, ChevronDown, ChevronUp, Loader2, RefreshCw, CheckCircle2,
+  ConciergeBell, ChevronDown, ChevronUp, Loader2, RefreshCw, CheckCircle2, Video,
   Clock, User, Globe, CalendarClock, StickyNote, BadgeCheck, CalendarPlus, Unplug,
 } from "lucide-react";
 import AdminLayout from "@/components/admin/admin-layout";
@@ -71,6 +71,35 @@ function timeAgo(iso: string): string {
   return `${Math.floor(h / 24)}d ago`;
 }
 
+const ADMIN_TZ = "America/Edmonton";
+function fmtLocal(iso: string | null, tz?: string | null): string {
+  if (!iso) return "—";
+  try { return new Date(iso).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: tz || "UTC" }); }
+  catch { return new Date(iso).toLocaleString(); }
+}
+function parseCategories(s: string | null): string[] {
+  if (!s) return [];
+  try { const v = JSON.parse(s); return Array.isArray(v) ? v : []; }
+  catch { return s.split(",").map(x => x.trim()).filter(Boolean); }
+}
+
+function Detail({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex flex-col">
+      <span className="text-[10px] text-white/35 font-semibold uppercase tracking-wide">{label}</span>
+      <span className="text-white/80 break-words">{value}</span>
+    </div>
+  );
+}
+function ActionBtn({ label, onClick, primary }: { label: string; onClick: () => void; primary?: boolean }) {
+  return (
+    <button onClick={onClick}
+      className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold ${primary ? "bg-[#00E676] text-black" : "border border-white/15 text-white/70 hover:text-white"}`}>
+      {label}
+    </button>
+  );
+}
+
 function RequestRow({ req }: { req: ConciergeRequest }) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState(req.status);
@@ -98,7 +127,7 @@ function RequestRow({ req }: { req: ConciergeRequest }) {
             {overdue && <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-red-500 text-white">OVERDUE</span>}
           </div>
           <p className="text-xs text-white/40 truncate">
-            {req.timezone ?? "-"} · {req.preferredAvailability ?? "No availability"} · {timeAgo(req.createdAt)}
+            {req.appointmentAt ? `${fmtLocal(req.appointmentAt, req.timezone)} · ${req.durationMinutes ?? 30} min` : "Not yet scheduled"} · {timeAgo(req.createdAt)}
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -109,13 +138,36 @@ function RequestRow({ req }: { req: ConciergeRequest }) {
 
       {open && (
         <div className="border-t border-white/8 px-5 pb-5 pt-4 space-y-4">
-          {req.comments && (
-            <div className="rounded-xl p-4 text-sm text-white/75 whitespace-pre-wrap" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)" }}>
-              {req.comments}
+          {/* Booking details */}
+          <div className="grid sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
+            <Detail label="Customer" value={req.customerName || "—"} />
+            <Detail label="Business" value={req.businessName || "—"} />
+            <Detail label="Email" value={req.email || "—"} />
+            <Detail label="Website" value={req.website || "—"} />
+            <Detail label="Tier" value={req.plan || "—"} />
+            <Detail label="Reference" value={req.reference || "—"} />
+            <Detail label="Duration" value={`${req.durationMinutes ?? 30} minutes`} />
+            <Detail label="Customer time zone" value={req.timezone || "—"} />
+            <Detail label="Appointment (admin)" value={fmtLocal(req.appointmentAt, ADMIN_TZ)} />
+            <Detail label="Appointment (customer)" value={fmtLocal(req.appointmentAt, req.timezone)} />
+          </div>
+
+          {parseCategories(req.categories).length > 0 && (
+            <div>
+              <div className="text-[11px] text-white/40 font-semibold uppercase tracking-wide mb-2">Requested assistance</div>
+              <div className="flex flex-wrap gap-1.5">
+                {parseCategories(req.categories).map(t => (
+                  <span key={t} className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#00E676]/15 text-[#00E676] border border-[#00E676]/25">{t}</span>
+                ))}
+              </div>
             </div>
           )}
-          {req.categories && (
-            <div className="flex items-center gap-1.5 text-xs text-white/40"><Globe className="h-3 w-3" /> {req.categories}</div>
+
+          {req.comments && (
+            <div>
+              <div className="text-[11px] text-white/40 font-semibold uppercase tracking-wide mb-2">Customer notes</div>
+              <div className="rounded-xl p-4 text-sm text-white/75 whitespace-pre-wrap" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)" }}>{req.comments}</div>
+            </div>
           )}
 
           <div>
@@ -131,12 +183,28 @@ function RequestRow({ req }: { req: ConciergeRequest }) {
             />
           </div>
 
+          {/* Contextual actions */}
           <div className="flex flex-wrap items-center gap-2">
-            <select value={status} onChange={e => { setStatus(e.target.value); update.mutate({ status: e.target.value }); }}
-              className="px-3 py-2 rounded-lg text-xs font-semibold text-white/80 focus:outline-none"
-              style={{ background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)" }}>
-              {STATUS_OPTIONS.map(s => <option key={s} value={s} className="text-black">{s.replace("_", " ")}</option>)}
-            </select>
+            {["requested", "awaiting_confirmation"].includes(req.status) && (
+              <>
+                <ActionBtn onClick={() => { setStatus("confirmed"); update.mutate({ status: "confirmed" }); }} primary label="Confirm Appointment" />
+                <ActionBtn onClick={() => update.mutate({ status: "reschedule_requested" })} label="Propose Another Time" />
+                <ActionBtn onClick={() => update.mutate({ status: "cancelled" })} label="Decline" />
+              </>
+            )}
+            {req.status === "confirmed" && (
+              <>
+                {req.meetLink && <a href={req.meetLink} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold bg-[#00E676] text-black"><Video className="h-3 w-3" /> Join Google Meet</a>}
+                {req.eventId && <a href={`https://calendar.google.com/calendar/event?eid=${encodeURIComponent(req.eventId)}`} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-white/15 text-white/70 hover:text-white"><CalendarPlus className="h-3 w-3" /> Open Calendar</a>}
+                <ActionBtn onClick={() => update.mutate({ status: "reschedule_requested" })} label="Reschedule" />
+                <ActionBtn onClick={() => update.mutate({ status: "cancelled" })} label="Cancel Appointment" />
+                <ActionBtn onClick={() => update.mutate({ status: "completed" })} label="Mark Completed" />
+                <ActionBtn onClick={() => update.mutate({ status: "no_show" })} label="Mark No-show" />
+              </>
+            )}
+            {req.status === "completed" && (
+              <span className="text-xs text-white/40 flex items-center gap-1.5"><CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> Completed {req.completedAt ? new Date(req.completedAt).toLocaleDateString() : ""}</span>
+            )}
             {req.acknowledgedAt && (
               <span className="text-[10px] text-white/30 flex items-center gap-1"><CheckCircle2 className="h-3 w-3" /> Ack {new Date(req.acknowledgedAt).toLocaleString()}</span>
             )}
