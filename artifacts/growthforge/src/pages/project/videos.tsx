@@ -17,7 +17,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Loader2, Video as VideoIcon, Play, Sparkles, Film, Check, X,
-  AlertCircle, ChevronDown, RefreshCw,
+  AlertCircle, ChevronDown, ChevronUp, RefreshCw,
   Lock, Download, ExternalLink, Image as LogoIcon,
   Search, Filter, Clock, Archive, BarChart3, RotateCcw,
   Upload,
@@ -1322,8 +1322,9 @@ const PLAN_COLOR: Record<string, string> = {
   agency:      "bg-orange-500/15 text-orange-400 border-orange-500/30",
 };
 
-function UsagePanel({ projectId, plan }: { projectId: number; plan: string }) {
+function UsagePanel({ projectId, plan, defaultCollapsed = false }: { projectId: number; plan: string; defaultCollapsed?: boolean }) {
   const { data: usageData, isLoading } = useGetProjectUsage(projectId);
+  const [collapsed, setCollapsed] = useState(defaultCollapsed);
 
   if (isLoading || !usageData) return null;
 
@@ -1353,11 +1354,21 @@ function UsagePanel({ projectId, plan }: { projectId: number; plan: string }) {
             <span className="text-[10px] text-white/25">resets {resetDate}</span>
           )}
         </div>
-        <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full border ${PLAN_COLOR[plan] ?? "bg-white/10 text-white/60 border-white/20"}`}>
-          {PLAN_LABEL[plan] ?? plan}
-        </span>
+        <div className="flex items-center gap-3">
+          <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full border ${PLAN_COLOR[plan] ?? "bg-white/10 text-white/60 border-white/20"}`}>
+            {PLAN_LABEL[plan] ?? plan}
+          </span>
+          <button
+            onClick={() => setCollapsed((v) => !v)}
+            className="text-white/30 hover:text-white/60 transition-colors"
+            aria-label={collapsed ? "Expand monthly usage" : "Collapse monthly usage"}
+          >
+            {collapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+          </button>
+        </div>
       </div>
 
+      {collapsed ? null : (
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {metrics.map(({ label, feature, icon }) => {
           const entry = usage[feature];
@@ -1398,6 +1409,7 @@ function UsagePanel({ projectId, plan }: { projectId: number; plan: string }) {
           );
         })}
       </div>
+      )}
     </div>
   );
 }
@@ -1633,7 +1645,6 @@ export default function ProjectVideos() {
             </a>
           ) : mode === "my_script" ? null : (
             <div className="flex items-center gap-2 self-end">
-              <VideoWalletWidget compact />
               <button
                 onClick={() => setModalOpen(true)}
                 className="flex items-center gap-2 bg-primary hover:bg-primary/90 text-primary-foreground font-bold px-5 py-2.5 rounded-xl text-sm transition-colors shadow-lg shadow-primary/20"
@@ -1646,15 +1657,20 @@ export default function ProjectVideos() {
         </div>
       </div>
 
-      {/* ── Usage panel ── */}
-      <UsagePanel projectId={projectId} plan={plan} />
-
-      {/* ── Video wallet (non-trial) ── */}
+      {/* ── Full-width Video Production Wallet (beneath creation controls) ── */}
       {!isTrial && (
-        <div className="mt-2 mb-6 max-w-sm">
-          <VideoWalletWidget />
+        <div className="mt-4 mb-6 w-full">
+          <VideoWalletWidget
+            targetDuration={targetDuration}
+            blueprintCount={blueprintCount}
+            mode={mode}
+            projectId={projectId}
+          />
         </div>
       )}
+
+      {/* ── General usage (collapsed by default within Commercial Studio) ── */}
+      <UsagePanel projectId={projectId} plan={plan} defaultCollapsed />
 
       {/* ── Blueprint library ── */}
       {isLoading ? (
