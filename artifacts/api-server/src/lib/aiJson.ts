@@ -218,7 +218,7 @@ export async function runTextModel<T>(params: {
     throw new Error(`All text providers failed (${describeTextProviderChain(chain)}) - ${failures.join(" | ")}`);
   }
 
-  const rates = servedBy === "qwen" ? getQwenCostRates() : null;
+  const rates = servedBy === "qwen" ? getQwenCostRates() : servedBy === "wavespeed" ? getWavespeedCostRates() : null;
   const costPerInputToken = rates ? rates.costPerInputToken : params.geminiCostPerInputToken;
   const costPerOutputToken = rates ? rates.costPerOutputToken : params.geminiCostPerOutputToken;
   return finishCall<T>(

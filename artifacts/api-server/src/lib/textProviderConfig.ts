@@ -54,6 +54,17 @@ export function resolveTextProviderForPlan(plan: string | null | undefined): Tex
 }
 
 /**
+ * The single authoritative routing policy for all text generation.
+ *  - trial → WaveSpeed only (fail-closed: no Gemini fallback ever).
+ *  - paid  → current active provider chain (WaveSpeed primary + Gemini fallback
+ *           once the benchmark is approved; Gemini remains primary until then).
+ */
+export function resolveTextProviderChainForPlan(plan: string | null | undefined): TextProvider[] {
+  if (plan === "trial") return [getTrialTextProvider()];
+  return getTextProviderChain();
+}
+
+/**
  * Hard ceiling (USD) on aggregate trial text spend. The trial provider is
  * intentionally fail-closed: once the ceiling is reached the trial provider is
  * treated as unavailable and the caller returns a friendly retry message rather
@@ -61,8 +72,8 @@ export function resolveTextProviderForPlan(plan: string | null | undefined): Tex
  * enforcement disabled ONLY until the operator sets a real figure.
  */
 export function getTrialExpenditureCeilingUsd(): number {
-  const raw = Number(process.env.TRIAL_TEXT_EXPENDITURE_CEILING_USD ?? "0");
-  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  const raw = Number(process.env.TRIAL_TEXT_EXPENDITURE_CEILING_USD ?? "0.14");
+  return Number.isFinite(raw) && raw >= 0 ? raw : 0.14;
 }
 
 /**
@@ -159,7 +170,7 @@ export function getQwenAudioModel(): string {
  *  for FREE-TRIAL text generation. OpenAI-compatible transport, so it rides the
  *  same request/response path as Qwen/DashScope with only a different base URL,
  *  API key and model id. */
-export const WAVESPEED_DEFAULT_BASE_URL = "https://api.wavespeed.ai/v1";
+export const WAVESPEED_DEFAULT_BASE_URL = "https://llm.wavespeed.ai/v1";
 export const WAVESPEED_DEFAULT_MODEL = "qwen/qwen3.7-flash";
 
 export function getWavespeedApiKey(): string | null {
@@ -228,6 +239,25 @@ export interface QwenCostRates {
 export function getQwenCostRates(): QwenCostRates {
   const perMillionIn = Number(process.env.QWEN_COST_PER_MILLION_INPUT_TOKENS ?? "");
   const perMillionOut = Number(process.env.QWEN_COST_PER_MILLION_OUTPUT_TOKENS ?? "");
+  return {
+    costPerInputToken: Number.isFinite(perMillionIn) && perMillionIn > 0 ? perMillionIn / 1_000_000 : 0,
+    costPerOutputToken: Number.isFinite(perMillionOut) && perMillionOut > 0 ? perMillionOut / 1_000_000 : 0,
+  };
+}
+
+export interface WavespeedCostRates {
+  costPerInputToken: number;
+  costPerOutputToken: number;
+}
+
+/**
+ * WaveSpeed pricing is never borrowed from Gemini. Operator supplies the real
+ * USD-per-1M-token rates; until then spend is 0 and deductPlatformCredits()
+ * short-circuits (no fabricated accounting rows). Token counts are still logged.
+ */
+export function getWavespeedCostRates(): WavespeedCostRates {
+  const perMillionIn = Number(process.env.WAVESPEED_COST_PER_MILLION_INPUT_TOKENS ?? "");
+  const perMillionOut = Number(process.env.WAVESPEED_COST_PER_MILLION_OUTPUT_TOKENS ?? "");
   return {
     costPerInputToken: Number.isFinite(perMillionIn) && perMillionIn > 0 ? perMillionIn / 1_000_000 : 0,
     costPerOutputToken: Number.isFinite(perMillionOut) && perMillionOut > 0 ? perMillionOut / 1_000_000 : 0,

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
   resolveTextProviderForPlan,
+  resolveTextProviderChainForPlan,
   getTrialTextProvider,
   getTrialTextModel,
   getTrialExpenditureCeilingUsd,
@@ -8,6 +9,7 @@ import {
   checkTextProviderReadiness,
   getWavespeedBaseUrl,
   getWavespeedTextModel,
+  getWavespeedCostRates,
   WAVESPEED_DEFAULT_BASE_URL,
   WAVESPEED_DEFAULT_MODEL,
 } from "../lib/textProviderConfig.js";
@@ -53,7 +55,8 @@ describe("trial text provider routing (WaveSpeed)", () => {
   });
 
   it("uses the WaveSpeed base URL", () => {
-    expect(getWavespeedBaseUrl()).toBe(WAVESPEED_DEFAULT_BASE_URL);
+    expect(getWavespeedBaseUrl()).toBe("https://llm.wavespeed.ai/v1");
+    expect(WAVESPEED_DEFAULT_BASE_URL).toBe("https://llm.wavespeed.ai/v1");
   });
 
   it("is fail-closed: trial provider never falls back to an expensive model", () => {
@@ -61,8 +64,8 @@ describe("trial text provider routing (WaveSpeed)", () => {
     expect(getTextProviderFallback("wavespeed")).toBeNull();
   });
 
-  it("enforces a configurable trial expenditure ceiling", () => {
-    expect(getTrialExpenditureCeilingUsd()).toBe(0); // disabled until set
+  it("enforces a configurable trial expenditure ceiling (default $0.14)", () => {
+    expect(getTrialExpenditureCeilingUsd()).toBe(0.14);
     setEnv("TRIAL_TEXT_EXPENDITURE_CEILING_USD", "25.50");
     expect(getTrialExpenditureCeilingUsd()).toBe(25.5);
   });
@@ -71,6 +74,19 @@ describe("trial text provider routing (WaveSpeed)", () => {
     expect(checkTextProviderReadiness("wavespeed")).toMatchObject({ ok: false, provider: "wavespeed" });
     setEnv("WAVESPEED_API_KEY", "sk-test");
     expect(checkTextProviderReadiness("wavespeed")).toMatchObject({ ok: true, provider: "wavespeed" });
+  });
+
+  it("resolves the authoritative per-plan chain (trial fail-closed, paid has fallback)", () => {
+    expect(resolveTextProviderChainForPlan("trial")).toEqual(["wavespeed"]);
+    // Paid chain: current active provider (+ fallback) — unchanged until benchmark approved.
+    expect(resolveTextProviderChainForPlan("starter").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("accounts WaveSpeed spend with WaveSpeed rates, never Gemini pricing", () => {
+    expect(getWavespeedCostRates()).toEqual({ costPerInputToken: 0, costPerOutputToken: 0 });
+    setEnv("WAVESPEED_COST_PER_MILLION_INPUT_TOKENS", "0.07");
+    setEnv("WAVESPEED_COST_PER_MILLION_OUTPUT_TOKENS", "0.21");
+    expect(getWavespeedCostRates()).toEqual({ costPerInputToken: 7e-8, costPerOutputToken: 2.1e-7 });
   });
 
   it("honours an operator-configured trial provider override", () => {
