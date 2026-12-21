@@ -1071,7 +1071,7 @@ export default function LandingPage() {
           <FadeIn className="text-center mb-10">
             <SectionLabel>Pricing</SectionLabel>
             <h2 className="text-4xl md:text-5xl font-black tracking-tighter text-white mb-4">Simple, Transparent Pricing</h2>
-            <p className="text-white/50 text-lg">Replace a $120K/year marketing team for a fraction of the cost.</p>
+            <p className="text-white/50 text-lg">Your AI marketing department, starting at just $39/month.</p>
           </FadeIn>
           <FadeIn className="flex justify-center mb-10">
             <div className="flex items-center gap-2 px-4 py-2 rounded-full border border-[#00E676]/30 bg-[#00E676]/10">
@@ -1147,7 +1147,7 @@ export default function LandingPage() {
                             {g.items.map((item: { text: string; explain?: FeatureKey }, idx: number) => {
                               const isSub = item.text.startsWith("Up to") || item.text.startsWith("up to");
                               const detail = item.explain === "video_allowance"
-                                ? `${formatVideoBreakdown(plan.videoSeconds)} — mix lengths within your monthly allowance.`
+                                ? `${formatVideoBreakdown(plan.videoSeconds)} - mix lengths within your monthly allowance.`
                                 : undefined;
                               return (
                                 <li key={idx} className={`flex items-start gap-1.5 ${isSub ? "pl-4" : ""}`}>
