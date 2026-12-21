@@ -10,7 +10,7 @@ const router: IRouter = Router();
 router.param("id", requireProjectOwnershipParam());
 
 const BrandingSchema = z.object({
-  companyName: z.string().trim().min(1).max(120),
+  companyName: z.string().trim().min(1).max(120).nullable().optional(),
   logoUrl: z.string().trim().url().max(500).nullable().optional(),
   accentColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional(),
   secondaryColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional(),
@@ -70,7 +70,7 @@ router.put("/projects/:id/branding", async (req, res): Promise<void> => {
     const [updated] = await db
       .update(projectsTable)
       .set({
-        brandingCompanyName: d.companyName,
+        brandingCompanyName: d.companyName ?? null,
         logoUrl: d.logoUrl ?? null,
         brandingAccentColor: d.accentColor ?? null,
         brandingSecondaryColor: d.secondaryColor ?? null,
