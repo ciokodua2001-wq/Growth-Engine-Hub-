@@ -15,6 +15,8 @@ import {
 import { generateJson } from "../lib/aiJson.js";
 import { consumeQuota } from "../lib/planLimits.js";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
+import { resolveReportBranding } from "../lib/reportBranding.js";
+import { resolveLogoBytes } from "../lib/reportPdf.js";
 import { recordGeneratedBatch, recordGenerated, hashContent } from "../lib/contentIntegrity.js";
 
 const router: IRouter = Router();
@@ -277,13 +279,10 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
     return;
   }
 
-  const isWhiteLabel = (project?.plan === "growth" || project?.plan === "agency") && !!project?.brandingCompanyName;
-  const wlCompany = isWhiteLabel ? (project!.brandingCompanyName ?? "") : "GrowthForge AI";
-  const wlTagline = isWhiteLabel ? "" : "Strapli Technologies Inc. · UseGrowthForge.com";
-  const wlAccent = isWhiteLabel && project?.brandingAccentColor ? project.brandingAccentColor : PDF_GREEN;
-  const wlFooter = isWhiteLabel ? (project?.brandingFooter ?? `${wlCompany} · Confidential`) : "GrowthForge AI · Confidential";
-  const wlFilename = isWhiteLabel
-    ? `${wlCompany.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "client"}-competitor-report.pdf`
+  const branding = resolveReportBranding(project);
+  const logo = branding.logoUrl ? await resolveLogoBytes(branding.logoUrl) : null;
+  const wlFilename = branding.isWhiteLabel
+    ? `${branding.filenamePrefix}-competitor-report.pdf`
     : `competitor-report-${projectId}.pdf`;
 
   const buffer = await buildPdfBuffer((doc) => {
@@ -291,11 +290,10 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
 
     // Header
     doc.rect(0, 0, 595, 72).fill(PDF_DARK);
-    doc.font("Helvetica-Bold").fontSize(16).fillColor(wlAccent).text(wlCompany, 60, 18);
-    const wlSub = isWhiteLabel
-      ? [project?.brandingWebsite, project?.brandingContactEmail].filter(Boolean).join(" · ")
-      : wlTagline;
-    if (wlSub) doc.font("Helvetica").fontSize(8).fillColor(PDF_GRAY).text(wlSub, 60, 38);
+    let hx = 60;
+    if (logo) { try { doc.image(logo, 60, 16, { height: 36 }); hx = 116; } catch { hx = 60; } }
+    doc.font("Helvetica-Bold").fontSize(16).fillColor(branding.primary).text(branding.companyName, hx, 18);
+    if (branding.tagline) doc.font("Helvetica").fontSize(8).fillColor(PDF_GRAY).text(branding.tagline, hx, 38);
     doc.font("Helvetica-Bold").fontSize(11).fillColor(PDF_WHITE).text("COMPETITIVE INTELLIGENCE REPORT", 60, 54);
 
     let y = 88;
@@ -305,9 +303,9 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
 
     const section = (label: string) => {
       if (y > 700) { doc.addPage(); y = 60; }
-      doc.font("Helvetica-Bold").fontSize(10).fillColor(wlAccent).text(label, 60, y);
+      doc.font("Helvetica-Bold").fontSize(10).fillColor(branding.primary).text(label, 60, y);
       y += 14;
-      doc.moveTo(60, y).lineTo(535, y).strokeColor(wlAccent).lineWidth(0.4).stroke();
+      doc.moveTo(60, y).lineTo(535, y).strokeColor(branding.primary).lineWidth(0.4).stroke();
       y += 8;
     };
 
@@ -357,7 +355,7 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
       scores.forEach(([label, val]) => {
         if (val == null) return;
         doc.font("Helvetica").fontSize(8).fillColor(PDF_GRAY).text(`${label}: `, 60, y, { continued: true });
-        doc.font("Helvetica-Bold").fillColor(wlAccent).text(`${val}/100`);
+        doc.font("Helvetica-Bold").fillColor(branding.primary).text(`${val}/100`);
         y = doc.y + 2;
       });
       y += 4;
@@ -373,7 +371,7 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
     });
 
     doc.font("Helvetica").fontSize(7).fillColor(PDF_GRAY)
-      .text(`${wlFooter} · ${generated}`, 60, 820, { width: PDF_W, align: "center" });
+      .text(`${branding.footer} · ${generated}`, 60, 820, { width: PDF_W, align: "center" });
   });
 
   res.setHeader("Content-Type", "application/pdf");

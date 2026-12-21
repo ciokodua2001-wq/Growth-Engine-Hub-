@@ -1,0 +1,77 @@
+import { Router, type IRouter } from "express";
+import { eq, desc } from "drizzle-orm";
+import { db, projectsTable, businessAnalysisTable } from "@workspace/db";
+import { requireProjectOwnershipParam } from "../lib/authz.js";
+import { resolveReportBranding } from "../lib/reportBranding.js";
+import { resolveLogoBytes, buildPdfBuffer, pdfHeader, pdfSection, pdfBody, pdfFooter, PDF_W } from "../lib/reportPdf.js";
+
+const router: IRouter = Router();
+router.param("id", requireProjectOwnershipParam());
+
+/** Website Analysis PDF - built from existing business-analysis data only.
+ *  No AI generation is triggered; empty fields are simply omitted. */
+router.get("/projects/:id/website-analysis/pdf", async (req, res): Promise<void> => {
+  const projectId = req.project!.id;
+
+  const [analysis] = await db.select().from(businessAnalysisTable)
+    .where(eq(businessAnalysisTable.projectId, projectId))
+    .orderBy(desc(businessAnalysisTable.createdAt));
+
+  if (!analysis) {
+    res.status(404).json({ error: "Run a website analysis before exporting this report" });
+    return;
+  }
+
+  const branding = resolveReportBranding(req.project ?? null);
+  const logo = branding.logoUrl ? await resolveLogoBytes(branding.logoUrl) : null;
+
+  const sections: Array<[string, string | null]> = [
+    ["BUSINESS OVERVIEW", analysis.businessSummary],
+    ["INDUSTRY", analysis.industry],
+    ["PRODUCTS", analysis.products],
+    ["SERVICES", analysis.services],
+    ["UNIQUE VALUE PROPOSITION", analysis.uniqueValueProposition],
+    ["TARGET CUSTOMERS", analysis.targetCustomers],
+    ["IDEAL CUSTOMER PROFILE", analysis.idealCustomerProfile],
+    ["CUSTOMER PAIN POINTS", analysis.customerPainPoints],
+    ["BRAND VOICE", analysis.brandVoice],
+    ["BRAND POSITIONING", analysis.brandPositioning],
+    ["CUSTOMER BENEFITS", analysis.customerBenefits],
+    ["PURCHASE TRIGGERS", analysis.purchaseTriggers],
+    ["MARKET OPPORTUNITIES", analysis.marketOpportunities],
+    ["GROWTH OPPORTUNITIES", analysis.growthOpportunities],
+  ].filter(([, v]) => typeof v === "string" && v.trim().length > 0);
+
+  if (sections.length === 0) {
+    res.status(404).json({ error: "No website analysis findings available to export" });
+    return;
+  }
+
+  const buffer = await buildPdfBuffer(async (doc) => {
+    const generated = new Date().toUTCString();
+    let y = await pdfHeader(
+      doc,
+      "Website Analysis Report",
+      `${req.project?.name ?? "Project"} · Generated ${generated}`,
+      branding,
+      undefined,
+    );
+
+    for (const [label, content] of sections) {
+      y = pdfSection(doc, label, y, branding.primary);
+      y = pdfBody(doc, content ?? "", y);
+    }
+
+    pdfFooter(doc, branding, generated);
+  });
+
+  const filename = branding.isWhiteLabel
+    ? `${branding.filenamePrefix}-website-analysis.pdf`
+    : `website-analysis-${projectId}.pdf`;
+
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  res.send(buffer);
+});
+
+export default router;

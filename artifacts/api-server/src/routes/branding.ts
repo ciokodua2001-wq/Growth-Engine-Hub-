@@ -3,6 +3,7 @@ import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { db, projectsTable } from "@workspace/db";
 import { requireProjectOwnershipParam } from "../lib/authz.js";
+import { ObjectStorageService, ObjectNotFoundError } from "../lib/objectStorage.js";
 import { logger } from "../lib/logger.js";
 
 const router: IRouter = Router();
@@ -86,6 +87,43 @@ router.put("/projects/:id/branding", async (req, res): Promise<void> => {
   } catch (err) {
     logger.error({ err }, "PUT /projects/:id/branding failed");
     res.status(500).json({ error: "Failed to save branding settings." });
+  }
+});
+
+
+const objectStorageService = new ObjectStorageService();
+
+/** Step 1 of logo upload: request a presigned PUT URL (owner-only, premium tiers). */
+router.post("/projects/:id/branding/logo", async (req, res): Promise<void> => {
+  if (!req.isProjectOwner) { res.status(403).json({ error: "Only the project owner can upload a logo." }); return; }
+  if (!whiteLabelEligible(req)) { res.status(403).json({ error: "White-label branding is available on the Growth and Agency plans." }); return; }
+  try {
+    const uploadURL = await objectStorageService.getObjectEntityUploadURL();
+    const objectPath = objectStorageService.normalizeObjectEntityPath(uploadURL);
+    res.json({ uploadURL, objectPath });
+  } catch (err) {
+    logger.error({ err }, "POST /projects/:id/branding/logo failed");
+    res.status(500).json({ error: "Failed to generate logo upload URL." });
+  }
+});
+
+/** Step 2 of logo upload: confirm the uploaded object and store it as the project logo. */
+router.post("/projects/:id/branding/logo/confirm", async (req, res): Promise<void> => {
+  if (!req.isProjectOwner) { res.status(403).json({ error: "Only the project owner can upload a logo." }); return; }
+  if (!whiteLabelEligible(req)) { res.status(403).json({ error: "White-label branding is available on the Growth and Agency plans." }); return; }
+  const objectPath = (req.body as { objectPath?: string } | undefined)?.objectPath;
+  if (!objectPath || !objectPath.startsWith("/objects/")) { res.status(400).json({ error: "objectPath is required" }); return; }
+  try {
+    await objectStorageService.getObjectEntityFile(objectPath); // throws if the upload is missing
+    const [updated] = await db.update(projectsTable)
+      .set({ logoUrl: objectPath })
+      .where(eq(projectsTable.id, req.project!.id))
+      .returning();
+    res.json({ ok: true, logoUrl: updated?.logoUrl ?? null });
+  } catch (err) {
+    if (err instanceof ObjectNotFoundError) { res.status(404).json({ error: "Uploaded logo not found. Please upload the file first." }); return; }
+    logger.error({ err }, "POST /projects/:id/branding/logo/confirm failed");
+    res.status(500).json({ error: "Failed to save logo." });
   }
 });
 

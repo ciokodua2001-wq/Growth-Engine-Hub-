@@ -34,6 +34,8 @@ import {
   GetAgentHistoryParams,
 } from "@workspace/api-zod";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
+import { resolveReportBranding } from "../lib/reportBranding.js";
+import { resolveLogoBytes } from "../lib/reportPdf.js";
 
 const router: IRouter = Router();
 
@@ -497,11 +499,8 @@ router.get("/projects/:id/reports/:reportId/pdf", async (req, res): Promise<void
 
   const [proj] = await db.select().from(projectsTable).where(eq(projectsTable.id, projectId));
 
-  const isWhiteLabel = (proj?.plan === "growth" || proj?.plan === "agency") && !!proj?.brandingCompanyName;
-  const wlCompany = isWhiteLabel ? (proj!.brandingCompanyName ?? "") : "GrowthForge AI";
-  const wlTagline = isWhiteLabel ? "" : "Strapli Technologies Inc. · UseGrowthForge.com";
-  const wlAccent = isWhiteLabel && proj?.brandingAccentColor ? proj.brandingAccentColor : PDF_GREEN_C;
-  const wlFooter = isWhiteLabel ? (proj?.brandingFooter ?? `${wlCompany} · Confidential`) : "GrowthForge AI · Confidential";
+  const branding = resolveReportBranding(proj);
+  const logo = branding.logoUrl ? await resolveLogoBytes(branding.logoUrl) : null;
 
   const buffer = await buildPdfBufferC((doc) => {
     const generated = new Date().toUTCString();
@@ -510,8 +509,10 @@ router.get("/projects/:id/reports/:reportId/pdf", async (req, res): Promise<void
 
     // Header
     doc.rect(0, 0, 595, 72).fill(PDF_DARK_C);
-    doc.font("Helvetica-Bold").fontSize(16).fillColor(wlAccent).text(wlCompany, 60, 18);
-    if (wlTagline) doc.font("Helvetica").fontSize(8).fillColor(PDF_GRAY_C).text(wlTagline, 60, 38);
+    let hx = 60;
+    if (logo) { try { doc.image(logo, 60, 16, { height: 36 }); hx = 116; } catch { hx = 60; } }
+    doc.font("Helvetica-Bold").fontSize(16).fillColor(branding.primary).text(branding.companyName, hx, 18);
+    if (branding.tagline) doc.font("Helvetica").fontSize(8).fillColor(PDF_GRAY_C).text(branding.tagline, hx, 38);
     doc.font("Helvetica-Bold").fontSize(11).fillColor(PDF_WHITE_C).text(reportTitle.toUpperCase(), 60, 54);
 
     let y = 88;
@@ -521,9 +522,9 @@ router.get("/projects/:id/reports/:reportId/pdf", async (req, res): Promise<void
 
     const section = (label: string) => {
       if (y > 700) { doc.addPage(); y = 60; }
-      doc.font("Helvetica-Bold").fontSize(10).fillColor(wlAccent).text(label, 60, y);
+      doc.font("Helvetica-Bold").fontSize(10).fillColor(branding.primary).text(label, 60, y);
       y += 14;
-      doc.moveTo(60, y).lineTo(535, y).strokeColor(wlAccent).lineWidth(0.4).stroke();
+      doc.moveTo(60, y).lineTo(535, y).strokeColor(branding.primary).lineWidth(0.4).stroke();
       y += 8;
     };
 
@@ -593,7 +594,7 @@ router.get("/projects/:id/reports/:reportId/pdf", async (req, res): Promise<void
     }
 
     doc.font("Helvetica").fontSize(7).fillColor(PDF_GRAY_C)
-      .text(`${wlFooter} · ${generated}`, 60, 820, { width: PDF_W_C, align: "center" });
+      .text(`${branding.footer} · ${generated}`, 60, 820, { width: PDF_W_C, align: "center" });
   });
 
   res.setHeader("Content-Type", "application/pdf");

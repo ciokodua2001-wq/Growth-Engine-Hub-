@@ -25,6 +25,8 @@ import {
 import { generateJson } from "../lib/aiJson.js";
 import { consumeQuota } from "../lib/planLimits.js";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
+import { resolveReportBranding } from "../lib/reportBranding.js";
+import { resolveLogoBytes } from "../lib/reportPdf.js";
 import { recordGenerated, recordGeneratedBatch, hashContent } from "../lib/contentIntegrity.js";
 import { notifyAnalysisComplete } from "../lib/emailNotifier.js";
 import { projectIdentityLabel } from "../lib/projectContext.js";
@@ -563,10 +565,12 @@ const PDF_GRAY = "#7a8fa6";
 const PDF_WHITE = "#ffffff";
 const PDF_W = 595 - 120; // usable width at 60px margins
 
-function pdfHeader(doc: InstanceType<typeof PDFDocument>, title: string, subtitle: string, accentColor = PDF_GREEN, companyName = "GrowthForge AI", tagline = "Strapli Technologies Inc. · UseGrowthForge.com") {
+function pdfHeader(doc: InstanceType<typeof PDFDocument>, title: string, subtitle: string, accentColor = PDF_GREEN, companyName = "GrowthForge AI", tagline = "Strapli Technologies Inc. · UseGrowthForge.com", logo?: Buffer | null) {
   doc.rect(0, 0, 595, 72).fill(PDF_DARK);
-  doc.font("Helvetica-Bold").fontSize(16).fillColor(accentColor).text(companyName, 60, 18);
-  if (tagline) doc.font("Helvetica").fontSize(8).fillColor(PDF_GRAY).text(tagline, 60, 38);
+  let hx = 60;
+  if (logo) { try { doc.image(logo, 60, 16, { height: 36 }); hx = 116; } catch { hx = 60; } }
+  doc.font("Helvetica-Bold").fontSize(16).fillColor(accentColor).text(companyName, hx, 18);
+  if (tagline) doc.font("Helvetica").fontSize(8).fillColor(PDF_GRAY).text(tagline, hx, 38);
   doc.font("Helvetica-Bold").fontSize(11).fillColor(PDF_WHITE).text(title.toUpperCase(), 60, 54);
   doc.moveDown(0);
   let y = 88;
@@ -741,15 +745,12 @@ router.get("/projects/:id/strategy/pdf", async (req, res): Promise<void> => {
 
   const [project] = await db.select().from(projectsTable).where(eq(projectsTable.id, params.data.id));
 
-  const isWhiteLabel = (project?.plan === "growth" || project?.plan === "agency") && !!project?.brandingCompanyName;
-  const wlCompany = isWhiteLabel ? (project!.brandingCompanyName ?? "") : "GrowthForge AI";
-  const wlTagline = isWhiteLabel ? "" : "Strapli Technologies Inc. · UseGrowthForge.com";
-  const wlAccent = isWhiteLabel && project?.brandingAccentColor ? project.brandingAccentColor : PDF_GREEN;
-  const wlFooter = isWhiteLabel ? (project?.brandingFooter ?? `${wlCompany} · Confidential`) : "GrowthForge AI · Confidential";
+  const branding = resolveReportBranding(project);
+  const logo = branding.logoUrl ? await resolveLogoBytes(branding.logoUrl) : null;
 
   const buffer = await buildPdfBuffer((doc) => {
     const generated = new Date().toUTCString();
-    let y = pdfHeader(doc, "Marketing Strategy", `${project?.name ?? "Project"} · Generated ${generated}`, wlAccent, wlCompany, wlTagline);
+    let y = pdfHeader(doc, "Marketing Strategy", `${project?.name ?? "Project"} · Generated ${generated}`, branding.primary, branding.companyName, branding.tagline, logo);
 
     const sections: [string, string | null][] = [
       ["POSITIONING STATEMENT", strategy.positioningStatement],
@@ -763,17 +764,17 @@ router.get("/projects/:id/strategy/pdf", async (req, res): Promise<void> => {
 
     for (const [sectionLabel, content] of sections) {
       if (!content) continue;
-      y = pdfSection(doc, sectionLabel, y, wlAccent);
+      y = pdfSection(doc, sectionLabel, y, branding.primary);
       const subsections = pdfParseSubsections(content);
       for (const { label, body } of subsections) {
-        y = pdfSubBlock(doc, label, body, y, wlAccent);
+        y = pdfSubBlock(doc, label, body, y, branding.primary);
       }
       const sectionResources = STRATEGY_PDF_RESOURCES[sectionLabel];
       if (sectionResources) y = pdfResourceLinks(doc, sectionResources, y);
     }
 
     doc.font("Helvetica").fontSize(7).fillColor(PDF_GRAY)
-      .text(`${wlFooter} · ${generated}`, 60, 820, { width: PDF_W, align: "center" });
+      .text(`${branding.footer} · ${generated}`, 60, 820, { width: PDF_W, align: "center" });
   });
 
   res.setHeader("Content-Type", "application/pdf");

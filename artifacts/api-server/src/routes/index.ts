@@ -39,6 +39,7 @@ import calendarRouter from "./calendar.js";
 import conciergeRouter from "./concierge.js";
 import googleCalendarRouter from "./googleCalendar.js";
 import brandingRouter from "./branding.js";
+import reportWebsiteRouter from "./reportWebsite.js";
 
 const router: IRouter = Router();
 
@@ -82,5 +83,6 @@ router.use(calendarRouter);
 router.use(conciergeRouter);
 router.use(googleCalendarRouter);
 router.use(brandingRouter);
+router.use(reportWebsiteRouter);
 
 export default router;
