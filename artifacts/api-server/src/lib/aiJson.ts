@@ -1,12 +1,14 @@
 import { deductPlatformCredits } from "./platformCredits.js";
 import { getLocaleProfile, injectCulturalNuance } from "./localization.js";
-import { callGeminiRaw, callQwenRaw, isProviderOutageError, type RawTextCall } from "./textProviders.js";
+import { callGeminiRaw, callQwenRaw, callWavespeedRaw, isProviderOutageError, type RawTextCall } from "./textProviders.js";
 import {
   checkTextProviderReadiness,
   describeTextProviderChain,
   getActiveTextProvider,
   getQwenCostRates,
+  getWavespeedCostRates,
   getTextProviderChain,
+  resolveTextProviderChainForPlan,
   type QwenTextTier,
   type TextProvider,
 } from "./textProviderConfig.js";
@@ -104,6 +106,7 @@ function extractJsonBlock(text: string): string {
 async function callTextModel<T>(params: {
   tier: QwenTextTier;
   provider?: TextProvider;
+  plan?: string | null;
   geminiModel: string;
   geminiCostPerInputToken: number;
   geminiCostPerOutputToken: number;
@@ -137,6 +140,7 @@ export interface TextModelOutcome<T> {
 export async function runTextModel<T>(params: {
   tier: QwenTextTier;
   provider?: TextProvider;
+  plan?: string | null;
   geminiModel: string;
   geminiCostPerInputToken: number;
   geminiCostPerOutputToken: number;
@@ -158,7 +162,11 @@ export async function runTextModel<T>(params: {
   // An explicit provider pins the call (no failover): the benchmark must know
   // which model answered, and a comparison where one vendor silently covered
   // for the other would be measuring nothing.
-  const chain = params.provider ? [params.provider] : getTextProviderChain();
+  const chain = params.provider
+    ? [params.provider]
+    : params.plan != null
+      ? resolveTextProviderChainForPlan(params.plan)
+      : getTextProviderChain();
   const transportParams = {
     system: enrichedSystem,
     prompt: params.prompt,

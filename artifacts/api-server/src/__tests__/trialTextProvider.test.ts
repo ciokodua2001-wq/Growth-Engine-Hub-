@@ -25,6 +25,7 @@ beforeEach(() => {
   for (const k of [
     "TRIAL_TEXT_PROVIDER", "TRIAL_TEXT_MODEL", "TRIAL_TEXT_EXPENDITURE_CEILING_USD",
     "WAVESPEED_API_KEY", "WAVESPEED_BASE_URL", "WAVESPEED_TEXT_MODEL",
+    "WAVESPEED_COST_PER_MILLION_INPUT_TOKENS", "WAVESPEED_COST_PER_MILLION_OUTPUT_TOKENS",
     "ACTIVE_TEXT_PROVIDER", "TEXT_PROVIDER_FALLBACK",
   ]) { savedEnv[k] = process.env[k]; delete process.env[k]; }
 });
@@ -59,8 +60,12 @@ describe("trial text provider routing (WaveSpeed)", () => {
     expect(WAVESPEED_DEFAULT_BASE_URL).toBe("https://llm.wavespeed.ai/v1");
   });
 
-  it("is fail-closed: trial provider never falls back to an expensive model", () => {
-    setEnv("TEXT_PROVIDER_FALLBACK", "qwen");
+  it("is fail-closed for trial, but paid supports Gemini fallback", () => {
+    // Trial chain never includes Gemini (fail-closed).
+    expect(resolveTextProviderChainForPlan("trial")).toEqual(["wavespeed"]);
+    // Paid wavespeed-primary fails over to Gemini.
+    expect(getTextProviderFallback("wavespeed")).toBe("gemini");
+    setEnv("TEXT_PROVIDER_FALLBACK", "none");
     expect(getTextProviderFallback("wavespeed")).toBeNull();
   });
 
@@ -73,6 +78,10 @@ describe("trial text provider routing (WaveSpeed)", () => {
   it("reports unconfigured WaveSpeed as not-ready (graceful fail)", () => {
     expect(checkTextProviderReadiness("wavespeed")).toMatchObject({ ok: false, provider: "wavespeed" });
     setEnv("WAVESPEED_API_KEY", "sk-test");
+    // Key present but pricing missing -> still not billable.
+    expect(checkTextProviderReadiness("wavespeed")).toMatchObject({ ok: false, provider: "wavespeed" });
+    setEnv("WAVESPEED_COST_PER_MILLION_INPUT_TOKENS", "0.07");
+    setEnv("WAVESPEED_COST_PER_MILLION_OUTPUT_TOKENS", "0.21");
     expect(checkTextProviderReadiness("wavespeed")).toMatchObject({ ok: true, provider: "wavespeed" });
   });
 

@@ -97,12 +97,13 @@ export function getTextProviderFallback(primary: TextProvider): TextProvider | n
   // fallback at all, which is the opposite of why this exists.)
   const raw = (process.env.TEXT_PROVIDER_FALLBACK ?? "").trim().toLowerCase();
   if (FALLBACK_NONE.has(raw)) return null;
-  const candidate = VALID_PROVIDERS.includes(raw as TextProvider) ? (raw as TextProvider) : "qwen";
+  // Plan-aware default: WaveSpeed (paid primary) fails over to Gemini; the
+  // incumbent default for other providers stays qwen.
+  const candidate = VALID_PROVIDERS.includes(raw as TextProvider)
+    ? (raw as TextProvider)
+    : primary === "wavespeed" ? "gemini" : "qwen";
   // Never "fall back" to the provider that just failed.
   if (candidate === primary) return null;
-  // Trial provider is fail-closed: never fail over to an expensive production
-  // model (gemini/qwen) from the cheap trial endpoint.
-  if (primary === "wavespeed") return null;
   // No credential -> no point offering a fallback that can only error.
   if (candidate === "qwen" && !getQwenApiKey()) return null;
   return candidate;
@@ -278,6 +279,14 @@ export function checkTextProviderReadiness(provider = getActiveTextProvider()): 
   if (provider === "wavespeed") {
     if (!getWavespeedApiKey()) {
       return { ok: false, provider, reason: "TRIAL_TEXT_PROVIDER=wavespeed but WAVESPEED_API_KEY is not set." };
+    }
+    const rates = getWavespeedCostRates();
+    if (rates.costPerInputToken <= 0 || rates.costPerOutputToken <= 0) {
+      return {
+        ok: false,
+        provider,
+        reason: "WaveSpeed pricing is not configured - set WAVESPEED_COST_PER_MILLION_INPUT_TOKENS and WAVESPEED_COST_PER_MILLION_OUTPUT_TOKENS before enabling billable execution.",
+      };
     }
     return { ok: true, provider };
   }
