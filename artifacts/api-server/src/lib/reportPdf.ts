@@ -37,7 +37,7 @@ export async function resolveLogoBytes(logoRef: string, resolveSigned?: LogoReso
   }
 }
 
-export function buildPdfBuffer(builder: (doc: InstanceType<typeof PDFDocument>) => void): Promise<Buffer> {
+export function buildPdfBuffer(builder: (doc: InstanceType<typeof PDFDocument>) => void | Promise<void>): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
     const doc = new PDFDocument({ margin: PDF_MARGIN, size: "A4" });
     const fillBackground = () => {
@@ -53,9 +53,11 @@ export function buildPdfBuffer(builder: (doc: InstanceType<typeof PDFDocument>) 
     stream.on("data", (c) => chunks.push(c as Buffer));
     stream.on("end", () => resolve(Buffer.concat(chunks)));
     stream.on("error", reject);
+    doc.on("error", reject);
     doc.pipe(stream);
-    builder(doc);
-    doc.end();
+    Promise.resolve(builder(doc))
+      .then(() => doc.end())
+      .catch(reject);
   });
 }
 
