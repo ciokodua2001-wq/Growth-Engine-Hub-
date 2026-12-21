@@ -43,7 +43,7 @@ interface WalletData {
   pctMonthlyLeft: number;
   bundles: CreditBundle[];
   retailPricePerSecond: number;
-  monthlyBlueprintsTotal: number;
+  monthlyBlueprints: { allocation: number; used: number; remaining: number };
   subscription?: SubscriptionInfo | null;
 }
 
@@ -256,8 +256,8 @@ export default function VideoWalletWidget({ compact = false, projectId }: { comp
     if (credits !== "success") return;
 
     if (!sessionId) {
-      toast({ title: "Payment successful", description: seconds ? `${fmtSec(Number(seconds))} of video time added.` : "Video time added." });
-      queryClient.invalidateQueries({ queryKey: ["/api/video-wallet"] });
+      // No verified checkout session id -> never announce success.
+      toast({ title: "Payment status unavailable", description: "We couldn't verify this payment. Your balance will update once confirmed." });
       return;
     }
 
@@ -292,11 +292,13 @@ export default function VideoWalletWidget({ compact = false, projectId }: { comp
 
   if (isLoading || error || !data) return null;
 
-  const { balance, lowMonthlyBalance, pctMonthlyLeft, bundles, monthlyBlueprintsTotal } = data;
+  const { balance, lowMonthlyBalance, pctMonthlyLeft, bundles, monthlyBlueprints } = data;
   const totalRemaining = balance.totalRemaining;
   const hasPurchased   = balance.purchasedSecondsRemaining > 0;
   const purchasedBlueprints = balance.purchasedBlueprints ?? 0;
-  const totalBlueprints = monthlyBlueprintsTotal + purchasedBlueprints;
+  const monthlyBlueprintsRemaining = monthlyBlueprints?.remaining ?? 0;
+  const monthlyBlueprintsAllocation = monthlyBlueprints?.allocation ?? 0;
+  const totalBlueprints = monthlyBlueprintsRemaining + purchasedBlueprints;
   const estRemainingVideos = Math.floor(totalRemaining / 15);
 
   // Authoritative renewal/expiration from subscription fields (never invented).
@@ -383,9 +385,9 @@ export default function VideoWalletWidget({ compact = false, projectId }: { comp
           </span>
           <span className="text-purple-200 text-xs font-bold">{totalBlueprints}</span>
         </div>
-        {(monthlyBlueprintsTotal > 0 || purchasedBlueprints > 0) && (
+        {(monthlyBlueprintsAllocation > 0 || purchasedBlueprints > 0) && (
           <div className="text-[10px] text-white/30 flex justify-between">
-            <span>Monthly {monthlyBlueprintsTotal}</span>
+            <span>Monthly {monthlyBlueprintsRemaining}/{monthlyBlueprintsAllocation}</span>
             <span>Purchased {purchasedBlueprints}</span>
           </div>
         )}

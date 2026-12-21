@@ -32,6 +32,7 @@ export const videoSecondLogsTable = pgTable("video_second_logs", {
   newPurchasedBalance:   integer("new_purchased_balance").notNull().default(0),
   blueprintChanged:      integer("blueprint_changed").notNull().default(0),
   newBlueprintBalance:   integer("new_blueprint_balance").notNull().default(0),
+  operationKey:          text("operation_key"),
   description:           text("description").notNull(),
   stripeSessionId:       text("stripe_session_id"),
   amountPaidUsd:         real("amount_paid_usd"),
@@ -41,6 +42,8 @@ export const videoSecondLogsTable = pgTable("video_second_logs", {
   // indexes treat NULLs as distinct, so non-credit log rows (NULL session id)
   // are unaffected.
   uniqueIndex("video_second_logs_stripe_session_key").on(table.stripeSessionId),
+  // Operation-specific idempotency for blueprint (and future campaign) reserves.
+  uniqueIndex("video_second_logs_operation_key").on(table.operationKey),
 ]);
 
 export const videoConfigTable = pgTable("video_config", {

@@ -5,7 +5,7 @@ import { usersTable, videoSecondLogsTable } from "@workspace/db";
 import { eq, desc } from "drizzle-orm";
 import { getOrCreateWallet } from "../lib/videoWallet.js";
 import { getVideoConfig, CREDIT_BUNDLES } from "../lib/videoConfig.js";
-import { PLAN_LIMITS } from "../lib/planLimits.js";
+import { getUserFeatureQuota } from "../lib/planLimits.js";
 
 const router = Router();
 
@@ -38,11 +38,15 @@ router.get("/video-wallet", async (req, res) => {
     const pctLeft = monthlyTotal > 0 ? Math.round((monthlyRemaining / monthlyTotal) * 100) : 0;
     const lowMonthlyBalance = monthlyTotal > 0 && pctLeft <= lowWarningPct;
 
-    const monthlyBlueprintsTotal = (PLAN_LIMITS as Record<string, { video_blueprints?: number | null }>)[user?.plan ?? ""]?.video_blueprints ?? 0;
+    const monthlyBlueprints = await getUserFeatureQuota(userId, user?.plan ?? "trial", "video_blueprints");
 
     res.json({
       balance,
-      monthlyBlueprintsTotal,
+      monthlyBlueprints: {
+        allocation: monthlyBlueprints.limit ?? 0,
+        used: monthlyBlueprints.used,
+        remaining: Number.isFinite(monthlyBlueprints.remaining) ? monthlyBlueprints.remaining : 0,
+      },
       lowMonthlyBalance,
       pctMonthlyLeft: pctLeft,
       bundles: CREDIT_BUNDLES,

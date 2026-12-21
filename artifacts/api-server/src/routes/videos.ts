@@ -4,6 +4,7 @@ import { db } from "@workspace/db";
 import { videosTable, activityTable } from "@workspace/db";
 import { consumeQuota, getQuotaRemaining, releaseQuota } from "../lib/planLimits.js";
 import { deductPurchasedBlueprints, refundPurchasedBlueprints } from "../lib/videoWallet.js";
+import { randomUUID } from "node:crypto";
 import { TRIAL_MAX_VIDEO_BATCH } from "../lib/trialLimits.js";
 import { getGroundingContext } from "../lib/projectContext.js";
 import { generateVideoBlueprints, type VideoBlueprintResult } from "../lib/contentGenerators.js";
@@ -107,8 +108,9 @@ router.post("/projects/:id/videos", requireActiveSubscription, async (req, res):
   }
 
   const needPurchased = count - monthlyConsumed;
+  const blueprintOpKey = randomUUID();
   if (needPurchased > 0) {
-    const r = await deductPurchasedBlueprints(userId, needPurchased, projectId, `Blueprint generation (${req.project!.name ?? ""})`);
+    const r = await deductPurchasedBlueprints(userId, needPurchased, projectId, `Blueprint generation (${req.project!.name ?? ""})`, blueprintOpKey);
     if (!r.ok) {
       if (monthlyConsumed > 0) {
         await releaseQuota(projectId, "video_blueprints", monthlyConsumed).catch((relErr) => req.log.error({ err: relErr }, "Failed to release monthly blueprint quota"));
@@ -138,7 +140,7 @@ router.post("/projects/:id/videos", requireActiveSubscription, async (req, res):
       await releaseQuota(projectId, "video_blueprints", monthlyConsumed).catch((relErr) => req.log.error({ err: relErr }, "Failed to release monthly blueprint quota"));
     }
     if (purchasedConsumed > 0) {
-      await refundPurchasedBlueprints(userId, purchasedConsumed, projectId, "Refund failed blueprint generation").catch((relErr) => req.log.error({ err: relErr }, "Failed to refund purchased blueprints"));
+      await refundPurchasedBlueprints(userId, purchasedConsumed, projectId, "Refund failed blueprint generation", blueprintOpKey + ":refund").catch((relErr) => req.log.error({ err: relErr }, "Failed to refund purchased blueprints"));
     }
     req.log.error({ err }, "Video blueprint generation failed");
     res.status(502).json({ error: "Failed to generate video blueprints" });

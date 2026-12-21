@@ -381,14 +381,16 @@ export async function creditPurchasedSeconds(
 }
 
 /**
- * Atomically consume purchased blueprint capacity. Uses a row lock + balance
- * check so two concurrent generations cannot both spend the final blueprint.
+ * Atomically consume purchased blueprint capacity. Row lock + balance check
+ * prevent two concurrent generations spending the final blueprint; a unique
+ * operationKey makes retries of the same operation idempotent.
  */
 export async function deductPurchasedBlueprints(
   userId: string,
   count: number,
   projectId: number | null,
   description: string,
+  operationKey?: string,
 ): Promise<{ ok: boolean }> {
   if (count <= 0) return { ok: true };
   return db.transaction(async (tx) => {
@@ -396,26 +398,30 @@ export async function deductPurchasedBlueprints(
       .where(eq(videoWalletsTable.userId, userId)).for("update");
     if (!row || row.purchasedBlueprints < count) return { ok: false };
     const newBalance = row.purchasedBlueprints - count;
-    await tx.update(videoWalletsTable)
-      .set({ purchasedBlueprints: newBalance, updatedAt: new Date() })
-      .where(eq(videoWalletsTable.userId, userId));
-    await tx.insert(videoSecondLogsTable).values({
-      userId, projectId, type: "blueprint_deduction",
+    const inserted = await tx.insert(videoSecondLogsTable).values({
+      userId, projectId, type: "blueprint_deduction", operationKey,
       secondsChanged: 0, fromMonthly: 0, fromPurchased: 0,
       newMonthlyBalance: 0, newPurchasedBalance: 0,
       blueprintChanged: -count, newBlueprintBalance: newBalance,
       description,
-    });
+    }).onConflictDoNothing({ target: videoSecondLogsTable.operationKey })
+      .returning({ id: videoSecondLogsTable.id });
+    // Already reserved by this operation (retry) -> no additional debit.
+    if (inserted.length === 0) return { ok: true };
+    await tx.update(videoWalletsTable)
+      .set({ purchasedBlueprints: newBalance, updatedAt: new Date() })
+      .where(eq(videoWalletsTable.userId, userId));
     return { ok: true };
   });
 }
 
-/** Restore purchased blueprint capacity after a failed generation. */
+/** Restore purchased blueprint capacity after a failed generation (exactly once). */
 export async function refundPurchasedBlueprints(
   userId: string,
   count: number,
   projectId: number | null,
   description: string,
+  operationKey?: string,
 ): Promise<void> {
   if (count <= 0) return;
   await db.transaction(async (tx) => {
@@ -423,16 +429,19 @@ export async function refundPurchasedBlueprints(
       .where(eq(videoWalletsTable.userId, userId)).for("update");
     if (!row) return;
     const newBalance = row.purchasedBlueprints + count;
-    await tx.update(videoWalletsTable)
-      .set({ purchasedBlueprints: newBalance, updatedAt: new Date() })
-      .where(eq(videoWalletsTable.userId, userId));
-    await tx.insert(videoSecondLogsTable).values({
-      userId, projectId, type: "blueprint_refund",
+    const inserted = await tx.insert(videoSecondLogsTable).values({
+      userId, projectId, type: "blueprint_refund", operationKey,
       secondsChanged: 0, fromMonthly: 0, fromPurchased: 0,
       newMonthlyBalance: 0, newPurchasedBalance: 0,
       blueprintChanged: count, newBlueprintBalance: newBalance,
       description,
-    });
+    }).onConflictDoNothing({ target: videoSecondLogsTable.operationKey })
+      .returning({ id: videoSecondLogsTable.id });
+    // Already refunded for this operation -> no additional credit.
+    if (inserted.length === 0) return;
+    await tx.update(videoWalletsTable)
+      .set({ purchasedBlueprints: newBalance, updatedAt: new Date() })
+      .where(eq(videoWalletsTable.userId, userId));
   });
 }
 

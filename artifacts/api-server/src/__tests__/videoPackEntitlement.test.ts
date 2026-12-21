@@ -73,6 +73,41 @@ describe("combined video-pack entitlement (Creator Pack: 300s + 20 blueprints)",
     expect(after.purchasedBlueprints).toBe(start);
   });
 
+  it("is idempotent on operation replay: duplicate deduct + duplicate refund do not double-move balance", async () => {
+    await db.update(videoWalletsTable)
+      .set({ purchasedBlueprints: 10 })
+      .where(eq(videoWalletsTable.userId, UID));
+    const before = await getOrCreateWallet(UID, "starter");
+    const start = before.purchasedBlueprints;
+    const opKey = "test_op_duplicate_refund";
+
+    const d1 = await deductPurchasedBlueprints(UID, 2, null, "reserve", opKey);
+    const d2 = await deductPurchasedBlueprints(UID, 2, null, "reserve", opKey);
+    expect(d1.ok && d2.ok).toBe(true);
+    const afterDeduct = await getOrCreateWallet(UID, "starter");
+    expect(afterDeduct.purchasedBlueprints).toBe(start - 2);
+
+    await refundPurchasedBlueprints(UID, 2, null, "refund", opKey + ":refund");
+    await refundPurchasedBlueprints(UID, 2, null, "refund", opKey + ":refund");
+    const afterRefund = await getOrCreateWallet(UID, "starter");
+    expect(afterRefund.purchasedBlueprints).toBe(start);
+  });
+
+  it("concurrent distinct operations cannot both consume the final blueprint", async () => {
+    await db.update(videoWalletsTable)
+      .set({ purchasedBlueprints: 1 })
+      .where(eq(videoWalletsTable.userId, UID));
+
+    const results = await Promise.all([
+      deductPurchasedBlueprints(UID, 1, null, "concurrent A", "test_concurrent_a"),
+      deductPurchasedBlueprints(UID, 1, null, "concurrent B", "test_concurrent_b"),
+    ]);
+    const okCount = results.filter((r) => r.ok).length;
+    expect(okCount).toBe(1);
+    const after = await getOrCreateWallet(UID, "starter");
+    expect(after.purchasedBlueprints).toBe(0);
+  });
+
   it("rejects deduction when purchased blueprint balance is insufficient", async () => {
     const balance = await getOrCreateWallet(UID, "starter");
     const r = await deductPurchasedBlueprints(UID, balance.purchasedBlueprints + 100, null, "overdraw");

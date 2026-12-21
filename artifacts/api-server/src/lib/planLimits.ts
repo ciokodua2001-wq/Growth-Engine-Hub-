@@ -438,3 +438,42 @@ export async function getQuotaUsage(projectId: number): Promise<{
 
   return { plan, periodStart, renderedVideoSeconds, renderedVideoSecondsLimit: null, usage };
 }
+
+
+/**
+ * Subscription-wide (billing-period) quota for a single feature, resolved by
+ * user id rather than project id. Used by the video wallet to report the
+ * authoritative monthly blueprint allocation / consumed / remaining.
+ */
+export async function getUserFeatureQuota(
+  userId: string,
+  plan: string,
+  feature: PlanFeature,
+): Promise<{ used: number; limit: number | null; remaining: number }> {
+  if (plan === "trial") {
+    const limit = TRIAL_LIMITS[feature as TrialFeature];
+    const remaining = limit == null ? Infinity : limit;
+    return { used: 0, limit: limit ?? null, remaining };
+  }
+
+  const planLimits = PLAN_LIMITS[plan as PaidPlan];
+  if (!planLimits) return { used: 0, limit: null, remaining: 0 }; // fail-closed
+
+  const limit = planLimits[feature];
+  if (limit === null) return { used: 0, limit: null, remaining: Infinity };
+
+  const periodStart = await resolvePeriodStart(userId);
+  const [row] = await db
+    .select({ count: planUsageTable.count })
+    .from(planUsageTable)
+    .where(
+      and(
+        eq(planUsageTable.userId, userId),
+        eq(planUsageTable.feature, feature),
+        eq(planUsageTable.periodStart, periodStart),
+      ),
+    );
+
+  const used = row?.count ?? 0;
+  return { used, limit, remaining: Math.max(0, limit - used) };
+}
