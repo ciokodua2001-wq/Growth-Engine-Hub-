@@ -1,7 +1,7 @@
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import { db } from "@workspace/db";
 import { conciergeRequestsTable, adminNotificationsTable, usersTable, onboardingPreferencesTable, onboardingAuditLogTable, onboardingAvailabilityTable } from "@workspace/db";
-import { eq, desc, and, lt, isNull, count } from "drizzle-orm";
+import { eq, desc, and, lt, isNull, count, isNotNull, inArray } from "drizzle-orm";
 import { z } from "zod/v4";
 import { Resend } from "resend";
 import { requireUserId } from "../lib/authz.js";
@@ -77,6 +77,53 @@ router.get("/concierge/entitlement", async (req, res): Promise<void> => {
 });
 
 // ── Customer: request personal onboarding ─────────────────────────────────────
+/** Server-side revalidation of a chosen appointment slot against admin
+ *  availability + existing bookings + Google free/busy + day/week caps. */
+async function validateAppointmentSlot(start: Date, durationMinutes: number): Promise<{ ok: boolean; reason?: string }> {
+  const now = Date.now();
+  if (start.getTime() < now) return { ok: false, reason: "Appointment is in the past." };
+  const av = await getAvailability();
+  if (av.paused || av.vacationMode) return { ok: false, reason: av.pausedMessage || "Bookings are currently paused." };
+
+  // Local date + weekday in the admin timezone.
+  const dateStr = new Intl.DateTimeFormat("en-CA", { timeZone: av.adminTimezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(start);
+  const [yy, mm, dd] = dateStr.split("-").map(Number);
+  const weekday = new Date(Date.UTC(yy, mm - 1, dd)).getUTCDay();
+  const weekdays = (av.weekdays || "2,3,4").split(",").map(Number);
+  if (!weekdays.includes(weekday)) return { ok: false, reason: "No availability on that day." };
+  let blocked: string[] = []; try { blocked = JSON.parse(av.blockedDates || "[]"); } catch {}
+  if (blocked.includes(dateStr)) return { ok: false, reason: "That date is unavailable." };
+
+  if (start.getTime() < now + (av.minNoticeHours ?? 24) * 3600_000) return { ok: false, reason: "That slot is within the minimum notice window." };
+  if (start.getTime() > now + (av.maxAdvanceDays ?? 14) * 24 * 3600_000) return { ok: false, reason: "That slot is beyond the booking window." };
+
+  const end = new Date(start.getTime() + durationMinutes * 60_000);
+  const conn = await getConnection();
+  if (conn?.refreshTokenEnc && conn.status === "connected") {
+    try {
+      const busy = await getBusyIntervals(new Date(start.getTime() - (av.bufferMinutes ?? 15) * 60_000), new Date(end.getTime() + (av.bufferMinutes ?? 15) * 60_000));
+      if (busy.some((b) => new Date(b.start) < end && new Date(b.end) > start)) return { ok: false, reason: "That slot conflicts with the host's calendar." };
+    } catch (err) {
+      return { ok: false, reason: `Calendar unavailable: ${(err as Error).message}` };
+    }
+  }
+
+  // Existing active bookings in the same day/week count toward caps.
+  const dayStart = new Date(Date.UTC(yy, mm - 1, dd)); const dayEnd = new Date(dayStart.getTime() + 24 * 3600_000);
+  const active = await db.select({ appointmentAt: conciergeRequestsTable.appointmentAt }).from(conciergeRequestsTable)
+    .where(and(isNotNull(conciergeRequestsTable.appointmentAt), inArray(conciergeRequestsTable.status, ["awaiting_confirmation", "confirmed", "requested"])));
+  const sameDay = active.filter((r) => r.appointmentAt && r.appointmentAt >= dayStart && r.appointmentAt < dayEnd);
+  if (sameDay.length >= (av.maxPerDay ?? 3)) return { ok: false, reason: "That day is fully booked." };
+  const weekStart = new Date(dayStart.getTime() - weekday * 24 * 3600_000);
+  const weekEnd = new Date(weekStart.getTime() + 7 * 24 * 3600_000);
+  const sameWeek = active.filter((r) => r.appointmentAt && r.appointmentAt >= weekStart && r.appointmentAt < weekEnd);
+  if (sameWeek.length >= (av.maxPerWeek ?? 9)) return { ok: false, reason: "That week is fully booked." };
+
+  // Concurrency: exact-slot collision already taken.
+  if (active.some((r) => r.appointmentAt && Math.abs(r.appointmentAt.getTime() - start.getTime()) < 60_000)) return { ok: false, reason: "That slot was just taken. Please pick another." };
+  return { ok: true };
+}
+
 router.post("/concierge/request", async (req, res): Promise<void> => {
   const userId = requireUserId(req, res);
   if (!userId) return;
@@ -90,6 +137,7 @@ router.post("/concierge/request", async (req, res): Promise<void> => {
     comments: z.string().max(1000).optional(),
     projectId: z.number().int().optional(),
     website: z.string().max(200).optional(),
+    appointmentAt: z.string().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: "Invalid request", details: parsed.error.issues }); return; }
@@ -110,6 +158,17 @@ router.post("/concierge/request", async (req, res): Promise<void> => {
 
   const [customerProfile] = await db.select({ email: usersTable.email, name: usersTable.name }).from(usersTable).where(eq(usersTable.id, userId));
 
+  // Validate the chosen appointment slot (server-derived duration, never client-supplied).
+  let appointmentAt: Date | null = null;
+  let initialStatus: string = "requested";
+  if (parsed.data.appointmentAt) {
+    appointmentAt = new Date(parsed.data.appointmentAt);
+    if (isNaN(appointmentAt.getTime())) { res.status(400).json({ error: "Invalid appointmentAt" }); return; }
+    const v = await validateAppointmentSlot(appointmentAt, entitlement.durationMinutes);
+    if (!v.ok) { res.status(409).json({ error: v.reason ?? "That appointment slot is unavailable." }); return; }
+    initialStatus = "awaiting_confirmation";
+  }
+
   // Persist the request BEFORE sending any notifications.
   const [request] = await db.insert(conciergeRequestsTable).values({
     userId,
@@ -125,8 +184,27 @@ router.post("/concierge/request", async (req, res): Promise<void> => {
     website: parsed.data.website,
     categories: parsed.data.categories ? JSON.stringify(parsed.data.categories) : null,
     comments: parsed.data.comments,
-    status: "requested",
+    appointmentAt,
+    status: initialStatus,
   }).returning();
+
+  // Auto-confirm when configured and possible (creates the real Meet event).
+  const avForAuto = await getAvailability();
+  if (appointmentAt && avForAuto.autoConfirm) {
+    const conn = await getConnection();
+    if (conn?.refreshTokenEnc && conn.status === "connected") {
+      try {
+        const ev = await createMeetEvent({
+          summary: `GrowthForge Onboarding - ${parsed.data.businessName || parsed.data.customerName || "Customer"}`,
+          description: `Personal onboarding (${entitlement.plan}). Ref ${request.reference ?? ""}`,
+          start: appointmentAt, end: new Date(appointmentAt.getTime() + entitlement.durationMinutes * 60_000),
+          timeZone: "America/Edmonton", attendeeEmail: customerProfile?.email ?? undefined,
+        });
+        await db.update(conciergeRequestsTable).set({ status: "confirmed", eventId: ev.eventId, meetLink: ev.meetLink, confirmedAt: new Date() }).where(eq(conciergeRequestsTable.id, request.id));
+        request.status = "confirmed"; (request as Record<string, unknown>).meetLink = ev.meetLink;
+      } catch { /* fall back to awaiting_confirmation */ }
+    }
+  }
 
   // Notify platform owner (email + in-app admin notification).
   const ownerEmail = await getPlatformOwnerEmail();
