@@ -374,7 +374,7 @@ interface Props {
 /** Imperative handle so the parent can burn captions as part of a single
  * "download with everything the toggles ask for" action. */
 export interface CaptionEditorHandle {
-  applyCaptions: (opts?: { baseOverride?: number | null }) => Promise<number | null>;
+  applyCaptions: (opts?: { baseOverride?: number | null; autoDownload?: boolean }) => Promise<number | null>;
 }
 
 const CaptionEditor = forwardRef<CaptionEditorHandle, Props>(function CaptionEditor({
