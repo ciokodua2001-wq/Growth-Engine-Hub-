@@ -34,6 +34,13 @@ export default function ProjectSettings() {
 
   const [brandingCompanyName, setBrandingCompanyName] = useState("");
   const [brandingAccentColor, setBrandingAccentColor] = useState("#00E676");
+  const [brandingSecondaryColor, setBrandingSecondaryColor] = useState("");
+  const [brandingWebsite, setBrandingWebsite] = useState("");
+  const [brandingContactEmail, setBrandingContactEmail] = useState("");
+  const [brandingPhone, setBrandingPhone] = useState("");
+  const [brandingFooter, setBrandingFooter] = useState("");
+  const [brandingLogoUrl, setBrandingLogoUrl] = useState("");
+  const [brandingSaving, setBrandingSaving] = useState(false);
 
   const { data: currentUserData } = useCurrentUser();
   const isOwner = currentUserData?.isOwner ?? false;
@@ -48,6 +55,26 @@ export default function ProjectSettings() {
       setBrandingAccentColor(project.brandingAccentColor ?? "#00E676");
     }
   }, [project]);
+
+  // Load branding from the dedicated (server-enforced) endpoint so Growth/Agency
+  // eligibility and all fields (including secondary colour + phone) are authoritative.
+  useEffect(() => {
+    if (!projectId || !canWhiteLabel) return;
+    fetch(`/api/projects/${projectId}/branding`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d || d.eligible === false) return;
+        setBrandingCompanyName(d.companyName ?? "");
+        setBrandingAccentColor(d.accentColor ?? "#00E676");
+        setBrandingSecondaryColor(d.secondaryColor ?? "");
+        setBrandingWebsite(d.website ?? "");
+        setBrandingContactEmail(d.contactEmail ?? "");
+        setBrandingPhone(d.phone ?? "");
+        setBrandingFooter(d.footer ?? "");
+        setBrandingLogoUrl(d.logoUrl ?? "");
+      })
+      .catch(() => {});
+  }, [projectId, canWhiteLabel]);
 
   // ── Connected sources ──────────────────────────────────────────────
   const { data: sources = [], isLoading: sourcesLoading } = useListProjectSources(projectId, {
@@ -91,22 +118,41 @@ export default function ProjectSettings() {
   };
 
   const handleSaveBranding = () => {
-    updateProject.mutate(
-      {
-        id: projectId,
-        data: {
-          brandingCompanyName: brandingCompanyName.trim() || null,
-          brandingAccentColor: brandingAccentColor || null,
-        },
-      },
-      {
-        onSuccess: () => {
-          queryClient.invalidateQueries({ queryKey: getGetProjectQueryKey(projectId) });
-          toast({ title: "Branding saved!", description: "Your next PDF export will use this branding." });
-        },
-        onError: () => toast({ title: "Error saving branding", variant: "destructive" }),
-      }
-    );
+    setBrandingSaving(true);
+    fetch(`/api/projects/${projectId}/branding`, {
+      method: "PUT",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        companyName: brandingCompanyName.trim() || null,
+        logoUrl: brandingLogoUrl.trim() || null,
+        accentColor: brandingAccentColor || null,
+        secondaryColor: brandingSecondaryColor || null,
+        website: brandingWebsite.trim() || null,
+        contactEmail: brandingContactEmail.trim() || null,
+        phone: brandingPhone.trim() || null,
+        footer: brandingFooter.trim() || null,
+      }),
+    })
+      .then(async (r) => {
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || "Failed to save branding");
+        queryClient.invalidateQueries({ queryKey: getGetProjectQueryKey(projectId) });
+        toast({ title: "Branding saved!", description: "Your next PDF export will use this branding." });
+      })
+      .catch((e) => toast({ title: e.message || "Error saving branding", variant: "destructive" }))
+      .finally(() => setBrandingSaving(false));
+  };
+
+  const handleResetBranding = () => {
+    setBrandingCompanyName(project?.name ?? "");
+    setBrandingAccentColor("#00E676");
+    setBrandingSecondaryColor("");
+    setBrandingWebsite(project?.websiteUrl ?? "");
+    setBrandingContactEmail("");
+    setBrandingPhone("");
+    setBrandingFooter("");
+    setBrandingLogoUrl(project?.logoUrl ?? "");
   };
 
   if (isLoading) {
@@ -220,6 +266,42 @@ export default function ProjectSettings() {
                 <p className="text-xs text-muted-foreground mt-2">Used for headings and section dividers in exported PDFs.</p>
               </div>
 
+              <div>
+                <label className="text-sm font-medium mb-2 block">Secondary Brand Color <span className="text-muted-foreground font-normal">(optional)</span></label>
+                <div className="flex items-center gap-2">
+                  <input type="color" value={brandingSecondaryColor || "#14F195"} onChange={e => setBrandingSecondaryColor(e.target.value)} className="w-7 h-7 rounded-lg cursor-pointer border border-border bg-transparent p-0.5" title="Secondary color" />
+                  <input type="text" value={brandingSecondaryColor} onChange={e => setBrandingSecondaryColor(e.target.value)} placeholder="#14F195" className="bg-secondary border border-border rounded-lg px-3 py-2 text-sm font-mono" />
+                </div>
+                <p className="text-xs text-muted-foreground mt-1.5">Used for secondary accents (charts, callouts).</p>
+              </div>
+
+              <div>
+                <label className="text-sm font-medium mb-2 block">Logo URL <span className="text-muted-foreground font-normal">(optional)</span></label>
+                <input type="url" value={brandingLogoUrl} onChange={e => setBrandingLogoUrl(e.target.value)} placeholder="https://yourbrand.com/logo.png" className="w-full bg-secondary border border-border rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-colors" />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="text-sm font-medium mb-2 block">Website <span className="text-muted-foreground font-normal">(optional)</span></label>
+                  <input type="url" value={brandingWebsite} onChange={e => setBrandingWebsite(e.target.value)} placeholder="https://yourbrand.com" className="w-full bg-secondary border border-border rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-colors" />
+                </div>
+                <div>
+                  <label className="text-sm font-medium mb-2 block">Contact Email <span className="text-muted-foreground font-normal">(optional)</span></label>
+                  <input type="email" value={brandingContactEmail} onChange={e => setBrandingContactEmail(e.target.value)} placeholder="hello@yourbrand.com" className="w-full bg-secondary border border-border rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-colors" />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-sm font-medium mb-2 block">Phone <span className="text-muted-foreground font-normal">(optional)</span></label>
+                <input type="text" value={brandingPhone} onChange={e => setBrandingPhone(e.target.value)} placeholder="+1 555 000 0000" className="w-full bg-secondary border border-border rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-colors" />
+              </div>
+
+              <div>
+                <label className="text-sm font-medium mb-2 block">Custom Report Footer <span className="text-muted-foreground font-normal">(optional)</span></label>
+                <textarea value={brandingFooter} onChange={e => setBrandingFooter(e.target.value)} rows={2} placeholder="Prepared by Your Company · Confidential" className="w-full bg-secondary border border-border rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-colors" />
+                <p className="text-xs text-muted-foreground mt-1.5">Shown at the bottom of every branded PDF. Leave blank to use "&lt;Company&gt; · Confidential".</p>
+              </div>
+
               {/* Live preview strip */}
               <div className="rounded-xl overflow-hidden border border-border">
                 <div className="h-10 flex items-center px-4 gap-3" style={{ backgroundColor: "#040B14" }}>
@@ -241,13 +323,19 @@ export default function ProjectSettings() {
                 </div>
               </div>
 
-              <div className="flex justify-end">
+              <div className="flex justify-end gap-2">
+                <button
+                  onClick={handleResetBranding}
+                  className="px-4 py-2.5 rounded-xl text-sm font-semibold border border-border text-muted-foreground hover:bg-secondary transition-colors"
+                >
+                  Reset
+                </button>
                 <button
                   onClick={handleSaveBranding}
-                  disabled={updateProject.isPending}
+                  disabled={brandingSaving}
                   className="flex items-center gap-2 bg-primary hover:bg-primary/90 disabled:opacity-60 text-primary-foreground font-bold px-5 py-2.5 rounded-xl text-sm transition-colors"
                 >
-                  {updateProject.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                  {brandingSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                   Save Branding
                 </button>
               </div>
