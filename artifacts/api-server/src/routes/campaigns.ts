@@ -932,7 +932,7 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
     return;
   }
 
-  const { goal, theme, channels } = req.body as { goal?: unknown; theme?: unknown; channels?: unknown };
+  const { goal, theme, channels, operationKey: clientOpKey } = req.body as { goal?: unknown; theme?: unknown; channels?: unknown; operationKey?: unknown };
   if (typeof goal !== "string" || !goal.trim()) { res.status(400).json({ error: "goal is required" }); return; }
   if (typeof theme !== "string" || !theme.trim()) { res.status(400).json({ error: "theme is required" }); return; }
   if (!Array.isArray(channels) || channels.length === 0) { res.status(400).json({ error: "at least one channel is required" }); return; }
@@ -980,7 +980,12 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
   // Transactional multi-channel reservation: consume all selected channels in a
   // single atomic, operation-idempotent transaction — a partial failure can never
   // leave partially-consumed quota, and a retry never double-consumes.
-  const operationKey = randomUUID();
+  // Stable operation identifier: a client-supplied key is scoped to the
+  // authenticated owner so the same logical retry is idempotent across requests.
+  const operationKey =
+    typeof clientOpKey === "string" && clientOpKey.trim().length > 0 && clientOpKey.trim().length <= 200
+      ? `${req.project!.ownerId!}:${clientOpKey.trim()}`
+      : randomUUID();
   const reservation = await reserveCampaignQuota({
     operationKey,
     userId: req.project!.ownerId!,

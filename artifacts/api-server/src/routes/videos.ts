@@ -108,7 +108,12 @@ router.post("/projects/:id/videos", requireActiveSubscription, async (req, res):
   }
 
   const needPurchased = count - monthlyConsumed;
-  const blueprintOpKey = randomUUID();
+  // Stable operation identifier: client-supplied key scoped to the owner so a
+  // retry of the same logical generation is idempotent for reserve/refund.
+  const blueprintOpKey =
+    parsed.data.operationKey
+      ? `${userId}:${parsed.data.operationKey}`
+      : randomUUID();
   if (needPurchased > 0) {
     const r = await deductPurchasedBlueprints(userId, needPurchased, projectId, `Blueprint generation (${req.project!.name ?? ""})`, blueprintOpKey);
     if (!r.ok) {

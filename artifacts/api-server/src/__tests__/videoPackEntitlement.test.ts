@@ -4,15 +4,17 @@
  * Runs against the isolated local `growthforge_test` database.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { db, usersTable, videoWalletsTable, videoSecondLogsTable } from "@workspace/db";
-import { eq, sql } from "drizzle-orm";
+import { db, usersTable, videoWalletsTable, videoSecondLogsTable, planUsageTable } from "@workspace/db";
+import { eq, and, sql } from "drizzle-orm";
 import {
   creditPurchasedSeconds,
   deductPurchasedBlueprints,
   refundPurchasedBlueprints,
   deductVideoSeconds,
   getOrCreateWallet,
+  resetMonthlySecondsForUser,
 } from "../lib/videoWallet.js";
+import { getUserFeatureQuota } from "../lib/planLimits.js";
 
 const UID = "__test_video_pack_entitlement__";
 
@@ -114,5 +116,45 @@ describe("combined video-pack entitlement (Creator Pack: 300s + 20 blueprints)",
     expect(r.ok).toBe(false);
     const after = await getOrCreateWallet(UID, "starter");
     expect(after.purchasedBlueprints).toBe(balance.purchasedBlueprints);
+  });
+});
+
+
+describe("combined video-pack entitlement — Scenario B (Starter renewal)", () => {
+  it("replenishes monthly, preserves purchased seconds + blueprints", async () => {
+    const P1 = new Date("2026-01-01T00:00:00.000Z");
+    const P2 = new Date("2026-02-01T00:00:00.000Z");
+
+    // User subscription period P1 -> P2.
+    await db.update(usersTable).set({ subscriptionPeriodStart: P1 }).where(eq(usersTable.id, UID));
+
+    // Post-scenario-A wallet state: purchased 285s + 19 blueprints, monthly exhausted.
+    await getOrCreateWallet(UID, "starter");
+    await db.update(videoWalletsTable).set({
+      plan: "starter",
+      monthlyVideoSeconds: 120,
+      monthlySecondsUsed: 120,
+      purchasedVideoSeconds: 285,
+      purchasedBlueprints: 19,
+      billingPeriodStart: P1,
+    }).where(eq(videoWalletsTable.userId, UID));
+
+    // Monthly blueprints exhausted in P1 (8 used).
+    await db.delete(planUsageTable).where(and(eq(planUsageTable.userId, UID), eq(planUsageTable.feature, "video_blueprints")));
+    await db.insert(planUsageTable).values({ userId: UID, feature: "video_blueprints", count: 8, periodStart: P1 });
+
+    // Authoritative Starter renewal into P2.
+    await db.update(usersTable).set({ subscriptionPeriodStart: P2 }).where(eq(usersTable.id, UID));
+    await resetMonthlySecondsForUser(UID, "starter", P2);
+
+    const bal = await getOrCreateWallet(UID, "starter");
+    expect(bal.monthlySecondsRemaining).toBe(120);
+    expect(bal.purchasedSecondsRemaining).toBe(285);
+    expect(bal.totalRemaining).toBe(405);
+
+    const bp = await getUserFeatureQuota(UID, "starter", "video_blueprints");
+    expect(bp.remaining).toBe(8);          // monthly replenished in new period
+    expect(bal.purchasedBlueprints).toBe(19); // purchased preserved
+    expect(bp.remaining + bal.purchasedBlueprints).toBe(27);
   });
 });
