@@ -146,7 +146,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
         isVideo: true,
         items: [
           { text: "AI Commercial Video Generation" },
-          { text: "Up to 8 Promotional Videos/month" },
+          { text: "Up to 8 Promotional Videos/month (based on 15-second videos)", explain: "video_allowance" },
           { text: "120 Video Generation Seconds/month", explain: "video_allowance" },
           { text: "AI-Generated Dialogue & Sound" },
           { text: "Branded Commercial Exports" },
@@ -215,7 +215,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
         isVideo: true,
         items: [
           { text: "AI Commercial Video Generation" },
-          { text: "Up to 20 Promotional Videos/month" },
+          { text: "Up to 20 Promotional Videos/month (based on 15-second videos)", explain: "video_allowance" },
           { text: "300 Video Generation Seconds/month", explain: "video_allowance" },
           { text: "AI-Generated Dialogue & Sound" },
           { text: "Branded Commercial Exports" },
@@ -287,7 +287,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
         isVideo: true,
         items: [
           { text: "AI Commercial Video Generation" },
-          { text: "Up to 50 Promotional Videos/month" },
+          { text: "Up to 50 Promotional Videos/month (based on 15-second videos)", explain: "video_allowance" },
           { text: "750 Video Generation Seconds/month", explain: "video_allowance" },
           { text: "AI-Generated Dialogue & Sound" },
           { text: "Branded Commercial Exports" },
@@ -359,7 +359,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
         isVideo: true,
         items: [
           { text: "AI Commercial Video Generation" },
-          { text: "Up to 120 Promotional Videos/month" },
+          { text: "Up to 120 Promotional Videos/month (based on 15-second videos)", explain: "video_allowance" },
           { text: "1,800 Video Generation Seconds/month", explain: "video_allowance" },
           { text: "AI-Generated Dialogue & Sound" },
           { text: "Branded Commercial Exports" },
