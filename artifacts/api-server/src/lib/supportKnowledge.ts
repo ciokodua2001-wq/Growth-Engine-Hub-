@@ -16,7 +16,15 @@ export const DEFAULT_SUPPORT_KNOWLEDGE = `# GrowthForge Help Centre
 ## Free trial
 - Free to start; no credit card required.
 - Trial has lifetime limits on AI content, image generation and promotional videos.
+- Trial AI copy is served by WaveSpeed (qwen/qwen3.7-flash) and is billed against a shared trial AI budget, not Google.
+- Soft notice around $0.11 of trial AI spend; generation stops at $0.14. Upgrade to keep generating.
+- Duplicate submissions of the same request return the original result and are not charged twice.
 - Upgrade to a paid plan to remove trial limits and unlock more.
+
+## Campaign Builder
+- Paid plans can generate a multi-channel campaign (social, email, ads) in one action.
+- Interrupted builds do not consume allowances; completed builds persist all channel content together.
+- Retrying the same campaign request after success returns the saved result.
 
 ## Video generation
 - Choose 15, 30, 45 or 60-second commercials.

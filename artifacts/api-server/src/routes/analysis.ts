@@ -129,6 +129,7 @@ async function analyzeBusinessWithAi(params: {
   const model = params.operatingModel;
   const kind = model === "creator" ? "content creator" : model === "hybrid" ? "creator-business" : "business";
   return generateJson<BusinessAnalysisResult>({
+    label: "website-analysis",
     system:
       "You are a senior marketing strategist and analyst. You produce precise, specific, non-generic intelligence " +
       "grounded strictly in the provided content. Never invent products, services, sponsorships, revenue, or " +
@@ -471,6 +472,7 @@ router.post("/projects/:id/personas", requireActiveSubscription, async (req, res
   let personaResults: PersonaResult[];
   try {
     const response = await generateJson<{ personas: PersonaResult[] }>({
+      label: "personas",
       system:
         "You are a senior customer research strategist. You produce specific, realistic buyer personas " +
         "grounded in the actual business context provided. Respond with ONLY a single JSON object, no prose.",
@@ -824,6 +826,7 @@ router.post("/projects/:id/strategy", requireActiveSubscription, async (req, res
   let strategyData: StrategyResult;
   try {
     strategyData = await generateJson<StrategyResult>({
+      label: "marketing-strategy",
       system:
         "You are a senior marketing strategist. You produce specific, actionable marketing strategy grounded " +
         "in the actual business context, personas, and competitor landscape provided. Respond with ONLY a " +

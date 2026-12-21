@@ -214,14 +214,15 @@ export async function consumeQuota(
   if (!planLimits) {
     return { allowed: false, message: "Your plan does not include this feature. Upgrade your plan to continue." };
   }
-  if (!sub.userId) {
+  const ownerUserId = sub.userId;
+  if (!ownerUserId) {
     return { allowed: false, message: "This project has no subscription owner." };
   }
 
   const limit = planLimits[feature];
   if (limit === null) return { allowed: true };
 
-  const periodStart = await resolvePeriodStart(sub.userId);
+  const periodStart = await resolvePeriodStart(ownerUserId);
   const label = FEATURE_LABELS[feature];
 
   return db.transaction(async (tx) => {
@@ -230,7 +231,7 @@ export async function consumeQuota(
       .from(planUsageTable)
       .where(
         and(
-          eq(planUsageTable.userId, sub.userId),
+          eq(planUsageTable.userId, ownerUserId),
           eq(planUsageTable.feature, feature),
           eq(planUsageTable.periodStart, periodStart),
         ),

@@ -32,8 +32,13 @@ export function getActiveTextProvider(): TextProvider {
  * no credential, so the caller can fail gracefully instead of burning paid quota.
  */
 export function getTrialTextProvider(): TextProvider {
+  // Trial customer execution is WaveSpeed-only. Environment cannot select Gemini
+  // or Qwen for trial accounts (that would be an unauthorized billable path).
   const raw = (process.env.TRIAL_TEXT_PROVIDER ?? "wavespeed").trim().toLowerCase();
-  return VALID_PROVIDERS.includes(raw as TextProvider) ? (raw as TextProvider) : "wavespeed";
+  if (raw !== "wavespeed") {
+    console.warn(`[text-provider] ignoring TRIAL_TEXT_PROVIDER=${raw}; trial execution is locked to wavespeed`);
+  }
+  return "wavespeed";
 }
 
 export function getTrialTextModel(): string {

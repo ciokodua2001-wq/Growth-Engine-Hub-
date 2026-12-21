@@ -3,11 +3,11 @@ import { eq, desc, and, sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import PDFDocument from "pdfkit";
 import { PassThrough } from "stream";
-import { campaignsTable, assetsTable, reportsTable, agentMessagesTable, activityTable, competitorsTable, socialPostsTable, emailCampaignsTable, adCreativesTable, videosTable, projectsTable, contentTable, connectedAdAccountsTable, adPlatformActionsTable } from "@workspace/db";
+import { campaignsTable, assetsTable, reportsTable, agentMessagesTable, activityTable, competitorsTable, socialPostsTable, emailCampaignsTable, adCreativesTable, videosTable, projectsTable, contentTable, connectedAdAccountsTable, adPlatformActionsTable, campaignReservationsTable } from "@workspace/db";
 import { consumeQuota, releaseQuota, getQuotaRemaining, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
-import { reserveCampaignQuota, finalizeCampaignReservation, releaseCampaignReservation } from "../lib/campaignReservation.js";
-import { randomUUID } from "node:crypto";
-import { aggregateCampaignMetrics, hasVerifiedData } from "../lib/campaignMetrics.js";
+import { reserveCampaignQuota, releaseCampaignReservation } from "../lib/campaignReservation.js";
+import { buildTrialOperationKey, hashRequestContent } from "../lib/operationKey.js";
+import { aggregateCampaignMetrics, hasVerifiedData, type CampaignMetricRow } from "../lib/campaignMetrics.js";
 import { TRIAL_MAX_VIDEO_BATCH } from "../lib/trialLimits.js";
 import { generateJson, generateJsonFast } from "../lib/aiJson.js";
 import { getGroundingContext, renderGroundingBlock, type GroundingContext } from "../lib/projectContext.js";
@@ -619,7 +619,7 @@ router.post("/projects/:id/reports", requireActiveSubscription, async (req, res)
   const campaigns = await db.select().from(campaignsTable).where(eq(campaignsTable.projectId, projectId));
 
   // Only verified (provider-synced) campaigns with real metrics count as data.
-  if (!hasVerifiedData(campaigns)) {
+  if (!hasVerifiedData(campaigns as CampaignMetricRow[])) {
     res.json({
       noData: true,
       message: "No verified campaign performance data is available for this project yet.",
@@ -634,16 +634,16 @@ router.post("/projects/:id/reports", requireActiveSubscription, async (req, res)
 
   // Populate KPIs only from verified campaign metrics (never fabricated).
   // Aggregate portfolio ROAS as total revenue / total spend (never max/avg).
-  const totals = aggregateCampaignMetrics(campaigns);
+  const totals = aggregateCampaignMetrics(campaigns as CampaignMetricRow[]);
   const ctr = totals.impressions > 0 ? (totals.clicks / totals.impressions) * 100 : 0;
 
   const kpiTrends: Array<{ metric: string; value: number | null; change: number | null; trend: "up" | "down" | "stable" | "unavailable" }> = [
-    { metric: "Impressions", value: totals.impressions, change: null, trend: "unavailable" },
-    { metric: "Clicks", value: totals.clicks, change: null, trend: "unavailable" },
-    { metric: "Conversions", value: totals.conversions, change: null, trend: "unavailable" },
-    { metric: "Ad Spend", value: Math.round(totals.spend * 100) / 100, change: null, trend: "unavailable" },
-    { metric: "CTR", value: Math.round(ctr * 100) / 100, change: null, trend: "unavailable" },
-    { metric: "ROAS", value: totals.roas, change: null, trend: "unavailable" },
+    { metric: "Impressions", value: totals.impressions, change: null, trend: "unavailable" as const },
+    { metric: "Clicks", value: totals.clicks, change: null, trend: "unavailable" as const },
+    { metric: "Conversions", value: totals.conversions, change: null, trend: "unavailable" as const },
+    { metric: "Ad Spend", value: Math.round(totals.spend * 100) / 100, change: null, trend: "unavailable" as const },
+    { metric: "CTR", value: Math.round(ctr * 100) / 100, change: null, trend: "unavailable" as const },
+    { metric: "ROAS", value: totals.roas, change: null, trend: "unavailable" as const },
   ].filter((k) => (k.metric === "ROAS" ? totals.spend > 0 : (k.value ?? 0) > 0));
 
   const metricBlock = kpiTrends.map((k) => `${k.metric}: ${k.value}`).join(", ");
@@ -662,7 +662,7 @@ router.post("/projects/:id/reports", requireActiveSubscription, async (req, res)
           "Respond with ONLY a single JSON object, no prose.",
         prompt: `${renderGroundingBlock(ctx)}
 
-This is a ${type} performance report for the ${period} period. Verified campaign metrics (totals across ${withData.length} campaign(s)):
+This is a ${type} performance report for the ${period} period. Verified campaign metrics (totals across ${campaigns.length} campaign(s)):
 ${metricBlock || "No metrics supplied"}
 
 Report these measured numbers honestly. Do not claim positive growth or change the data does not show.
@@ -965,7 +965,7 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
     selected.social ? { feature: "social_posts" as const, label: "Social Posts", amount: SOCIAL_COUNT } : null,
     selected.email ? { feature: "email_campaigns" as const, label: "Email Campaigns", amount: EMAIL_COUNT } : null,
     selected.ads ? { feature: "ads" as const, label: "Ad Creatives", amount: ADS_COUNT } : null,
-  ].filter((x): x is { feature: PlanFeature; label: string; amount: number } => x !== null);
+  ].filter((x): x is { feature: "social_posts" | "email_campaigns" | "ads"; label: string; amount: number } => x !== null);
 
   // Preview mode: report what WILL be consumed without reserving or generating.
   if ((req.body as Record<string, unknown>)?.preview === true) {
@@ -982,13 +982,22 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
   // leave partially-consumed quota, and a retry never double-consumes.
   // Stable operation identifier: a client-supplied key is scoped to the
   // authenticated owner so the same logical retry is idempotent across requests.
-  const operationKey =
-    typeof clientOpKey === "string" && clientOpKey.trim().length > 0 && clientOpKey.trim().length <= 200
-      ? `${req.project!.ownerId!}:${clientOpKey.trim()}`
-      : randomUUID();
+  const ownerId = req.project!.ownerId!;
+  const contentHash = hashRequestContent({
+    goal: goal.trim(),
+    theme: theme.trim(),
+    channels: requestedChannels,
+    clientOpKey: typeof clientOpKey === "string" ? clientOpKey.trim() : "",
+  });
+  const operationKey = buildTrialOperationKey({
+    userId: ownerId,
+    projectId,
+    kind: "campaign-build",
+    contentHash,
+  });
   const reservation = await reserveCampaignQuota({
     operationKey,
-    userId: req.project!.ownerId!,
+    userId: ownerId,
     plan: req.project!.plan ?? "trial",
     projectId,
     items: consumption.map((c) => ({ feature: c.feature, amount: c.amount })),
@@ -997,68 +1006,119 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
     res.status(403).json({ error: reservation.message });
     return;
   }
+  if (reservation.replay && reservation.status === "reserved") {
+    res.status(409).json({ error: "This campaign build is already in progress." });
+    return;
+  }
+  if (reservation.replay && reservation.status === "finalized") {
+    const [existingCampaign] = await db.select().from(campaignsTable)
+      .where(and(eq(campaignsTable.projectId, projectId), eq(campaignsTable.name, theme.trim())))
+      .orderBy(desc(campaignsTable.createdAt));
+    if (existingCampaign) {
+      const [socialPosts, emails, ads] = await Promise.all([
+        db.select().from(socialPostsTable).where(eq(socialPostsTable.projectId, projectId)).orderBy(desc(socialPostsTable.createdAt)).limit(SOCIAL_COUNT),
+        db.select().from(emailCampaignsTable).where(eq(emailCampaignsTable.projectId, projectId)).orderBy(desc(emailCampaignsTable.createdAt)).limit(EMAIL_COUNT),
+        db.select().from(adCreativesTable).where(eq(adCreativesTable.projectId, projectId)).orderBy(desc(adCreativesTable.createdAt)).limit(ADS_COUNT),
+      ]);
+      res.json({
+        campaign: { ...existingCampaign, createdAt: existingCampaign.createdAt.toISOString(), updatedAt: existingCampaign.updatedAt.toISOString() },
+        socialPosts: socialPosts.map(p => ({ ...p, scheduledAt: p.scheduledAt?.toISOString() ?? null, publishedAt: p.publishedAt?.toISOString() ?? null, createdAt: p.createdAt.toISOString() })),
+        emails: emails.map(e => ({ ...e, sentAt: e.sentAt?.toISOString() ?? null, createdAt: e.createdAt.toISOString() })),
+        ads: ads.map(a => ({ ...a, createdAt: a.createdAt.toISOString() })),
+        replay: true,
+      });
+      return;
+    }
+  }
 
-  // Generation + persistence wrapped so any failure releases all reservations.
+  // Heartbeat so stale-reservation recovery will not release an in-flight build.
+  await db.update(campaignReservationsTable)
+    .set({ updatedAt: new Date() })
+    .where(eq(campaignReservationsTable.operationKey, operationKey));
+
+  type CampaignRow = typeof campaignsTable.$inferSelect;
+  type SocialRow = typeof socialPostsTable.$inferSelect;
+  type EmailRow = typeof emailCampaignsTable.$inferSelect;
+  type AdRow = typeof adCreativesTable.$inferSelect;
+  let campaign: CampaignRow | undefined;
+  let socialPosts: SocialRow[] = [];
+  let emails: EmailRow[] = [];
+  let ads: AdRow[] = [];
+
   try {
-  // Create the campaign record first so we have an ID to reference
-  const [campaign] = await db.insert(campaignsTable).values({
-    projectId,
-    name: theme.trim(),
-    platform: "multi",
-    status: "draft",
-    source: "ai_builder",
-    autonomousOptimization: false,
-  }).returning();
+    const [socialResults, emailResult, adsResult] = await Promise.all([
+      requestedChannels.includes("social")
+        ? generateSocialPosts(ctx, { platforms: ["facebook", "instagram"], perPlatform: 2, prompt: campaignPrompt, operationKey: `${operationKey}:social` })
+        : Promise.resolve(null),
+      requestedChannels.includes("email")
+        ? generateEmailCampaign(ctx, { type: "sales", prompt: campaignPrompt, operationKey: `${operationKey}:email` })
+        : Promise.resolve(null),
+      requestedChannels.includes("ads")
+        ? generateAdCreatives(ctx, { platform: "meta", count: ADS_COUNT, prompt: campaignPrompt, operationKey: `${operationKey}:ads` })
+        : Promise.resolve(null),
+    ]);
 
-  // Generate all channel content in parallel
-  const [socialResults, emailResult, adsResult] = await Promise.all([
-    requestedChannels.includes("social")
-      ? generateSocialPosts(ctx, { platforms: ["facebook", "instagram"], perPlatform: 2, prompt: campaignPrompt })
-      : Promise.resolve(null),
-    requestedChannels.includes("email")
-      ? generateEmailCampaign(ctx, { type: "sales", prompt: campaignPrompt })
-      : Promise.resolve(null),
-    requestedChannels.includes("ads")
-      ? generateAdCreatives(ctx, { platform: "meta", count: ADS_COUNT, prompt: campaignPrompt })
-      : Promise.resolve(null),
-  ]);
-
-  const socialPosts = socialResults
-    ? await db.insert(socialPostsTable).values(
-        socialResults.map(p => ({ projectId, platform: p.platform, caption: p.caption, hashtags: p.hashtags, cta: p.cta, status: "draft" })),
-      ).returning()
-    : [];
-
-  const emails = emailResult
-    ? await db.insert(emailCampaignsTable).values({
+    const persisted = await db.transaction(async (tx) => {
+      const [c] = await tx.insert(campaignsTable).values({
         projectId,
-        type: "sales",
-        subject: emailResult.subject,
-        body: emailResult.body,
-        previewText: emailResult.previewText,
+        name: theme.trim(),
+        platform: "multi",
         status: "draft",
-      }).returning()
-    : [];
+        source: "ai_builder",
+        autonomousOptimization: false,
+      }).returning();
 
-  const ads = adsResult
-    ? await db.insert(adCreativesTable).values(
-        adsResult.map(a => ({ projectId, platform: "meta", headline: a.headline, description: a.description, cta: a.cta, type: a.type, hookStrength: a.hookStrength, conversionPotential: a.conversionPotential, status: "draft" })),
-      ).returning()
-    : [];
+      const sp = socialResults
+        ? await tx.insert(socialPostsTable).values(
+            socialResults.map(p => ({ projectId, platform: p.platform, caption: p.caption, hashtags: p.hashtags, cta: p.cta, status: "draft" as const })),
+          ).returning()
+        : [];
 
-  await db.insert(activityTable).values({
-    projectId,
-    type: "campaign",
-    description: `Built AI campaign: "${theme.trim().slice(0, 60)}"`,
-  });
+      const em = emailResult
+        ? await tx.insert(emailCampaignsTable).values({
+            projectId,
+            type: "sales",
+            subject: emailResult.subject,
+            body: emailResult.body,
+            previewText: emailResult.previewText,
+            status: "draft",
+          }).returning()
+        : [];
 
-    // Durable commit: mark the reservation finalized (consumption is permanent).
-    await finalizeCampaignReservation(operationKey);
+      const ad = adsResult
+        ? await tx.insert(adCreativesTable).values(
+            adsResult.map(a => ({ projectId, platform: "meta", headline: a.headline, description: a.description, cta: a.cta, type: a.type, hookStrength: a.hookStrength, conversionPotential: a.conversionPotential, status: "draft" as const })),
+          ).returning()
+        : [];
 
+      await tx.insert(activityTable).values({
+        projectId,
+        type: "campaign",
+        description: `Built AI campaign: "${theme.trim().slice(0, 60)}"`,
+      });
+
+      await tx.update(campaignReservationsTable)
+        .set({ status: "finalized", finalizedAt: new Date(), updatedAt: new Date() })
+        .where(and(
+          eq(campaignReservationsTable.operationKey, operationKey),
+          eq(campaignReservationsTable.status, "reserved"),
+        ));
+
+      return { campaign: c, socialPosts: sp, emails: em, ads: ad };
+    });
+
+    campaign = persisted.campaign;
+    socialPosts = persisted.socialPosts;
+    emails = persisted.emails;
+    ads = persisted.ads;
   } catch (err) {
-    // Exactly-once release restores every reserved channel.
     await releaseCampaignReservation(operationKey).catch(() => {});
     req.log.error({ err, projectId }, "Campaign Builder: generation/persistence failed");
+    res.status(500).json({ error: "Campaign build failed. Your allowances were not consumed." });
+    return;
+  }
+
+  if (!campaign) {
     res.status(500).json({ error: "Campaign build failed. Your allowances were not consumed." });
     return;
   }

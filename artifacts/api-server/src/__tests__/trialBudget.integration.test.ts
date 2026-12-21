@@ -15,17 +15,18 @@ import {
   TrialDuplicateOperationError,
 } from "../lib/trialBudget.js";
 
-const geminiSpy = vi.fn(async () => { throw new Error("gemini must not be called"); });
-const wavespeedSpy = vi.fn(async () => ({
+type RawText = { provider: string; model: string; text: string; inputTokens: number; outputTokens: number; truncatedAtTokenLimit: boolean; latencyMs: number };
+const geminiSpy = vi.fn(async (): Promise<RawText> => { throw new Error("gemini must not be called"); });
+const wavespeedSpy = vi.fn(async (): Promise<RawText> => ({
   provider: "wavespeed", model: "qwen/qwen3.7-flash",
   text: '{"ok":true}', inputTokens: 10, outputTokens: 5,
   truncatedAtTokenLimit: false, latencyMs: 1,
 }));
 
 vi.mock("../lib/textProviders.js", () => ({
-  callGeminiRaw: (...args: unknown[]) => geminiSpy(...args),
+  callGeminiRaw: (...args: unknown[]) => (geminiSpy as (...a: unknown[]) => unknown)(...args),
   callQwenRaw: vi.fn(async () => { throw new Error("qwen must not be called"); }),
-  callWavespeedRaw: (...args: unknown[]) => wavespeedSpy(...args),
+  callWavespeedRaw: (...args: unknown[]) => (wavespeedSpy as (...a: unknown[]) => unknown)(...args),
   isProviderOutageError: vi.fn(() => false),
 }));
 
@@ -186,15 +187,42 @@ describe("trial financial gate", () => {
     await cleanup(uid);
   });
 
-  it("duplicate generateJson operationKey does not execute the provider twice", async () => {
+  it("duplicate generateJson operationKey returns stored result without a second provider call", async () => {
     const uid = `t-${randomUUID()}`;
     await cleanup(uid);
     const key = `op-gen-${randomUUID()}`;
-    await generateJson({ system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 16, essential: true, operationKey: key });
-    await expect(generateJson({
-      system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 16, essential: true, operationKey: key,
-    })).rejects.toBeInstanceOf(TrialDuplicateOperationError);
+    const first = await generateJson({ system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 16, essential: true, operationKey: key });
+    const second = await generateJson({ system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 16, essential: true, operationKey: key });
+    expect(first).toEqual(second);
     expect(wavespeedSpy).toHaveBeenCalledTimes(1);
+    await cleanup(uid);
+  });
+
+  it("WaveSpeed spend is attributed independently of Google", async () => {
+    const uid = `t-${randomUUID()}`;
+    await cleanup(uid);
+    const { db: pdb, platformCreditTransactionsTable } = await import("@workspace/db");
+    const { eq } = await import("drizzle-orm");
+    await generateJson({ system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 16, essential: true, label: `attr-${uid}` });
+    const ws = await pdb.select().from(platformCreditTransactionsTable).where(eq(platformCreditTransactionsTable.provider, "wavespeed"));
+    const google = await pdb.select().from(platformCreditTransactionsTable).where(eq(platformCreditTransactionsTable.provider, "google-genai"));
+    expect(ws.length).toBeGreaterThan(0);
+    expect(google.filter(r => (r.description ?? "").includes(`attr-${uid}`)).length).toBe(0);
+    await cleanup(uid);
+  });
+
+  it("stale reserved operations recover without re-executing the provider", async () => {
+    const uid = `t-${randomUUID()}`;
+    await cleanup(uid);
+    const key = `op-stale-${randomUUID()}`;
+    await reserveTrialTextSpend(uid, 0.01, key, { essential: true });
+    await db.update(trialTextOperationsTable).set({ updatedAt: new Date(Date.now() - 20 * 60 * 1000) }).where(eq(trialTextOperationsTable.operationKey, key));
+    const { recoverStaleTrialReservations } = await import("../lib/trialBudget.js");
+    const n = await recoverStaleTrialReservations(15 * 60 * 1000);
+    expect(n).toBeGreaterThan(0);
+    const spend = await getTrialTextSpend(uid);
+    expect(spend.spentUsd).toBeGreaterThan(0);
+    expect(spend.reservedUsd).toBeCloseTo(0);
     await cleanup(uid);
   });
 

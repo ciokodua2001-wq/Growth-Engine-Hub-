@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
 import { deductPlatformCredits } from "./platformCredits.js";
 import { reserveTrialTextSpend, reconcileTrialTextSpend, releaseTrialTextSpend } from "./trialBudget.js";
+import { buildTrialOperationKey, contentHashOf, conservativeInputTokenBound } from "./operationKey.js";
 import { getGenerationContext } from "./generationContext.js";
 import { getLocaleProfile, injectCulturalNuance } from "./localization.js";
 import { callGeminiRaw, callQwenRaw, callWavespeedRaw, isProviderOutageError, type RawTextCall } from "./textProviders.js";
@@ -12,7 +12,6 @@ import {
   getWavespeedCostRates,
   getTextProviderChain,
   getTrialTextProvider,
-  getTrialExpenditureTargetUsd,
   resolveTextProviderChainForPlan,
   type QwenTextTier,
   type TextProvider,
@@ -208,29 +207,45 @@ export async function runTextModel<T>(params: {
     if (wsRates.costPerInputToken <= 0 || wsRates.costPerOutputToken <= 0) {
       throw new Error("WaveSpeed pricing is not configured - billable trial execution is blocked.");
     }
-    let maxTokens = params.maxTokens ?? 8192;
-    const { getTrialTextSpend } = await import("./trialBudget.js");
-    const current = await getTrialTextSpend(userId);
-    if (current.spentUsd + current.reservedUsd >= getTrialExpenditureTargetUsd()) {
-      maxTokens = Math.min(maxTokens, 1024);
-      transportParams.maxTokens = maxTokens;
-    }
-    // Conservative upper bound (not an estimate): 1 input token per character
-    // of the actual request, plus the explicit output-token cap. This cannot
-    // under-reserve relative to any real tokenizer.
-    const inputTokensBound = transportParams.system.length + transportParams.prompt.length;
+    // $0.09 target: never shrink an explicit maxTokens (that truncates JSON and
+    // wastes spend). Unspecified quality calls use a structured-JSON-safe default.
+    const STRUCTURED_JSON_FLOOR = 2048;
+    const maxTokens = params.maxTokens ?? Math.max(STRUCTURED_JSON_FLOOR, 4096);
+    transportParams.maxTokens = maxTokens;
+    const inputTokensBound = conservativeInputTokenBound(transportParams.system + transportParams.prompt);
     trialReservedUsd = inputTokensBound * wsRates.costPerInputToken + maxTokens * wsRates.costPerOutputToken;
-    trialOperationKey = params.operationKey || `gen-${randomUUID()}`;
-    await reserveTrialTextSpend(userId, trialReservedUsd, trialOperationKey, {
-      essential: params.essential === true,
+    const hash = contentHashOf(transportParams.system, transportParams.prompt, params.label);
+    trialOperationKey = params.operationKey || buildTrialOperationKey({
+      userId,
+      kind: params.label ?? params.tier ?? "generate",
+      system: transportParams.system,
+      prompt: transportParams.prompt,
+      label: params.label,
+      projectId: als?.projectId ?? null,
     });
+    const reservation = await reserveTrialTextSpend(userId, trialReservedUsd, trialOperationKey, {
+      essential: params.essential === true,
+      contentHash: hash,
+      projectId: als?.projectId ?? null,
+    });
+    if (reservation.duplicate && reservation.status === "reconciled" && reservation.resultJson !== undefined) {
+      return {
+        data: reservation.resultJson as T,
+        provider: "wavespeed",
+        model: "replay",
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0,
+        latencyMs: 0,
+      };
+    }
   }
 
   try {
     const outcome = await runTextModelInner<T>(params, chain, transportParams);
     if (isTrial && userId) {
       try {
-        await reconcileTrialTextSpend(userId, trialOperationKey, trialReservedUsd, outcome.costUsd);
+        await reconcileTrialTextSpend(userId, trialOperationKey, trialReservedUsd, outcome.costUsd, outcome.data);
       } catch (err) {
         console.error("[trial-budget] reconcile failed", err);
         throw err;
@@ -341,10 +356,16 @@ function finishCall<T>(
   maxTokens: number | undefined,
 ): TextModelOutcome<T> {
   const cost = raw.inputTokens * costPerInputToken + raw.outputTokens * costPerOutputToken;
+  const creditProvider =
+    raw.provider === "qwen" ? "qwen" :
+    raw.provider === "wavespeed" ? "wavespeed" :
+    "google-genai";
+  const ctxUser = getGenerationContext()?.userId;
   deductPlatformCredits(
-    raw.provider === "qwen" ? "qwen" : "google-genai",
+    creditProvider,
     cost,
     `${label ?? "AI call"} (${raw.provider}/${raw.inputTokens} in / ${raw.outputTokens} out tokens)`,
+    ctxUser ? { userId: ctxUser } : undefined,
   ).catch(() => {});
 
   const jsonText = extractJsonBlock(raw.text);

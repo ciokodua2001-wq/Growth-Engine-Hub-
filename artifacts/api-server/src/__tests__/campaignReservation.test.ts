@@ -4,12 +4,13 @@
  * Runs against the isolated local `growthforge_test` database.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { db, usersTable, planUsageTable, campaignReservationsTable } from "@workspace/db";
+import { db, usersTable, planUsageTable, campaignReservationsTable, projectsTable, trialTextOperationsTable } from "@workspace/db";
 import { eq, and } from "drizzle-orm";
 import {
   reserveCampaignQuota,
   finalizeCampaignReservation,
   releaseCampaignReservation,
+  reconcileStaleCampaignReservations,
 } from "../lib/campaignReservation.js";
 
 const UID = "__test_campaign_reservation__";
@@ -129,5 +130,62 @@ describe("transactional campaign quota reservations", () => {
     // finalize should be a no-op on an already-released reservation
     await finalizeCampaignReservation("test_op_release");
     expect(await used("social_posts")).toBe(afterReserve - 2);
+  });
+
+  it("replay of a reserved key reports in-progress status without double-charging", async () => {
+    await setUsed("social_posts", 0);
+    const first = await reserveCampaignQuota({
+      operationKey: "test_op_replay_status",
+      userId: UID, plan: "get-going", projectId: null as unknown as number,
+      items: items(1, 0, 0),
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.replay).toBe(false);
+    expect(first.status).toBe("reserved");
+    const second = await reserveCampaignQuota({
+      operationKey: "test_op_replay_status",
+      userId: UID, plan: "get-going", projectId: null as unknown as number,
+      items: items(1, 0, 0),
+    });
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.replay).toBe(true);
+    expect(second.status).toBe("reserved");
+    expect(await used("social_posts")).toBe(1);
+  });
+
+  it("does not release a reserved campaign while child trial operations are in flight", async () => {
+    const [proj] = await db.insert(projectsTable).values({
+      name: "__camp_protect__",
+      ownerId: UID,
+      status: "active",
+      plan: "get-going",
+    }).returning({ id: projectsTable.id });
+    const r = await reserveCampaignQuota({
+      operationKey: "test_op_protect_campaign",
+      userId: UID, plan: "get-going", projectId: proj.id,
+      items: items(1, 0, 0),
+    });
+    expect(r.ok).toBe(true);
+    await db.insert(trialTextOperationsTable).values({
+      operationKey: "test_op_protect_child",
+      userId: UID,
+      projectId: proj.id,
+      reservedUsd: 0.001,
+      actualUsd: 0,
+      status: "reserved",
+      contentHash: "protect",
+    });
+    await db.update(campaignReservationsTable)
+      .set({ updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000) })
+      .where(eq(campaignReservationsTable.operationKey, "test_op_protect_campaign"));
+    const released = await reconcileStaleCampaignReservations(30 * 60 * 1000);
+    expect(released).toBe(0);
+    const [row] = await db.select().from(campaignReservationsTable)
+      .where(eq(campaignReservationsTable.operationKey, "test_op_protect_campaign"));
+    expect(row.status).toBe("reserved");
+    await db.delete(trialTextOperationsTable).where(eq(trialTextOperationsTable.operationKey, "test_op_protect_child"));
+    await db.delete(projectsTable).where(eq(projectsTable.id, proj.id));
   });
 });

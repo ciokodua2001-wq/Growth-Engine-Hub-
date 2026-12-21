@@ -56,7 +56,7 @@ describe("combined video-pack entitlement (Creator Pack: 300s + 20 blueprints)",
     expect(b3.purchasedSecondsRemaining).toBe(300);
 
     // Render a mocked 15s video -> purchased seconds 285, blueprints stay 19.
-    await deductVideoSeconds(UID, 15, 990001, null, "Render 15s");
+    await deductVideoSeconds(UID, 15, 990001, 0, "Render 15s");
     const b4 = await getOrCreateWallet(UID, "starter");
     expect(b4.purchasedSecondsRemaining).toBe(285);
     expect(b4.purchasedBlueprints).toBe(19);

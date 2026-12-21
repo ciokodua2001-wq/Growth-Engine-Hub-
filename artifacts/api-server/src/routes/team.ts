@@ -58,9 +58,14 @@ router.post("/projects/:id/team/invite", requireOwnerOnly, async (req, res): Pro
     return;
   }
   const { email, role } = parsed.data;
+  const ownerId = project.ownerId;
+  if (!ownerId) {
+    res.status(400).json({ error: "This project has no owner." });
+    return;
+  }
 
   // Seat limit: one owner + up to MAX_ADDITIONAL_SEATS additional people.
-  const activeSeats = await countSubscriptionActiveMembers(project.ownerId, email);
+  const activeSeats = await countSubscriptionActiveMembers(ownerId, email);
 
   const [existing] = await db
     .select()
@@ -227,7 +232,7 @@ router.post("/team/accept", async (req, res): Promise<void> => {
       .selectDistinct({ email: teamMembersTable.email })
       .from(teamMembersTable)
       .innerJoin(projectsTable, eq(teamMembersTable.projectId, projectsTable.id))
-      .where(and(eq(projectsTable.ownerId, project!.ownerId), eq(teamMembersTable.status, "active"), ne(teamMembersTable.email, member.email)));
+      .where(and(eq(projectsTable.ownerId, project!.ownerId ?? ""), eq(teamMembersTable.status, "active"), ne(teamMembersTable.email, member.email)));
     if (activeSeats.length >= MAX_ADDITIONAL_SEATS) {
       seatError = `Agency plan includes one owner plus up to ${MAX_ADDITIONAL_SEATS} team members.`;
       return;

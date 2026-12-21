@@ -11,10 +11,12 @@ export interface SocialPostResult {
 
 export async function generateSocialPosts(
   ctx: GroundingContext,
-  opts: { platforms: string[]; perPlatform: number; prompt?: string; locale?: string },
+  opts: { platforms: string[]; perPlatform: number; prompt?: string; locale?: string; operationKey?: string },
 ): Promise<SocialPostResult[]> {
   const requestedTotal = opts.platforms.length * opts.perPlatform;
   const response = await generateJson<{ posts: SocialPostResult[] }>({
+    label: "social-posts",
+    operationKey: opts.operationKey,
     system:
       "You are a senior social media copywriter. You write specific, on-brand social posts grounded in the " +
       "real business context provided - never generic marketing filler, never posts about the platform " +
@@ -33,7 +35,9 @@ proposition. Return JSON:
 The imagePrompt must be different for each post and must concretely complement its caption rather than merely depict the industry. Do not request charts, text overlays, UI screenshots, or collages: create a polished single-frame photograph suitable for a social feed. The "posts" array must contain exactly ${requestedTotal} items (${opts.perPlatform} per platform).`,
     locale: opts.locale,
   });
-  return response.posts.slice(0, requestedTotal);
+  const posts = Array.isArray(response?.posts) ? response.posts : [];
+  if (posts.length === 0) throw new Error("Social generator returned no posts");
+  return posts.slice(0, requestedTotal);
 }
 
 export interface EmailResult {
@@ -51,9 +55,11 @@ const EMAIL_TYPE_BRIEFS: Record<string, string> = {
 
 export async function generateEmailCampaign(
   ctx: GroundingContext,
-  opts: { type: string; subjectHint?: string; prompt?: string; locale?: string },
+  opts: { type: string; subjectHint?: string; prompt?: string; locale?: string; operationKey?: string },
 ): Promise<EmailResult> {
   return generateJson<EmailResult>({
+    label: "email",
+    operationKey: opts.operationKey,
     system:
       "You are a senior email marketing copywriter. You write specific, on-brand marketing emails grounded " +
       "in the real business context provided - never generic filler, never an email about the platform " +
@@ -168,6 +174,7 @@ async function generateSingleVideoBlueprint(
   );
   const durationTarget = opts.targetDuration ?? 45;
   const response = await generateJson<{ videos: [Omit<VideoBlueprintResult, "cinematicPlan"> & { cinematicPlan: CinematicPlan }] }>({
+    label: "video-blueprints",
     system: AI_VIDEO_DIRECTOR_SYSTEM,
     prompt: `${renderGroundingBlock(ctx)}
 ${opts.prompt ? `\nAdditional direction from the user: ${opts.prompt}\n` : ""}
@@ -259,9 +266,11 @@ export interface AdCreativeResult {
 
 export async function generateAdCreatives(
   ctx: GroundingContext,
-  opts: { platform: string; count: number; prompt?: string; locale?: string },
+  opts: { platform: string; count: number; prompt?: string; locale?: string; operationKey?: string },
 ): Promise<AdCreativeResult[]> {
   const response = await generateJson<{ ads: AdCreativeResult[] }>({
+    label: "ad-creatives",
+    operationKey: opts.operationKey,
     system:
       "You are a senior performance ad copywriter. You write specific, on-brand ad creatives grounded in the " +
       "real business context provided - never generic filler, never an ad about the platform itself. " +
@@ -323,6 +332,7 @@ export async function generateContentPieces(
   const cap = Math.min(opts.count, 3);
 
   const response = await generateJson<{ pieces: ContentPieceResult[] }>({
+    label: "content-pieces",
     system:
       "You are a senior content strategist and copywriter. You write high-quality, specific marketing content " +
       "grounded in the real business context provided - never generic filler, never content about a fictional " +
@@ -360,6 +370,7 @@ The "pieces" array must contain exactly ${cap} item(s).`,
 
 export async function generateCompetitors(ctx: GroundingContext): Promise<CompetitorResult[]> {
   const response = await generateJson<{ competitors: CompetitorResult[] }>({
+    label: "competitors",
     system:
       "You are a competitive intelligence researcher. You identify REAL, currently-operating companies " +
       "(with real names and real website URLs you know to be accurate) that genuinely compete with the " +

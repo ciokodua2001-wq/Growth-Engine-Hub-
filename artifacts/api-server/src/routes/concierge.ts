@@ -576,7 +576,7 @@ router.get("/concierge/availability", async (req, res): Promise<void> => {
   const duration = parsed.data.durationMinutes;
   const buffer = av.bufferMinutes ?? 15;
   const step = duration + buffer;
-  const slots: { start: string; end: string; localTime: string }[] = [];
+  const slots: { start: string; end: string; localTime: string; customerLocalTime?: string }[] = [];
   const dayStartUtc = Date.UTC(new Date(`${parsed.data.date}T00:00:00Z`).getUTCFullYear(), new Date(`${parsed.data.date}T00:00:00Z`).getUTCMonth(), new Date(`${parsed.data.date}T00:00:00Z`).getUTCDate());
   for (let t = sh * 60 + sm; t + duration <= eh * 60 + em; t += step) {
     const startMs = dayStartUtc + (t - offset) * 60_000;

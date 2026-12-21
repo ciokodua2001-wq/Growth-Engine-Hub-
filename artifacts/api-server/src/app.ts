@@ -4,8 +4,8 @@ import pinoHttp from "pino-http";
 import { supabaseAuthMiddleware } from "./lib/supabaseAuth.js";
 import { runWithGenerationContext } from "./lib/generationContext.js";
 import { getAuth } from "./lib/supabaseAuth.js";
-import { db, usersTable } from "@workspace/db";
-import { eq } from "drizzle-orm";
+import { db, usersTable, seoSitemapTable, seoComparisonPagesTable } from "@workspace/db";
+import { eq, and } from "drizzle-orm";
 import { toNodeHandler } from "better-auth/node";
 import { auth } from "./lib/betterAuth.js";
 import router from "./routes/index.js";
@@ -13,9 +13,6 @@ import { recordRequest } from "./lib/apiMetrics.js";
 import resendWebhookHandler from "./routes/resendWebhook.js";
 import { logger } from "./lib/logger.js";
 import { WebhookHandlers } from "./webhookHandlers.js";
-import { db } from "@workspace/db";
-import { seoSitemapTable, seoComparisonPagesTable } from "@workspace/db";
-import { eq, and } from "drizzle-orm";
 
 const app: Express = express();
 

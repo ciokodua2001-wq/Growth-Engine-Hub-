@@ -1,4 +1,4 @@
-import { pgTable, serial, text, timestamp, doublePrecision, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, serial, text, timestamp, doublePrecision, integer, jsonb, uniqueIndex, index } from "drizzle-orm/pg-core";
 
 /** Per-operation trial spend ledger. Idempotent reservations keyed by operationKey. */
 export const trialTextOperationsTable = pgTable(
@@ -7,9 +7,12 @@ export const trialTextOperationsTable = pgTable(
     id: serial("id").primaryKey(),
     operationKey: text("operation_key").notNull(),
     userId: text("user_id").notNull(),
+    projectId: integer("project_id"),
+    contentHash: text("content_hash").notNull().default(""),
     reservedUsd: doublePrecision("reserved_usd").notNull().default(0),
     actualUsd: doublePrecision("actual_usd").notNull().default(0),
     status: text("status").notNull().default("reserved"),
+    resultJson: jsonb("result_json"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

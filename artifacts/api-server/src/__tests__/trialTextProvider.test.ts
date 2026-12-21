@@ -98,8 +98,9 @@ describe("trial text provider routing (WaveSpeed)", () => {
     expect(getWavespeedCostRates()).toEqual({ costPerInputToken: 7e-8, costPerOutputToken: 2.1e-7 });
   });
 
-  it("honours an operator-configured trial provider override", () => {
+  it("ignores an unauthorized trial provider override (locked to WaveSpeed)", () => {
     setEnv("TRIAL_TEXT_PROVIDER", "qwen");
-    expect(resolveTextProviderForPlan("trial")).toBe("qwen");
+    expect(resolveTextProviderForPlan("trial")).toBe("wavespeed");
+    expect(getTrialTextProvider()).toBe("wavespeed");
   });
 });

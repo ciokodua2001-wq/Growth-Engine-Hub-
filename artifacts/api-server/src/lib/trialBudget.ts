@@ -1,5 +1,5 @@
-import { db, trialTextSpendTable, trialTextOperationsTable } from "@workspace/db";
-import { eq, sql } from "drizzle-orm";
+import { db, trialTextSpendTable, trialTextOperationsTable, campaignReservationsTable } from "@workspace/db";
+import { and, eq, lt, sql } from "drizzle-orm";
 import {
   getTrialExpenditureCeilingUsd,
   getTrialSoftThresholdUsd,
@@ -38,29 +38,39 @@ export class TrialDuplicateOperationError extends Error {
   }
 }
 
+export class TrialConflictingOperationError extends Error {
+  constructor(public readonly operationKey: string) {
+    super("This operation key was already used with different request content.");
+    this.name = "TrialConflictingOperationError";
+  }
+}
+
 export interface TrialReservation {
   operationKey: string;
   reservedUsd: number;
   duplicate: boolean;
   status: "reserved" | "reconciled" | "released";
+  resultJson?: unknown;
 }
 
-/**
- * Transactionally reserve an upper-bound cost against the $0.14 ceiling.
- * Atomic first-use: INSERT ON CONFLICT DO NOTHING then SELECT FOR UPDATE so two
- * simultaneous first requests cannot both observe an empty ledger.
- * Operation-keyed: a retry of the same operationKey is idempotent and never
- * double-reserves or double-executes.
- */
+export async function lookupTrialOperation(operationKey: string) {
+  const [row] = await db
+    .select()
+    .from(trialTextOperationsTable)
+    .where(eq(trialTextOperationsTable.operationKey, operationKey));
+  return row ?? null;
+}
+
 export async function reserveTrialTextSpend(
   userId: string,
   estimatedMaxCostUsd: number,
   operationKey: string,
-  opts: { essential?: boolean } = {},
+  opts: { essential?: boolean; contentHash?: string; projectId?: number | null } = {},
 ): Promise<TrialReservation> {
   const ceiling = getTrialExpenditureCeilingUsd();
   const soft = getTrialSoftThresholdUsd();
   const est = Math.max(0, estimatedMaxCostUsd);
+  const hash = opts.contentHash ?? "";
   if (ceiling <= 0) throw new TrialBudgetExceededError(0, 0, est);
 
   return db.transaction(async (tx) => {
@@ -81,9 +91,19 @@ export async function reserveTrialTextSpend(
       .from(trialTextOperationsTable)
       .where(eq(trialTextOperationsTable.operationKey, operationKey));
     if (existing) {
-      if (existing.status === "reserved" || existing.status === "reconciled") {
-        throw new TrialDuplicateOperationError(operationKey, existing.status);
+      if (hash && existing.contentHash && existing.contentHash !== hash) {
+        throw new TrialConflictingOperationError(operationKey);
       }
+      if (existing.status === "reconciled") {
+        return {
+          operationKey,
+          reservedUsd: existing.reservedUsd,
+          duplicate: true,
+          status: "reconciled" as const,
+          resultJson: existing.resultJson,
+        };
+      }
+      throw new TrialDuplicateOperationError(operationKey, existing.status);
     }
 
     const spent = row.spentUsd ?? 0;
@@ -106,13 +126,38 @@ export async function reserveTrialTextSpend(
       })
       .where(eq(trialTextSpendTable.userId, userId));
 
-    await tx.insert(trialTextOperationsTable).values({
-      operationKey,
-      userId,
-      reservedUsd: est,
-      actualUsd: 0,
-      status: "reserved",
-    });
+    try {
+      await tx.insert(trialTextOperationsTable).values({
+        operationKey,
+        userId,
+        projectId: opts.projectId ?? null,
+        contentHash: hash,
+        reservedUsd: est,
+        actualUsd: 0,
+        status: "reserved",
+      });
+    } catch (err) {
+      const [raced] = await tx
+        .select()
+        .from(trialTextOperationsTable)
+        .where(eq(trialTextOperationsTable.operationKey, operationKey));
+      if (raced) {
+        if (hash && raced.contentHash && raced.contentHash !== hash) {
+          throw new TrialConflictingOperationError(operationKey);
+        }
+        if (raced.status === "reconciled") {
+          return {
+            operationKey,
+            reservedUsd: raced.reservedUsd,
+            duplicate: true,
+            status: "reconciled" as const,
+            resultJson: raced.resultJson,
+          };
+        }
+        throw new TrialDuplicateOperationError(operationKey, raced.status);
+      }
+      throw err;
+    }
 
     return { operationKey, reservedUsd: est, duplicate: false, status: "reserved" as const };
   });
@@ -123,10 +168,27 @@ export async function reconcileTrialTextSpend(
   operationKey: string,
   reservedUsd: number,
   actualCostUsd: number,
+  resultJson?: unknown,
 ): Promise<void> {
   const est = Math.max(0, reservedUsd);
   const actual = Math.max(0, actualCostUsd);
   await db.transaction(async (tx) => {
+    const updated = await tx
+      .update(trialTextOperationsTable)
+      .set({
+        status: "reconciled",
+        actualUsd: actual,
+        resultJson: resultJson ?? undefined,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(trialTextOperationsTable.operationKey, operationKey),
+          eq(trialTextOperationsTable.status, "reserved"),
+        ),
+      )
+      .returning({ id: trialTextOperationsTable.id });
+    if (updated.length === 0) return; // exactly-once
     await tx
       .update(trialTextSpendTable)
       .set({
@@ -135,10 +197,6 @@ export async function reconcileTrialTextSpend(
         updatedAt: new Date(),
       })
       .where(eq(trialTextSpendTable.userId, userId));
-    await tx
-      .update(trialTextOperationsTable)
-      .set({ status: "reconciled", actualUsd: actual, updatedAt: new Date() })
-      .where(eq(trialTextOperationsTable.operationKey, operationKey));
   });
 }
 
@@ -150,7 +208,23 @@ export async function releaseTrialTextSpend(
 ): Promise<void> {
   const est = Math.max(0, reservedUsd);
   const actual = Math.max(0, actualCostUsd);
+  const nextStatus = actual > 0 ? "reconciled" : "released";
   await db.transaction(async (tx) => {
+    const updated = await tx
+      .update(trialTextOperationsTable)
+      .set({
+        status: nextStatus,
+        actualUsd: actual,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(trialTextOperationsTable.operationKey, operationKey),
+          eq(trialTextOperationsTable.status, "reserved"),
+        ),
+      )
+      .returning({ id: trialTextOperationsTable.id });
+    if (updated.length === 0) return;
     await tx
       .update(trialTextSpendTable)
       .set({
@@ -159,15 +233,40 @@ export async function releaseTrialTextSpend(
         updatedAt: new Date(),
       })
       .where(eq(trialTextSpendTable.userId, userId));
-    await tx
-      .update(trialTextOperationsTable)
-      .set({
-        status: actual > 0 ? "reconciled" : "released",
-        actualUsd: actual,
-        updatedAt: new Date(),
-      })
-      .where(eq(trialTextOperationsTable.operationKey, operationKey));
   });
+}
+
+/** Interrupted reservations: commit uncertain spend, never re-execute the provider. */
+export async function recoverStaleTrialReservations(maxAgeMs = 15 * 60 * 1000): Promise<number> {
+  const cutoff = new Date(Date.now() - maxAgeMs);
+  const stale = await db
+    .select()
+    .from(trialTextOperationsTable)
+    .where(
+      and(
+        eq(trialTextOperationsTable.status, "reserved"),
+        lt(trialTextOperationsTable.updatedAt, cutoff),
+      ),
+    );
+  let recovered = 0;
+  for (const row of stale) {
+    if (row.projectId != null) {
+      const [activeCampaign] = await db
+        .select({ id: campaignReservationsTable.id })
+        .from(campaignReservationsTable)
+        .where(
+          and(
+            eq(campaignReservationsTable.projectId, row.projectId),
+            eq(campaignReservationsTable.status, "reserved"),
+          ),
+        )
+        .limit(1);
+      if (activeCampaign) continue; // protect in-flight campaign generation
+    }
+    await reconcileTrialTextSpend(row.userId, row.operationKey, row.reservedUsd, row.reservedUsd);
+    recovered += 1;
+  }
+  return recovered;
 }
 
 export async function getTrialTextSpend(userId: string): Promise<{ spentUsd: number; reservedUsd: number }> {

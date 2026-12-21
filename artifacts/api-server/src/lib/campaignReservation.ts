@@ -1,5 +1,5 @@
 import pino from "pino";
-import { db, planUsageTable, campaignReservationsTable } from "@workspace/db";
+import { db, planUsageTable, campaignReservationsTable, trialTextOperationsTable } from "@workspace/db";
 import { eq, and, lt } from "drizzle-orm";
 import {
   PLAN_LIMITS,
@@ -12,7 +12,7 @@ import {
 export type ReservationItem = { feature: PlanFeature; amount: number };
 
 export type ReserveResult =
-  | { ok: true; reservationId: number }
+  | { ok: true; reservationId: number; status: "reserved" | "finalized" | "released"; replay: boolean }
   | { ok: false; message: string };
 
 /**
@@ -29,7 +29,7 @@ export async function reserveCampaignQuota(opts: {
   items: ReservationItem[];
 }): Promise<ReserveResult> {
   const { operationKey, userId, plan, projectId, items } = opts;
-  if (items.length === 0) return { ok: true, reservationId: 0 };
+  if (items.length === 0) return { ok: true, reservationId: 0, status: "finalized", replay: false };
 
   const periodStart = await resolvePeriodStart(userId);
   const planLimits = PLAN_LIMITS[plan as PaidPlan];
@@ -44,11 +44,17 @@ export async function reserveCampaignQuota(opts: {
     // Idempotency: a replayed operation returns the existing reservation without
     // consuming anything again.
     const [existing] = await tx
-      .select({ id: campaignReservationsTable.id })
+      .select({
+        id: campaignReservationsTable.id,
+        status: campaignReservationsTable.status,
+      })
       .from(campaignReservationsTable)
       .where(eq(campaignReservationsTable.operationKey, operationKey))
       .for("update");
-    if (existing) return { ok: true, reservationId: existing.id };
+    if (existing) {
+      const status = (existing.status as "reserved" | "finalized" | "released") ?? "reserved";
+      return { ok: true, reservationId: existing.id, status, replay: true };
+    }
 
     // Phase 1 - lock all feature rows and validate limits before any mutation.
     for (const item of sorted) {
@@ -109,7 +115,7 @@ export async function reserveCampaignQuota(opts: {
       .values({ operationKey, userId, projectId, periodStart, items: sorted, status: "reserved" })
       .returning({ id: campaignReservationsTable.id });
 
-    return { ok: true, reservationId: res.id };
+    return { ok: true, reservationId: res.id, status: "reserved" as const, replay: false };
   });
 }
 
@@ -167,20 +173,39 @@ export async function releaseCampaignReservation(operationKey: string): Promise<
 export async function reconcileStaleCampaignReservations(olderThanMs = 30 * 60 * 1000): Promise<number> {
   const cutoff = new Date(Date.now() - olderThanMs);
   const stale = await db
-    .select({ operationKey: campaignReservationsTable.operationKey })
+    .select({
+      operationKey: campaignReservationsTable.operationKey,
+      projectId: campaignReservationsTable.projectId,
+    })
     .from(campaignReservationsTable)
     .where(
       and(
         eq(campaignReservationsTable.status, "reserved"),
-        lt(campaignReservationsTable.createdAt, cutoff),
+        lt(campaignReservationsTable.updatedAt, cutoff),
       ),
     )
     .limit(100);
 
+  let released = 0;
   for (const row of stale) {
+    // Never release a campaign whose child trial operations are still in-flight.
+    if (row.projectId != null) {
+      const [active] = await db
+        .select({ id: trialTextOperationsTable.id })
+        .from(trialTextOperationsTable)
+        .where(
+          and(
+            eq(trialTextOperationsTable.projectId, row.projectId),
+            eq(trialTextOperationsTable.status, "reserved"),
+          ),
+        )
+        .limit(1);
+      if (active) continue;
+    }
     await releaseCampaignReservation(row.operationKey);
+    released += 1;
   }
-  return stale.length;
+  return released;
 }
 
 

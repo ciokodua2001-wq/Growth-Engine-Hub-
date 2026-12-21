@@ -25,7 +25,7 @@ router.get("/projects/:id/website-analysis/pdf", async (req, res): Promise<void>
   const branding = resolveReportBranding(req.project ?? null);
   const logo = branding.logoUrl ? await resolveLogoBytes(branding.logoUrl) : null;
 
-  const sections: Array<[string, string | null]> = [
+  const sections = ([
     ["BUSINESS OVERVIEW", analysis.businessSummary],
     ["INDUSTRY", analysis.industry],
     ["PRODUCTS", analysis.products],
@@ -40,7 +40,7 @@ router.get("/projects/:id/website-analysis/pdf", async (req, res): Promise<void>
     ["PURCHASE TRIGGERS", analysis.purchaseTriggers],
     ["MARKET OPPORTUNITIES", analysis.marketOpportunities],
     ["GROWTH OPPORTUNITIES", analysis.growthOpportunities],
-  ].filter(([, v]) => typeof v === "string" && v.trim().length > 0);
+  ] as Array<[string, string | null]>).filter(([, v]) => typeof v === "string" && v.trim().length > 0);
 
   if (sections.length === 0) {
     res.status(404).json({ error: "No website analysis findings available to export" });

@@ -77,7 +77,7 @@ async function routeOnboardingToConcierge(userId: string, customerName: string, 
   if (existing) return; // already queued
   await db.insert(conciergeRequestsTable).values({
     userId, customerName: customerName || null, comments: "Routed from AI support (personal onboarding request)",
-    status: "new", notifiedOwnerAt: new Date(),
+    status: "new",
   });
   await db.insert(adminNotificationsTable).values({
     type: "onboarding_request",
@@ -101,7 +101,7 @@ function generateTicketReference(): string {
  *  for retry + dedupe. Never silently swallows a failed delivery. */
 async function sendSupportEmail(opts: {
   ticketId: number | null;
-  kind: "customer_reply" | "owner_notification" | "escalation";
+  kind: "customer_reply" | "owner_notification" | "escalation" | "daily_digest";
   recipient: string;
   subject: string;
   html: string;

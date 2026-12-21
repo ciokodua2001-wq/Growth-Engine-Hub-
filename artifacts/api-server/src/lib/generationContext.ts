@@ -17,6 +17,7 @@ export interface GenerationContext {
   userId: string;
   plan: string | null;
   purpose: GenerationPurpose;
+  projectId?: number | null;
 }
 
 const store = new AsyncLocalStorage<GenerationContext>();

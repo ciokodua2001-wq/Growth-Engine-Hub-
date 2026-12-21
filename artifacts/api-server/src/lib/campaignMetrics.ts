@@ -5,7 +5,7 @@
 
 export interface CampaignMetricRow {
   source?: string | null;
-  spent?: number | null;
+  spent?: number | string | null;
   roas?: number | null;
   impressions?: number | null;
   clicks?: number | null;

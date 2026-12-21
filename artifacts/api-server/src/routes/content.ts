@@ -3,6 +3,7 @@ import { eq, desc, and, isNull } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { contentTable, socialPostsTable, emailCampaignsTable, adCreativesTable, activityTable, metaConnectionsTable, businessSourcesTable, projectsTable } from "@workspace/db";
 import { consumeQuota, meetsMinPlan, getQuotaRemaining, releaseQuota } from "../lib/planLimits.js";
+import { TrialDuplicateOperationError, TrialConflictingOperationError, TrialBudgetExceededError, TrialSoftRestrictedError } from "../lib/trialBudget.js";
 import { generateSocialPosts, generateEmailCampaign, generateContentPieces, type SocialPostResult, type EmailResult, type ContentPieceResult } from "../lib/contentGenerators.js";
 import {
   ListContentParams,
@@ -329,7 +330,19 @@ router.post("/projects/:id/social-posts", requireActiveSubscription, async (req,
   try {
     postResults = await generateSocialPosts(ctx, { platforms, perPlatform, prompt: parsed.data.prompt, locale: parsed.data.targetLocale ?? undefined });
   } catch (err) {
-    req.log.error({ err }, "Social post generation failed");
+    if (err instanceof TrialDuplicateOperationError) {
+      res.status(409).json({ error: "This generation is already in progress." });
+      return;
+    }
+    if (err instanceof TrialConflictingOperationError) {
+      res.status(409).json({ error: err.message });
+      return;
+    }
+    if (err instanceof TrialSoftRestrictedError || err instanceof TrialBudgetExceededError) {
+      res.status(403).json({ error: err.message });
+      return;
+    }
+    req.log?.error?.({ err }, "Social post generation failed");
     res.status(502).json({ error: "Failed to generate social posts" });
     return;
   }

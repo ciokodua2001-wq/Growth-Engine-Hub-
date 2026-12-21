@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { getAuth } from "./supabaseAuth.js";
+import { getGenerationContext, runWithGenerationContext } from "./generationContext.js";
 import { eq, and } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { projectsTable, usersTable, teamMembersTable, type Project } from "@workspace/db";
@@ -184,6 +185,11 @@ export function requireProjectOwnershipParam() {
       .where(eq(usersTable.id, userId));
     req.isPlatformOwner = userRow?.isOwner ?? false;
 
+    const existing = getGenerationContext();
+    if (existing) {
+      runWithGenerationContext({ ...existing, projectId: result.project.id }, () => next());
+      return;
+    }
     next();
   };
 }

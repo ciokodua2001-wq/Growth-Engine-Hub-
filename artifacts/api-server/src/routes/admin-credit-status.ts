@@ -95,7 +95,7 @@ router.get("/admin/credits/unified", requireAdmin, async (req, res): Promise<voi
   try {
     await seedManualBanks();
 
-    const [googleGenAiLive, googleTtsLive, klingKey, shotstackKey, banks, googleGenAiSpend, googleTtsSpend] =
+    const [googleGenAiLive, googleTtsLive, klingKey, shotstackKey, banks, googleGenAiSpend, googleTtsSpend, wavespeedSpend] =
       await Promise.all([
         fetchGoogleGenAiStatus(),
         fetchGoogleTtsStatus(),
@@ -121,6 +121,15 @@ router.get("/admin/credits/unified", requireAdmin, async (req, res): Promise<voi
           eq(platformCreditTransactionsTable.provider, "google-tts"),
           eq(platformCreditTransactionsTable.type, "deduction"),
         )),
+        db.select({
+          total:   sql<number>`COALESCE(SUM(${platformCreditTransactionsTable.amount}), 0)`,
+          monthly: sql<number>`COALESCE(SUM(CASE WHEN ${platformCreditTransactionsTable.createdAt} >= date_trunc('month', now()) THEN ${platformCreditTransactionsTable.amount} ELSE 0 END), 0)`,
+        })
+        .from(platformCreditTransactionsTable)
+        .where(and(
+          eq(platformCreditTransactionsTable.provider, "wavespeed"),
+          eq(platformCreditTransactionsTable.type, "deduction"),
+        )),
       ]);
 
     const bankMap = Object.fromEntries(banks.map((b) => [b.provider, b]));
@@ -130,6 +139,7 @@ router.get("/admin/credits/unified", requireAdmin, async (req, res): Promise<voi
     const ssPct     = ssBank && ssBank.peakBalance > 0 ? Math.round((ssBank.balance / ssBank.peakBalance) * 100) : null;
     const genAiSpend = googleGenAiSpend[0] ?? { total: 0, monthly: 0 };
     const ttsSpend   = googleTtsSpend[0] ?? { total: 0, monthly: 0 };
+    const wsSpend    = wavespeedSpend[0] ?? { total: 0, monthly: 0 };
 
     const klingCostPerClip = klingBank && klingBank.totalAdded > 0 && (klingBank.totalUsdSpent ?? 0) > 0
       ? klingBank.totalUsdSpent! / klingBank.totalAdded
@@ -162,6 +172,16 @@ router.get("/admin/credits/unified", requireAdmin, async (req, res): Promise<voi
         monthlySpend: Number(ttsSpend.monthly) ?? 0,
         unit: "USD",
         note: "Estimated from internal character accounting — verify exact spend in the GCP Billing console.",
+      },
+      wavespeed: {
+        type: "spend",
+        displayName: "WaveSpeed (Trial text)", icon: "🌊",
+        managedBy: "WaveSpeed",
+        dashboardUrl: "https://wavespeed.ai/",
+        totalSpend:   Number(wsSpend.total)   ?? 0,
+        monthlySpend: Number(wsSpend.monthly) ?? 0,
+        unit: "USD",
+        note: "Trial text generation. Never attributed to Google GenAI.",
       },
       kling: {
         type: "bank",
