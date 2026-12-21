@@ -127,6 +127,13 @@
       "when": 1797827617728,
       "tag": "0017_trial_text_operations_replay",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797827617729,
+      "tag": "0018_campaign_reservation_result",
+      "breakpoints": true
     }
   ]
 }

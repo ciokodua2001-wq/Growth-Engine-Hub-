@@ -10,6 +10,7 @@ import { startSupportEmailRetry, startSupportDailyDigest } from "./routes/suppor
 import { startRenderMonitor } from "./lib/renderMonitor.js";
 import { startAutonomousOptimizer } from "./lib/autonomousOptimizer.js";
 import { startCampaignReservationRecovery } from "./lib/campaignReservation.js";
+import { startTrialTextRecovery } from "./lib/trialBudget.js";
 import { checkEncryptionKey, isEncryptedFormat, decryptToken } from "./lib/tokenCrypto.js";
 import { db } from "@workspace/db";
 import { metaConnectionsTable, commercialAssembliesTable } from "@workspace/db";
@@ -434,6 +435,7 @@ app.listen(port, (err) => {
   startRenderMonitor();
   startAutonomousOptimizer();
   startCampaignReservationRecovery();
+  startTrialTextRecovery();
   void runMetaTokenHealthCheck();
   void ensureSupportTicketsTable();
   void ensureSupportKnowledgeBaseTable();

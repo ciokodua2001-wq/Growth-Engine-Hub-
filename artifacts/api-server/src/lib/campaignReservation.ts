@@ -11,9 +11,16 @@ import {
 
 export type ReservationItem = { feature: PlanFeature; amount: number };
 
+export type CampaignDeliverableIds = {
+  campaignId: number;
+  socialIds: number[];
+  emailIds: number[];
+  adIds: number[];
+};
+
 export type ReserveResult =
-  | { ok: true; reservationId: number; status: "reserved" | "finalized" | "released"; replay: boolean }
-  | { ok: false; message: string };
+  | { ok: true; reservationId: number; status: "reserved" | "finalized" | "released"; replay: boolean; result?: CampaignDeliverableIds | null }
+  | { ok: false; message: string; conflict?: boolean };
 
 /**
  * Atomically reserve every selected channel's quota in a single transaction.
@@ -27,8 +34,9 @@ export async function reserveCampaignQuota(opts: {
   plan: string;
   projectId: number;
   items: ReservationItem[];
+  contentHash?: string;
 }): Promise<ReserveResult> {
-  const { operationKey, userId, plan, projectId, items } = opts;
+  const { operationKey, userId, plan, projectId, items, contentHash } = opts;
   if (items.length === 0) return { ok: true, reservationId: 0, status: "finalized", replay: false };
 
   const periodStart = await resolvePeriodStart(userId);
@@ -47,13 +55,28 @@ export async function reserveCampaignQuota(opts: {
       .select({
         id: campaignReservationsTable.id,
         status: campaignReservationsTable.status,
+        contentHash: campaignReservationsTable.contentHash,
+        resultJson: campaignReservationsTable.resultJson,
       })
       .from(campaignReservationsTable)
       .where(eq(campaignReservationsTable.operationKey, operationKey))
       .for("update");
     if (existing) {
+      if (contentHash && existing.contentHash && existing.contentHash !== contentHash) {
+        return {
+          ok: false,
+          conflict: true,
+          message: "This operation key was already used for a different campaign request.",
+        };
+      }
       const status = (existing.status as "reserved" | "finalized" | "released") ?? "reserved";
-      return { ok: true, reservationId: existing.id, status, replay: true };
+      return {
+        ok: true,
+        reservationId: existing.id,
+        status,
+        replay: true,
+        result: (existing.resultJson as CampaignDeliverableIds | null) ?? null,
+      };
     }
 
     // Phase 1 - lock all feature rows and validate limits before any mutation.
@@ -112,7 +135,7 @@ export async function reserveCampaignQuota(opts: {
 
     const [res] = await tx
       .insert(campaignReservationsTable)
-      .values({ operationKey, userId, projectId, periodStart, items: sorted, status: "reserved" })
+      .values({ operationKey, userId, projectId, periodStart, items: sorted, status: "reserved", contentHash: contentHash ?? null })
       .returning({ id: campaignReservationsTable.id });
 
     return { ok: true, reservationId: res.id, status: "reserved" as const, replay: false };
@@ -120,10 +143,32 @@ export async function reserveCampaignQuota(opts: {
 }
 
 /** Mark a reservation as durably committed after successful generation. */
-export async function finalizeCampaignReservation(operationKey: string): Promise<void> {
+export async function finalizeCampaignReservation(
+  operationKey: string,
+  result?: CampaignDeliverableIds | null,
+): Promise<boolean> {
+  const rows = await db
+    .update(campaignReservationsTable)
+    .set({
+      status: "finalized",
+      finalizedAt: new Date(),
+      updatedAt: new Date(),
+      ...(result ? { resultJson: result } : {}),
+    })
+    .where(
+      and(
+        eq(campaignReservationsTable.operationKey, operationKey),
+        eq(campaignReservationsTable.status, "reserved"),
+      ),
+    )
+    .returning({ id: campaignReservationsTable.id });
+  return rows.length > 0;
+}
+
+export async function heartbeatCampaignReservation(operationKey: string): Promise<void> {
   await db
     .update(campaignReservationsTable)
-    .set({ status: "finalized", finalizedAt: new Date(), updatedAt: new Date() })
+    .set({ updatedAt: new Date() })
     .where(
       and(
         eq(campaignReservationsTable.operationKey, operationKey),
@@ -181,6 +226,8 @@ export async function reconcileStaleCampaignReservations(olderThanMs = 30 * 60 *
     .where(
       and(
         eq(campaignReservationsTable.status, "reserved"),
+        // Heartbeats refresh updatedAt. createdAt must not be used — a long
+        // in-flight paid campaign would otherwise be released by stale recovery.
         lt(campaignReservationsTable.updatedAt, cutoff),
       ),
     )

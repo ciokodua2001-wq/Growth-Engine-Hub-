@@ -347,22 +347,26 @@ router.post("/projects/:id/social-posts", requireActiveSubscription, async (req,
     return;
   }
 
-  // Every social post gets its own caption-complementary Fal.ai raster. Do not
-  // silently create text-only posts: if any image fails, fail the batch before
-  // inserting posts so the caller can retry after the provider issue is fixed.
+  // Paid plans: every social post gets its own caption-complementary Fal.ai raster.
+  // Trial accounts must never incur fal.ai expenditure — persist text-only drafts.
+  const plan = req.project?.plan ?? "trial";
   let imageUrls: string[];
-  try {
-    imageUrls = await Promise.all(postResults.map((post) => {
-      if (!post.imagePrompt?.trim()) throw new Error(`AI returned no visual brief for ${post.platform} post.`);
-      return generateAndUploadSocialImage(post.imagePrompt, post.platform, req.log);
-    }));
-  } catch (err) {
-    req.log.error({ err, projectId, imageProvider: "fal.ai" }, "Social post raster generation failed");
-    res.status(502).json({
-      error: "Social post images could not be generated. No posts were saved; please retry.",
-      provider: "fal.ai",
-    });
-    return;
+  if (plan === "trial") {
+    imageUrls = postResults.map(() => "");
+  } else {
+    try {
+      imageUrls = await Promise.all(postResults.map((post) => {
+        if (!post.imagePrompt?.trim()) throw new Error(`AI returned no visual brief for ${post.platform} post.`);
+        return generateAndUploadSocialImage(post.imagePrompt, post.platform, req.log);
+      }));
+    } catch (err) {
+      req.log.error({ err, projectId, imageProvider: "fal.ai" }, "Social post raster generation failed");
+      res.status(502).json({
+        error: "Social post images could not be generated. No posts were saved; please retry.",
+        provider: "fal.ai",
+      });
+      return;
+    }
   }
 
   const toInsert = postResults.map((p, i) => ({

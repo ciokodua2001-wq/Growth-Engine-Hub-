@@ -10,6 +10,9 @@ import {
   reserveTrialTextSpend,
   reconcileTrialTextSpend,
   getTrialTextSpend,
+  sizeTrialMaxTokens,
+  STRUCTURED_JSON_TOKEN_FLOOR,
+  startTrialTextRecovery,
   TrialBudgetExceededError,
   TrialSoftRestrictedError,
   TrialDuplicateOperationError,
@@ -235,4 +238,60 @@ describe("trial financial gate", () => {
     expect(spend.spentUsd).toBeGreaterThan(0);
     await cleanup(uid);
   });
+
+  it("does not shrink structured JSON below the floor to chase the $0.09 target", () => {
+    const r = sizeTrialMaxTokens({
+      requestedMaxTokens: undefined,
+      inputTokensBound: 100,
+      costPerInputToken: 0.000001,
+      costPerOutputToken: 0.0001,
+      committedUsd: 0.089,
+      targetUsd: 0.09,
+    });
+    expect(r.maxTokens).toBeGreaterThanOrEqual(STRUCTURED_JSON_TOKEN_FLOOR);
+  });
+
+  it("honors explicit maxTokens and never truncates them for the $0.09 target", () => {
+    const r = sizeTrialMaxTokens({
+      requestedMaxTokens: 8192,
+      inputTokensBound: 10,
+      costPerInputToken: 0.001,
+      costPerOutputToken: 0.001,
+      committedUsd: 0.08,
+      targetUsd: 0.09,
+    });
+    expect(r.maxTokens).toBe(8192);
+  });
+
+  it("$0.09 is a target, not a hard block — $0.11 restriction still applies", async () => {
+    const uid = `t-${randomUUID()}`;
+    await cleanup(uid);
+    await seedSpend(uid, 0.095);
+    const r = await reserveTrialTextSpend(uid, 0.001, `op-target-${uid}`, { essential: false });
+    expect(r.duplicate).toBe(false);
+    await seedSpend(uid, 0.11);
+    await expect(reserveTrialTextSpend(uid, 0.001, `op-soft-${uid}`, { essential: false }))
+      .rejects.toBeInstanceOf(TrialSoftRestrictedError);
+    const essential = await reserveTrialTextSpend(uid, 0.001, `op-ess-${uid}`, { essential: true });
+    expect(essential.duplicate).toBe(false);
+    await cleanup(uid);
+  });
+
+  it("starts scheduled trial recovery without re-executing the provider", async () => {
+    const uid = `t-${randomUUID()}`;
+    await cleanup(uid);
+    await reserveTrialTextSpend(uid, 0.001, `op-sched-${uid}`, { essential: true });
+    await db.update(trialTextOperationsTable)
+      .set({ updatedAt: new Date(Date.now() - 20 * 60 * 1000) })
+      .where(eq(trialTextOperationsTable.operationKey, `op-sched-${uid}`));
+    const handle = startTrialTextRecovery(60_000, 15 * 60 * 1000);
+    await new Promise((r) => setTimeout(r, 250));
+    clearInterval(handle);
+    const [op] = await db.select().from(trialTextOperationsTable)
+      .where(eq(trialTextOperationsTable.operationKey, `op-sched-${uid}`));
+    expect(op.status).toBe("reconciled");
+    expect(wavespeedSpy).not.toHaveBeenCalled();
+    await cleanup(uid);
+  });
+
 });

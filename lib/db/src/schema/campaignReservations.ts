@@ -25,6 +25,8 @@ export const campaignReservationsTable = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     finalizedAt: timestamp("finalized_at", { withTimezone: true }),
     releasedAt: timestamp("released_at", { withTimezone: true }),
+    contentHash: text("content_hash"),
+    resultJson: jsonb("result_json"),
   },
   (table) => [
     uniqueIndex("campaign_reservations_operation_key_idx").on(table.operationKey),

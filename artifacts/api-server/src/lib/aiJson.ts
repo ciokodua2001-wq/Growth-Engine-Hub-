@@ -1,5 +1,5 @@
 import { deductPlatformCredits } from "./platformCredits.js";
-import { reserveTrialTextSpend, reconcileTrialTextSpend, releaseTrialTextSpend } from "./trialBudget.js";
+import { reserveTrialTextSpend, reconcileTrialTextSpend, releaseTrialTextSpend, getTrialTextSpend, sizeTrialMaxTokens } from "./trialBudget.js";
 import { buildTrialOperationKey, contentHashOf, conservativeInputTokenBound } from "./operationKey.js";
 import { getGenerationContext } from "./generationContext.js";
 import { getLocaleProfile, injectCulturalNuance } from "./localization.js";
@@ -12,6 +12,7 @@ import {
   getWavespeedCostRates,
   getTextProviderChain,
   getTrialTextProvider,
+  getTrialExpenditureTargetUsd,
   resolveTextProviderChainForPlan,
   type QwenTextTier,
   type TextProvider,
@@ -207,13 +208,21 @@ export async function runTextModel<T>(params: {
     if (wsRates.costPerInputToken <= 0 || wsRates.costPerOutputToken <= 0) {
       throw new Error("WaveSpeed pricing is not configured - billable trial execution is blocked.");
     }
-    // $0.09 target: never shrink an explicit maxTokens (that truncates JSON and
-    // wastes spend). Unspecified quality calls use a structured-JSON-safe default.
-    const STRUCTURED_JSON_FLOOR = 2048;
-    const maxTokens = params.maxTokens ?? Math.max(STRUCTURED_JSON_FLOOR, 4096);
-    transportParams.maxTokens = maxTokens;
+    // $0.09 target is operational (size unspecified maxTokens toward remaining
+    // budget) — never shrink below the structured-JSON floor, never shrink an
+    // explicit maxTokens. $0.11 restriction and $0.14 ceiling still apply.
     const inputTokensBound = conservativeInputTokenBound(transportParams.system + transportParams.prompt);
-    trialReservedUsd = inputTokensBound * wsRates.costPerInputToken + maxTokens * wsRates.costPerOutputToken;
+    const spend = await getTrialTextSpend(userId);
+    const sized = sizeTrialMaxTokens({
+      requestedMaxTokens: params.maxTokens,
+      inputTokensBound,
+      costPerInputToken: wsRates.costPerInputToken,
+      costPerOutputToken: wsRates.costPerOutputToken,
+      committedUsd: spend.spentUsd + spend.reservedUsd,
+      targetUsd: getTrialExpenditureTargetUsd(),
+    });
+    transportParams.maxTokens = sized.maxTokens;
+    trialReservedUsd = sized.estimatedUsd;
     const hash = contentHashOf(transportParams.system, transportParams.prompt, params.label);
     trialOperationKey = params.operationKey || buildTrialOperationKey({
       userId,

@@ -10,6 +10,7 @@ import {
   reserveCampaignQuota,
   finalizeCampaignReservation,
   releaseCampaignReservation,
+  heartbeatCampaignReservation,
   reconcileStaleCampaignReservations,
 } from "../lib/campaignReservation.js";
 
@@ -188,4 +189,89 @@ describe("transactional campaign quota reservations", () => {
     await db.delete(trialTextOperationsTable).where(eq(trialTextOperationsTable.operationKey, "test_op_protect_child"));
     await db.delete(projectsTable).where(eq(projectsTable.id, proj.id));
   });
+
+  it("rejects conflicting reuse of a campaign operation identifier", async () => {
+    await setUsed("social_posts", 0);
+    const first = await reserveCampaignQuota({
+      operationKey: "test_op_conflict_hash",
+      userId: UID, plan: "get-going", projectId: null as unknown as number,
+      items: items(1, 0, 0),
+      contentHash: "hash-a",
+    });
+    expect(first.ok).toBe(true);
+    const second = await reserveCampaignQuota({
+      operationKey: "test_op_conflict_hash",
+      userId: UID, plan: "get-going", projectId: null as unknown as number,
+      items: items(1, 0, 0),
+      contentHash: "hash-b",
+    });
+    expect(second.ok).toBe(false);
+    if (second.ok) return;
+    expect(second.conflict).toBe(true);
+    expect(await used("social_posts")).toBe(1);
+  });
+
+  it("replay of a finalized reservation returns persisted deliverable ids", async () => {
+    await setUsed("social_posts", 0);
+    const first = await reserveCampaignQuota({
+      operationKey: "test_op_final_replay",
+      userId: UID, plan: "get-going", projectId: null as unknown as number,
+      items: items(1, 0, 0),
+      contentHash: "same-hash",
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    const result = { campaignId: 99, socialIds: [11, 12], emailIds: [21], adIds: [31] };
+    const ok = await finalizeCampaignReservation("test_op_final_replay", result);
+    expect(ok).toBe(true);
+    const second = await reserveCampaignQuota({
+      operationKey: "test_op_final_replay",
+      userId: UID, plan: "get-going", projectId: null as unknown as number,
+      items: items(1, 0, 0),
+      contentHash: "same-hash",
+    });
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.replay).toBe(true);
+    expect(second.status).toBe("finalized");
+    expect(second.result).toEqual(result);
+    expect(await used("social_posts")).toBe(1);
+  });
+
+  it("does not release an in-flight reservation with a recent heartbeat", async () => {
+    await setUsed("social_posts", 0);
+    const r = await reserveCampaignQuota({
+      operationKey: "test_op_heartbeat",
+      userId: UID, plan: "get-going", projectId: null as unknown as number,
+      items: items(1, 0, 0),
+    });
+    expect(r.ok).toBe(true);
+    await heartbeatCampaignReservation("test_op_heartbeat");
+    await reconcileStaleCampaignReservations(500);
+    const [row] = await db.select().from(campaignReservationsTable)
+      .where(eq(campaignReservationsTable.operationKey, "test_op_heartbeat"));
+    expect(row.status).toBe("reserved");
+  });
+
+  it("requires successful finalization before committing deliverable ids", async () => {
+    await setUsed("social_posts", 0);
+    const r = await reserveCampaignQuota({
+      operationKey: "test_op_unfinalized",
+      userId: UID, plan: "get-going", projectId: null as unknown as number,
+      items: items(1, 0, 0),
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.result).toBeUndefined();
+    const replay = await reserveCampaignQuota({
+      operationKey: "test_op_unfinalized",
+      userId: UID, plan: "get-going", projectId: null as unknown as number,
+      items: items(1, 0, 0),
+    });
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) return;
+    expect(replay.status).toBe("reserved");
+    expect(replay.result == null).toBe(true);
+  });
+
 });

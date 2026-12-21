@@ -1,9 +1,56 @@
 import { db, trialTextSpendTable, trialTextOperationsTable, campaignReservationsTable } from "@workspace/db";
 import { and, eq, lt, sql } from "drizzle-orm";
+import pino from "pino";
 import {
   getTrialExpenditureCeilingUsd,
+  getTrialExpenditureTargetUsd,
   getTrialSoftThresholdUsd,
 } from "./textProviderConfig.js";
+
+const trialRecoveryLogger = pino({ name: "trialTextRecovery" });
+
+/** Structured JSON responses need at least this many output tokens. Never shrink below it to chase the $0.09 target. */
+export const STRUCTURED_JSON_TOKEN_FLOOR = 2048;
+
+/**
+ * Size trial maxTokens toward the $0.09 expenditure *target* without truncating JSON.
+ * Explicit caller maxTokens is never reduced. When remaining-to-target cannot fund
+ * the JSON floor, keep the floor and let the $0.11 restriction / $0.14 ceiling decide.
+ */
+export function sizeTrialMaxTokens(opts: {
+  requestedMaxTokens?: number;
+  inputTokensBound: number;
+  costPerInputToken: number;
+  costPerOutputToken: number;
+  committedUsd: number;
+  targetUsd?: number;
+}): { maxTokens: number; estimatedUsd: number; managedTowardTarget: boolean } {
+  const target = opts.targetUsd ?? getTrialExpenditureTargetUsd();
+  const floor = STRUCTURED_JSON_TOKEN_FLOOR;
+  const qualityDefault = Math.max(floor, 4096);
+  let maxTokens: number;
+  let managedTowardTarget = false;
+  if (opts.requestedMaxTokens != null) {
+    maxTokens = opts.requestedMaxTokens;
+  } else {
+    maxTokens = qualityDefault;
+    const remaining = Math.max(0, target - Math.max(0, opts.committedUsd));
+    const inputCost = Math.max(0, opts.inputTokensBound) * opts.costPerInputToken;
+    const outRate = opts.costPerOutputToken;
+    if (outRate > 0 && remaining > inputCost) {
+      const affordable = Math.floor((remaining - inputCost) / outRate);
+      if (affordable >= floor) {
+        maxTokens = Math.min(maxTokens, affordable);
+        managedTowardTarget = true;
+      }
+    }
+    maxTokens = Math.max(maxTokens, floor);
+  }
+  const estimatedUsd =
+    Math.max(0, opts.inputTokensBound) * opts.costPerInputToken +
+    Math.max(0, maxTokens) * opts.costPerOutputToken;
+  return { maxTokens, estimatedUsd, managedTowardTarget };
+}
 
 const FRIENDLY_CEILING =
   "You've reached the free-trial AI limit. Upgrade to keep generating.";
@@ -276,3 +323,33 @@ export async function getTrialTextSpend(userId: string): Promise<{ spentUsd: num
     .where(eq(trialTextSpendTable.userId, userId));
   return { spentUsd: row?.spentUsd ?? 0, reservedUsd: row?.reservedUsd ?? 0 };
 }
+
+let trialRecoveryRunning = false;
+
+/** Scheduled recovery of interrupted trial operations. Never re-executes the provider. */
+export function startTrialTextRecovery(
+  intervalMs = 10 * 60 * 1000,
+  staleAfterMs = 15 * 60 * 1000,
+): NodeJS.Timeout {
+  const run = async (): Promise<void> => {
+    if (trialRecoveryRunning) return;
+    trialRecoveryRunning = true;
+    try {
+      const recovered = await recoverStaleTrialReservations(staleAfterMs);
+      if (recovered > 0) {
+        trialRecoveryLogger.warn({ recovered }, "[TrialBudget] recovered stale trial reservations");
+      }
+    } catch (err) {
+      trialRecoveryLogger.error({ err }, "[TrialBudget] recovery cycle failed");
+    } finally {
+      trialRecoveryRunning = false;
+    }
+  };
+
+  trialRecoveryLogger.info({ intervalMs, staleAfterMs }, "[TrialBudget] starting recovery worker");
+  void run();
+  const interval = setInterval(() => { void run(); }, intervalMs);
+  interval.unref();
+  return interval;
+}
+

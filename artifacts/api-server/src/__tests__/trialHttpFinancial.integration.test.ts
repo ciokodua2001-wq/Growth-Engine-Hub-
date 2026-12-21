@@ -4,7 +4,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
 import express, { type Request, type Response, type NextFunction } from "express";
 import request from "supertest";
-import { db, usersTable, projectsTable, trialTextSpendTable, trialTextOperationsTable, platformCreditTransactionsTable, businessAnalysisTable } from "@workspace/db";
+import { db, usersTable, projectsTable, trialTextSpendTable, trialTextOperationsTable, platformCreditTransactionsTable, businessAnalysisTable, socialPostsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { runWithGenerationContext } from "../lib/generationContext.js";
@@ -71,8 +71,11 @@ vi.mock("../lib/textProviders.js", () => ({
   isProviderOutageError: () => false,
 }));
 
+const { falSpy } = vi.hoisted(() => ({
+  falSpy: vi.fn(async (..._a: any[]) => "https://cdn.example/img.jpg"),
+}));
 vi.mock("../lib/socialPostImages.js", () => ({
-  generateAndUploadSocialImage: vi.fn(async () => "https://cdn.example/img.jpg"),
+  generateAndUploadSocialImage: ((...args: any[]) => falSpy(...args)) as any,
 }));
 
 vi.mock("../lib/emailNotifier.js", () => ({
@@ -139,7 +142,7 @@ afterAll(async () => {
   await db.delete(usersTable).where(eq(usersTable.id, OTHER));
 });
 
-beforeEach(() => { geminiSpy.mockClear(); wavespeedSpy.mockClear(); });
+beforeEach(() => { geminiSpy.mockClear(); wavespeedSpy.mockClear(); falSpy.mockClear(); });
 
 const desc = "A neighbourhood coffee shop roasting beans daily for downtown commuters who want better mornings. We serve espresso, pastry, and catering.";
 
@@ -149,10 +152,19 @@ describe("authenticated trial HTTP financial gate", () => {
       .post(`/projects/${trialProject}/analyze`)
       .set("x-test-user", USER)
       .send({ sourceType: "manual", businessDescription: desc });
-    expect(res.status).toBeLessThan(500);
     expect(res.status).toBe(200);
-    expect(wavespeedSpy).toHaveBeenCalled();
+    expect(wavespeedSpy).toHaveBeenCalledTimes(1);
     expect(geminiSpy).not.toHaveBeenCalled();
+    expect(res.body.businessSummary).toMatch(/coffee/i);
+    expect(res.body.provider ?? "wavespeed").toBeTruthy();
+    const [row] = await db.select().from(businessAnalysisTable).where(eq(businessAnalysisTable.projectId, trialProject));
+    expect(row?.status).toBe("complete");
+    expect(row?.businessSummary).toMatch(/coffee/i);
+    const ops = await db.select().from(trialTextOperationsTable).where(eq(trialTextOperationsTable.userId, USER));
+    expect(ops.some((o) => o.status === "reconciled")).toBe(true);
+    const txs = await db.select().from(platformCreditTransactionsTable).where(eq(platformCreditTransactionsTable.userId, USER));
+    expect(txs.filter((tx) => tx.provider === "google-genai")).toHaveLength(0);
+    expect(txs.every((tx) => tx.provider === "wavespeed")).toBe(true);
   });
 
   it("trial marketing strategy uses WaveSpeed", async () => {
@@ -182,7 +194,11 @@ describe("authenticated trial HTTP financial gate", () => {
       .send({ platforms: ["instagram"], count: 1 });
     expect([200, 201]).toContain(res.status);
     expect(geminiSpy).not.toHaveBeenCalled();
-    expect(wavespeedSpy).toHaveBeenCalled();
+    expect(wavespeedSpy).toHaveBeenCalledTimes(1);
+    expect(falSpy).not.toHaveBeenCalled();
+    const posts = await db.select().from(socialPostsTable).where(eq(socialPostsTable.projectId, trialProject));
+    expect(posts.length).toBeGreaterThan(0);
+    expect(posts[0]?.caption).toBeTruthy();
   });
 
   it("trial email generation uses WaveSpeed", async () => {
@@ -253,13 +269,20 @@ describe("authenticated trial HTTP financial gate", () => {
 
   it("identical replay does not execute the provider twice", async () => {
     wavespeedSpy.mockClear();
+    falSpy.mockClear();
     const body = { platforms: ["instagram"], count: 1, prompt: `replay-${USER}` };
     const a = await request(app).post(`/projects/${trialProject}/social-posts`).set("x-test-user", USER).send(body);
-    const calls = wavespeedSpy.mock.calls.length;
+    expect(a.status).toBe(200);
+    expect(wavespeedSpy).toHaveBeenCalledTimes(1);
+    const firstCaption = Array.isArray(a.body) ? a.body[0]?.caption : a.body?.caption ?? a.body?.[0]?.caption;
     const b = await request(app).post(`/projects/${trialProject}/social-posts`).set("x-test-user", USER).send(body);
-    expect(a.status).toBeLessThan(500);
     expect(b.status).toBeLessThan(500);
-    expect(wavespeedSpy.mock.calls.length).toBe(calls);
+    expect(wavespeedSpy).toHaveBeenCalledTimes(1);
+    expect(falSpy).not.toHaveBeenCalled();
+    if (b.status === 200) {
+      const secondCaption = Array.isArray(b.body) ? b.body[0]?.caption : b.body?.caption ?? b.body?.[0]?.caption;
+      if (firstCaption && secondCaption) expect(secondCaption).toEqual(firstCaption);
+    }
   });
 
   it("concurrent identical social submissions execute the provider at most once", async () => {
@@ -331,4 +354,17 @@ describe("authenticated trial HTTP financial gate", () => {
     const spend = await getTrialTextSpend(USER);
     expect(spend.spentUsd).toBeGreaterThan(0);
   });
+
+  it("trial accounts cannot incur fal.ai image-generation expenditure", async () => {
+    falSpy.mockClear();
+    process.env.FAL_KEY = "fal-must-not-be-used";
+    const res = await request(app)
+      .post(`/projects/${trialProject}/social-posts`)
+      .set("x-test-user", USER)
+      .send({ platforms: ["instagram"], count: 1, prompt: `no-fal-${USER}` });
+    expect(res.status).toBeLessThan(500);
+    expect(falSpy).not.toHaveBeenCalled();
+    delete process.env.FAL_KEY;
+  });
+
 });

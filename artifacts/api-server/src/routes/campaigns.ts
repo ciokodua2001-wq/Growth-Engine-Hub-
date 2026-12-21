@@ -1,11 +1,11 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, and, sql } from "drizzle-orm";
+import { eq, desc, and, sql, inArray } from "drizzle-orm";
 import { db } from "@workspace/db";
 import PDFDocument from "pdfkit";
 import { PassThrough } from "stream";
 import { campaignsTable, assetsTable, reportsTable, agentMessagesTable, activityTable, competitorsTable, socialPostsTable, emailCampaignsTable, adCreativesTable, videosTable, projectsTable, contentTable, connectedAdAccountsTable, adPlatformActionsTable, campaignReservationsTable } from "@workspace/db";
 import { consumeQuota, releaseQuota, getQuotaRemaining, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
-import { reserveCampaignQuota, releaseCampaignReservation } from "../lib/campaignReservation.js";
+import { reserveCampaignQuota, releaseCampaignReservation, heartbeatCampaignReservation, type CampaignDeliverableIds } from "../lib/campaignReservation.js";
 import { buildTrialOperationKey, hashRequestContent } from "../lib/operationKey.js";
 import { aggregateCampaignMetrics, hasVerifiedData, type CampaignMetricRow } from "../lib/campaignMetrics.js";
 import { TRIAL_MAX_VIDEO_BATCH } from "../lib/trialLimits.js";
@@ -987,38 +987,35 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
     goal: goal.trim(),
     theme: theme.trim(),
     channels: requestedChannels,
-    clientOpKey: typeof clientOpKey === "string" ? clientOpKey.trim() : "",
   });
-  const operationKey = buildTrialOperationKey({
-    userId: ownerId,
-    projectId,
-    kind: "campaign-build",
-    contentHash,
-  });
+  const clientKey = typeof clientOpKey === "string" && clientOpKey.trim() ? clientOpKey.trim() : "";
+  const operationKey = clientKey
+    ? `u:${ownerId}:p:${projectId}:k:campaign-build:op:${clientKey}`
+    : buildTrialOperationKey({ userId: ownerId, projectId, kind: "campaign-build", contentHash });
   const reservation = await reserveCampaignQuota({
     operationKey,
     userId: ownerId,
     plan: req.project!.plan ?? "trial",
     projectId,
     items: consumption.map((c) => ({ feature: c.feature, amount: c.amount })),
+    contentHash,
   });
   if (!reservation.ok) {
-    res.status(403).json({ error: reservation.message });
+    res.status(reservation.conflict ? 409 : 403).json({ error: reservation.message });
     return;
   }
   if (reservation.replay && reservation.status === "reserved") {
     res.status(409).json({ error: "This campaign build is already in progress." });
     return;
   }
-  if (reservation.replay && reservation.status === "finalized") {
-    const [existingCampaign] = await db.select().from(campaignsTable)
-      .where(and(eq(campaignsTable.projectId, projectId), eq(campaignsTable.name, theme.trim())))
-      .orderBy(desc(campaignsTable.createdAt));
-    if (existingCampaign) {
+  if (reservation.replay && reservation.status === "finalized" && reservation.result?.campaignId) {
+    const ids = reservation.result;
+    const [existingCampaign] = await db.select().from(campaignsTable).where(eq(campaignsTable.id, ids.campaignId));
+    if (existingCampaign && existingCampaign.projectId === projectId) {
       const [socialPosts, emails, ads] = await Promise.all([
-        db.select().from(socialPostsTable).where(eq(socialPostsTable.projectId, projectId)).orderBy(desc(socialPostsTable.createdAt)).limit(SOCIAL_COUNT),
-        db.select().from(emailCampaignsTable).where(eq(emailCampaignsTable.projectId, projectId)).orderBy(desc(emailCampaignsTable.createdAt)).limit(EMAIL_COUNT),
-        db.select().from(adCreativesTable).where(eq(adCreativesTable.projectId, projectId)).orderBy(desc(adCreativesTable.createdAt)).limit(ADS_COUNT),
+        ids.socialIds.length ? db.select().from(socialPostsTable).where(inArray(socialPostsTable.id, ids.socialIds)) : Promise.resolve([]),
+        ids.emailIds.length ? db.select().from(emailCampaignsTable).where(inArray(emailCampaignsTable.id, ids.emailIds)) : Promise.resolve([]),
+        ids.adIds.length ? db.select().from(adCreativesTable).where(inArray(adCreativesTable.id, ids.adIds)) : Promise.resolve([]),
       ]);
       res.json({
         campaign: { ...existingCampaign, createdAt: existingCampaign.createdAt.toISOString(), updatedAt: existingCampaign.updatedAt.toISOString() },
@@ -1031,10 +1028,7 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
     }
   }
 
-  // Heartbeat so stale-reservation recovery will not release an in-flight build.
-  await db.update(campaignReservationsTable)
-    .set({ updatedAt: new Date() })
-    .where(eq(campaignReservationsTable.operationKey, operationKey));
+  await heartbeatCampaignReservation(operationKey);
 
   type CampaignRow = typeof campaignsTable.$inferSelect;
   type SocialRow = typeof socialPostsTable.$inferSelect;
@@ -1045,6 +1039,8 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
   let emails: EmailRow[] = [];
   let ads: AdRow[] = [];
 
+  const heartbeat = setInterval(() => { void heartbeatCampaignReservation(operationKey); }, 15_000);
+  heartbeat.unref?.();
   try {
     const [socialResults, emailResult, adsResult] = await Promise.all([
       requestedChannels.includes("social")
@@ -1097,12 +1093,23 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
         description: `Built AI campaign: "${theme.trim().slice(0, 60)}"`,
       });
 
-      await tx.update(campaignReservationsTable)
-        .set({ status: "finalized", finalizedAt: new Date(), updatedAt: new Date() })
+      const result: CampaignDeliverableIds = {
+        campaignId: c.id,
+        socialIds: sp.map((r) => r.id),
+        emailIds: em.map((r) => r.id),
+        adIds: ad.map((r) => r.id),
+      };
+      const finalized = await tx
+        .update(campaignReservationsTable)
+        .set({ status: "finalized", finalizedAt: new Date(), updatedAt: new Date(), resultJson: result })
         .where(and(
           eq(campaignReservationsTable.operationKey, operationKey),
           eq(campaignReservationsTable.status, "reserved"),
-        ));
+        ))
+        .returning({ id: campaignReservationsTable.id });
+      if (finalized.length === 0) {
+        throw new Error("Campaign reservation was no longer reserved; deliverables were not committed.");
+      }
 
       return { campaign: c, socialPosts: sp, emails: em, ads: ad };
     });
@@ -1116,6 +1123,8 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
     req.log.error({ err, projectId }, "Campaign Builder: generation/persistence failed");
     res.status(500).json({ error: "Campaign build failed. Your allowances were not consumed." });
     return;
+  } finally {
+    clearInterval(heartbeat);
   }
 
   if (!campaign) {

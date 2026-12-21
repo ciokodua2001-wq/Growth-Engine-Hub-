@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { objectStorageClient, signObjectURL } from "./objectStorage.js";
+import { getGenerationContext } from "./generationContext.js";
 
 const FAL_QUEUE_BASE = (process.env.FAL_BASE_URL ?? "https://queue.fal.run").replace(/\/$/, "");
 const FAL_IMAGE_SIZES: Record<string, string> = {
@@ -56,6 +57,10 @@ export async function generateAndUploadSocialImage(
   platform: string,
   log: { warn: (obj: object, msg: string) => void },
 ): Promise<string> {
+  const gen = getGenerationContext();
+  if (gen?.purpose === "customer" && (gen.plan === "trial" || gen.plan == null || gen.plan === "")) {
+    throw new Error("fal.ai image generation is not available on the free trial.");
+  }
   const apiKey = process.env.FAL_KEY ?? process.env.FAL_AI_API_KEY;
   if (!apiKey) {
     throw new Error("fal.ai image generation is not configured (set FAL_KEY).");
