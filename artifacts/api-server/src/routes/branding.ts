@@ -9,10 +9,20 @@ import { logger } from "../lib/logger.js";
 const router: IRouter = Router();
 
 router.param("id", requireProjectOwnershipParam());
+const objectStorageService = new ObjectStorageService();
 
 const BrandingSchema = z.object({
   companyName: z.string().trim().min(1).max(120).nullable().optional(),
-  logoUrl: z.string().trim().url().max(500).nullable().optional(),
+  logoUrl: z
+    .string()
+    .trim()
+    .max(500)
+    .nullable()
+    .optional()
+    .refine(
+      (v) => v == null || v === "" || /^\/objects\//.test(v) || /^https?:\/\//i.test(v),
+      "Logo must be an uploaded logo reference or a valid https URL",
+    ),
   accentColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional(),
   secondaryColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional(),
   website: z.string().trim().url().max(500).nullable().optional(),
@@ -67,6 +77,20 @@ router.put("/projects/:id/branding", async (req, res): Promise<void> => {
   }
   const d = parsed.data;
 
+  // Internal uploaded-logo references must resolve to a real object; reject
+  // foreign/garbage paths so a project cannot point at another project's asset.
+  if (d.logoUrl && d.logoUrl.startsWith("/objects/")) {
+    try {
+      await objectStorageService.getObjectEntityFile(d.logoUrl);
+    } catch (err) {
+      if (err instanceof ObjectNotFoundError) {
+        res.status(400).json({ error: "Logo reference not found. Upload the logo first." });
+        return;
+      }
+      throw err;
+    }
+  }
+
   try {
     const [updated] = await db
       .update(projectsTable)
@@ -90,8 +114,6 @@ router.put("/projects/:id/branding", async (req, res): Promise<void> => {
   }
 });
 
-
-const objectStorageService = new ObjectStorageService();
 
 /** Step 1 of logo upload: request a presigned PUT URL (owner-only, premium tiers). */
 router.post("/projects/:id/branding/logo", async (req, res): Promise<void> => {
