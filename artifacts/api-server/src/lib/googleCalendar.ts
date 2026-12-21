@@ -189,6 +189,30 @@ export async function createMeetEvent(input: {
   return { eventId: ev.id, meetLink };
 }
 
+/** Retrieve the Meet link for an already-created event (conference generation is
+ *  asynchronous on Google's side — the link may be empty immediately after create). */
+export async function getEventMeetLink(eventId: string): Promise<string> {
+  const token = await getAccessToken();
+  const conn = await getConnection();
+  const res = await fetch(`${CALENDAR_BASE}/calendars/${encodeURIComponent(conn?.calendarId || "primary")}/events/${eventId}?conferenceDataVersion=1`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`Google event get failed: ${res.status}`);
+  const ev = (await res.json()) as { hangoutLink?: string; conferenceData?: { entryPoints?: { uri: string }[] } };
+  return ev.hangoutLink ?? ev.conferenceData?.entryPoints?.find((e) => e.uri?.startsWith("https://meet.google.com/"))?.uri ?? "";
+}
+
+/** Bounded, exponential-backoff retrieval of the Meet link. Never returns an
+ *  empty link — throws so callers keep the appointment unconfirmed. */
+export async function getEventMeetLinkWithRetry(eventId: string, retries = 6): Promise<string> {
+  for (let i = 0; i < retries; i++) {
+    const link = await getEventMeetLink(eventId);
+    if (link) return link;
+    await new Promise((r) => setTimeout(r, 500 * 2 ** i));
+  }
+  throw new Error(`Google Meet link was not generated after ${retries} attempts (event ${eventId} retained for reconciliation)`);
+}
+
 /** Delete an event (cancellation). */
 export async function deleteEvent(eventId: string): Promise<void> {
   const token = await getAccessToken();

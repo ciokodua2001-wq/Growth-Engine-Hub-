@@ -8,7 +8,7 @@ const TOPICS = ["Workspace setup", "Campaign configuration", "AI agent training"
 
 interface ConciergeRequest {
   id: number; status: string; createdAt: string; businessName: string | null;
-  preferredAvailability: string | null; appointmentAt: string | null; meetLink: string | null;
+  preferredAvailability: string | null; appointmentAt: string | null; localRange?: string | null; meetLink: string | null;
   reference: string | null; timezone: string | null;
 }
 interface Project { id: number; name: string; }
@@ -60,6 +60,7 @@ export default function ConciergeInvitation() {
   const [view, setView] = useState(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); });
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [selectedSlot, setSelectedSlot] = useState<string>("");
+  const [selectedSlotLabel, setSelectedSlotLabel] = useState<string>("");
 
   useEffect(() => {
     if (!eligible) return;
@@ -80,7 +81,7 @@ export default function ConciergeInvitation() {
   });
   const { data: slotData, isFetching: slotsLoading, error: slotsErr } = useQuery({
     queryKey: ["avail", selectedDate, duration],
-    queryFn: () => apiFetch<{ slots: { start: string; end: string; localTime: string }[]; reason?: string }>(`/api/concierge/availability?date=${selectedDate}&durationMinutes=${duration}`),
+    queryFn: () => apiFetch<{ slots: { start: string; end: string; localTime: string; customerLocalTime: string }[]; reason?: string }>(`/api/concierge/availability?date=${selectedDate}&durationMinutes=${duration}&timezone=${encodeURIComponent(tz)}`),
     enabled: eligible && open && step === 2 && !!selectedDate,
   });
 
@@ -140,7 +141,7 @@ export default function ConciergeInvitation() {
           <div className="mt-3 rounded-xl border border-white/10 p-3 text-xs" style={{ background: "rgba(255,255,255,0.03)" }}>
             <div className="flex items-center gap-2 text-white/70">
               <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${active.status === "confirmed" ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/15 text-amber-400"}`}>{active.status.replace("_", " ")}</span>
-              {active.appointmentAt && <span className="text-white/60">{fmtTz(active.appointmentAt, tz)}</span>}
+              {active.localRange && <span className="text-white/60">{active.localRange}</span>}
             </div>
             {active.meetLink && <a href={active.meetLink} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1.5 text-[#00E676] font-semibold"><Video className="h-3 w-3" /> Join Google Meet</a>}
           </div>
@@ -252,9 +253,9 @@ export default function ConciergeInvitation() {
                         {selectedDate && !slotsLoading && slotData && (slotData.slots?.length ?? 0) > 0 && (
                           <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-1">
                             {slotData.slots.map(s => (
-                              <button key={s.start} onClick={() => setSelectedSlot(s.start)}
+                              <button key={s.start} onClick={() => { setSelectedSlot(s.start); setSelectedSlotLabel(s.customerLocalTime); }}
                                 className={`px-2 py-1.5 rounded-lg text-xs ${selectedSlot === s.start ? "bg-[#00E676] text-black font-bold" : "bg-white/5 text-white/70 hover:bg-white/10"}`}>
-                                {fmtTz(s.start, tz).replace(/^\w+,?\s*/, "")}
+                                {s.customerLocalTime}
                               </button>
                             ))}
                           </div>
@@ -285,7 +286,7 @@ export default function ConciergeInvitation() {
                     <div className="rounded-xl border border-white/10 p-3 text-sm space-y-1" style={{ background: "rgba(255,255,255,0.03)" }}>
                       <div className="flex justify-between"><span className="text-white/40">Name</span><span className="text-white/80">{form.customerName}</span></div>
                       <div className="flex justify-between"><span className="text-white/40">Business</span><span className="text-white/80">{form.businessName}</span></div>
-                      <div className="flex justify-between"><span className="text-white/40">When</span><span className="text-white/80">{fmtTz(selectedSlot, tz)}</span></div>
+                      <div className="flex justify-between"><span className="text-white/40">When</span><span className="text-white/80">{selectedSlotLabel || (selectedSlot ? fmtTz(selectedSlot, tz) : "—")}</span></div>
                       <div className="flex justify-between"><span className="text-white/40">Duration</span><span className="text-white/80">{duration} min</span></div>
                       <div className="flex justify-between"><span className="text-white/40">Time zone</span><span className="text-white/80">{tz}</span></div>
                     </div>
@@ -304,7 +305,7 @@ export default function ConciergeInvitation() {
                   <div className="text-center py-4">
                     <div className="mx-auto w-12 h-12 rounded-full flex items-center justify-center mb-3" style={{ background: "rgba(0,230,118,0.15)" }}><Check className="h-6 w-6" style={{ color: "#00E676" }} /></div>
                     <div className="font-bold text-white">{result.status === "confirmed" ? "Appointment confirmed" : "Booking request received"}</div>
-                    <p className="text-xs text-white/50 mt-1">{result.appointmentAt ? fmtTz(result.appointmentAt, tz) : "We'll reach out to schedule."}</p>
+                    <p className="text-xs text-white/50 mt-1">{result.localRange ?? (result.appointmentAt ? fmtTz(result.appointmentAt, tz) : "We'll reach out to schedule.")}</p>
                     {result.meetLink && <a href={result.meetLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 mt-3 text-[#00E676] font-semibold text-sm"><Video className="h-4 w-4" /> Join Google Meet</a>}
                     <div className="mt-4"><button onClick={() => { setOpen(false); setStep(1); }} className="px-4 py-2 rounded-lg text-xs font-semibold border border-white/15 text-white/70 hover:text-white">Close</button></div>
                   </div>

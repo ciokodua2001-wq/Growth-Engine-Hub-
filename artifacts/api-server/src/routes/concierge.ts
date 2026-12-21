@@ -5,7 +5,7 @@ import { eq, desc, and, lt, isNull, count, isNotNull, inArray } from "drizzle-or
 import { z } from "zod/v4";
 import { Resend } from "resend";
 import { requireUserId } from "../lib/authz.js";
-import { getConnection, createMeetEvent, deleteEvent, getBusyIntervals } from "../lib/googleCalendar.js";
+import { getConnection, createMeetEvent, deleteEvent, getBusyIntervals, getEventMeetLinkWithRetry } from "../lib/googleCalendar.js";
 import { logger } from "../lib/logger.js";
 
 const router: IRouter = Router();
@@ -135,6 +135,20 @@ async function validateAppointmentSlot(start: Date, durationMinutes: number): Pr
   return { ok: true };
 }
 
+/** Centralised, validated confirmation: creates the calendar event, persists
+ *  the event id immediately, then retrieves a real Meet link with bounded
+ *  retries. Throws if no valid link is produced — never returns an empty one. */
+async function confirmWithValidatedEvent(input: {
+  requestId: number; summary: string; description: string; start: Date; end: Date; timeZone: string; attendeeEmail?: string;
+}): Promise<{ eventId: string; meetLink: string }> {
+  const { eventId, meetLink } = await createMeetEvent(input);
+  if (meetLink && /^https:\/\/meet\.google\.com\//.test(meetLink)) return { eventId, meetLink };
+  // Conference generation is async on Google's side: retain eventId, then retry.
+  await db.update(conciergeRequestsTable).set({ eventId }).where(eq(conciergeRequestsTable.id, input.requestId));
+  const link = await getEventMeetLinkWithRetry(eventId);
+  return { eventId, meetLink: link };
+}
+
 router.post("/concierge/request", async (req, res): Promise<void> => {
   const userId = requireUserId(req, res);
   if (!userId) return;
@@ -205,15 +219,20 @@ router.post("/concierge/request", async (req, res): Promise<void> => {
     const conn = await getConnection();
     if (conn?.refreshTokenEnc && conn.status === "connected") {
       try {
-        const ev = await createMeetEvent({
+        const ev = await confirmWithValidatedEvent({
+          requestId: request.id,
           summary: `GrowthForge Onboarding - ${parsed.data.businessName || parsed.data.customerName || "Customer"}`,
           description: `Personal onboarding (${entitlement.plan}). Ref ${request.reference ?? ""}`,
           start: appointmentAt, end: new Date(appointmentAt.getTime() + entitlement.durationMinutes * 60_000),
-          timeZone: "America/Edmonton", attendeeEmail: customerProfile?.email ?? undefined,
+          timeZone: avForAuto.adminTimezone ?? "America/Edmonton",
+          attendeeEmail: customerProfile?.email ?? undefined,
         });
         await db.update(conciergeRequestsTable).set({ status: "confirmed", eventId: ev.eventId, meetLink: ev.meetLink, confirmedAt: new Date() }).where(eq(conciergeRequestsTable.id, request.id));
         request.status = "confirmed"; (request as Record<string, unknown>).meetLink = ev.meetLink;
-      } catch { /* fall back to awaiting_confirmation */ }
+      } catch (err) {
+        // Never confirm without a valid Meet link; surface for admin intervention.
+        await db.update(conciergeRequestsTable).set({ status: "action_required", adminNotes: `[Auto-confirm failed: ${(err as Error).message}]` }).where(eq(conciergeRequestsTable.id, request.id));
+      }
     }
   }
 
@@ -359,20 +378,14 @@ router.post("/admin/concierge/:id/status", requireAdmin, async (req, res): Promi
           await db.update(conciergeRequestsTable).set(patch).where(eq(conciergeRequestsTable.id, id));
           return;
         }
-        const ev = await createMeetEvent({
+        const ev = await confirmWithValidatedEvent({
+          requestId: id,
           summary: `GrowthForge Onboarding - ${row.businessName || row.customerName || "Customer"}`,
           description: `Personal onboarding (${row.plan ?? "Growth/Agency"}). Ref ${row.reference ?? ""}`,
           start, end,
           timeZone: row.timezone || "America/Edmonton",
           attendeeEmail: row.email || undefined,
         });
-        if (!ev.meetLink || !/^https:\/\/meet\.google\.com\//.test(ev.meetLink)) {
-          patch.status = "action_required";
-          patch.adminNotes = (parsed.data.adminNotes ?? "") + "\n[Meet link empty or invalid from provider - appointment NOT confirmed]";
-          res.status(502).json({ error: "Google Meet link was not generated - appointment NOT confirmed." });
-          await db.update(conciergeRequestsTable).set(patch).where(eq(conciergeRequestsTable.id, id));
-          return;
-        }
         patch.eventId = ev.eventId;
         patch.meetLink = ev.meetLink;
         patch.confirmedAt = new Date();
@@ -535,11 +548,12 @@ function tzOffsetMinutes(timeZone: string, date: Date): number {
 router.get("/concierge/availability", async (req, res): Promise<void> => {
   const userId = requireUserId(req, res);
   if (!userId) return;
-  const schema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), durationMinutes: z.coerce.number().int().min(15).max(120).default(30) });
+  const schema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), durationMinutes: z.coerce.number().int().min(15).max(120).default(30), timezone: z.string().optional() });
   const parsed = schema.safeParse(req.query);
   if (!parsed.success) { res.status(400).json({ error: "date (YYYY-MM-DD) required" }); return; }
 
   const av = await getAvailability();
+  const custTz = parsed.data.timezone || "UTC";
   const blocked = (() => { try { return JSON.parse(av.blockedDates || "[]") as string[]; } catch { return []; } })();
   if (av.paused || av.vacationMode) {
     res.json({ slots: [], reason: av.pausedMessage || "Onboarding bookings are currently paused." });
@@ -570,6 +584,7 @@ router.get("/concierge/availability", async (req, res): Promise<void> => {
       start: new Date(startMs).toISOString(),
       end: new Date(startMs + duration * 60_000).toISOString(),
       localTime: `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`,
+      customerLocalTime: new Intl.DateTimeFormat("en-US", { timeZone: custTz, hour: "numeric", minute: "2-digit" }).format(new Date(startMs)),
     });
   }
 
@@ -584,7 +599,7 @@ router.get("/concierge/availability", async (req, res): Promise<void> => {
         const ss = new Date(s.start).getTime(), se = new Date(s.end).getTime();
         return !busy.some((b) => new Date(b.start).getTime() < se && new Date(b.end).getTime() > ss);
       });
-      res.json({ slots: free, timeZone: av.adminTimezone });
+      res.json({ slots: free, timeZone: av.adminTimezone, customerTimezone: custTz });
       return;
     } catch (err) {
       // Provider error must NOT look like "everything free".
@@ -592,7 +607,7 @@ router.get("/concierge/availability", async (req, res): Promise<void> => {
       return;
     }
   }
-  res.json({ slots, timeZone: av.adminTimezone });
+  res.json({ slots, timeZone: av.adminTimezone, customerTimezone: custTz });
 });
 
 export function startConciergeReminder(): void {
