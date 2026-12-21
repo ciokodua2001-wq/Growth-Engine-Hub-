@@ -83,7 +83,7 @@ describe("provider dispatch", () => {
   it("uses Gemini when ACTIVE_TEXT_PROVIDER is unset (the production default)", async () => {
     callGeminiRaw.mockResolvedValue(geminiResult('{"ok":true}'));
 
-    const data = await generateJson<{ ok: boolean }>({ system: "s", prompt: "p" });
+    const data = await generateJson<{ ok: boolean }>({ purpose: "internal", system: "s", prompt: "p" });
 
     expect(data).toEqual({ ok: true });
     expect(callGeminiRaw).toHaveBeenCalledTimes(1);
@@ -96,7 +96,7 @@ describe("provider dispatch", () => {
     process.env.QWEN_GROWTHFORGE_KEY = "sk-test";
     callQwenRaw.mockResolvedValue(qwenResult('{"ok":true}'));
 
-    const data = await generateJson<{ ok: boolean }>({ system: "s", prompt: "p" });
+    const data = await generateJson<{ ok: boolean }>({ purpose: "internal", system: "s", prompt: "p" });
 
     expect(data).toEqual({ ok: true });
     expect(callQwenRaw).toHaveBeenCalledTimes(1);
@@ -109,7 +109,7 @@ describe("provider dispatch", () => {
     process.env.QWEN_GROWTHFORGE_KEY = "sk-test";
     callQwenRaw.mockResolvedValue(qwenResult('{"intent":"billing"}'));
 
-    const data = await generateJsonFast<{ intent: string }>({ system: "s", prompt: "p" });
+    const data = await generateJsonFast<{ intent: string }>({ purpose: "internal", system: "s", prompt: "p" });
 
     expect(data).toEqual({ intent: "billing" });
     expect(callQwenRaw.mock.calls[0]![0]).toBe("fast");
@@ -117,7 +117,7 @@ describe("provider dispatch", () => {
 
   it("keeps the fast tier on flash-lite when the switch is off", async () => {
     callGeminiRaw.mockResolvedValue(geminiResult('{"intent":"billing"}'));
-    await generateJsonFast({ system: "s", prompt: "p" });
+    await generateJsonFast({ purpose: "internal", system: "s", prompt: "p" });
     expect(callGeminiRaw.mock.calls[0]![0]).toBe("gemini-3.1-flash-lite");
     expect(callGeminiRaw.mock.calls[0]![1]).toMatchObject({ thinkingLevel: "minimal" });
   });
@@ -127,8 +127,7 @@ describe("provider dispatch", () => {
     process.env.QWEN_GROWTHFORGE_KEY = "sk-test";
     callQwenRaw.mockResolvedValue(qwenResult('{"a":1}'));
 
-    const outcome = await runTextModel<{ a: number }>({
-      provider: "qwen",
+    const outcome = await runTextModel<{ a: number }>({ purpose: "internal", provider: "qwen",
       tier: "quality",
       geminiModel: "gemini-3.6-flash",
       geminiCostPerInputToken: 0,
@@ -149,7 +148,7 @@ describe("failure isolation", () => {
     process.env.ACTIVE_TEXT_PROVIDER = "qwen";
     delete process.env.QWEN_GROWTHFORGE_KEY;
 
-    await expect(generateJson({ system: "s", prompt: "p" })).rejects.toThrow(/QWEN_GROWTHFORGE_KEY/);
+    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/QWEN_GROWTHFORGE_KEY/);
     expect(callQwenRaw).not.toHaveBeenCalled();
     // Qwen as primary means the default fallback (qwen) dedupes away, and Gemini
     // is never offered as a silent rescue - the operator asked for Qwen here.
@@ -161,10 +160,10 @@ describe("failure isolation", () => {
     process.env.QWEN_GROWTHFORGE_KEY = "sk-test";
     callQwenRaw.mockRejectedValue(new Error("Qwen request failed (invalid_api_key): Incorrect API key provided."));
 
-    await expect(generateJson({ system: "s", prompt: "p" })).rejects.toThrow(/invalid_api_key/);
+    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/invalid_api_key/);
     expect(callGeminiRaw).not.toHaveBeenCalled();
     // Failover is Gemini-first by design; the reverse is not automatic.
-    await expect(generateJson({ system: "s", prompt: "p" })).rejects.toThrow(/All text providers failed/);
+    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/All text providers failed/);
   });
 });
 
@@ -173,11 +172,11 @@ describe("error semantics are provider-independent", () => {
     process.env.QWEN_GROWTHFORGE_KEY = "sk-test";
 
     callGeminiRaw.mockResolvedValue(geminiResult("totally not json"));
-    await expect(generateJson({ system: "s", prompt: "p" })).rejects.toThrow(/not valid JSON/);
+    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/not valid JSON/);
 
     process.env.ACTIVE_TEXT_PROVIDER = "qwen";
     callQwenRaw.mockResolvedValue(qwenResult("totally not json"));
-    await expect(generateJson({ system: "s", prompt: "p" })).rejects.toThrow(/not valid JSON/);
+    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/not valid JSON/);
   });
 
   it("recovers fenced JSON from Qwen, which is less disciplined about fences than Gemini", async () => {
@@ -185,7 +184,7 @@ describe("error semantics are provider-independent", () => {
     process.env.QWEN_GROWTHFORGE_KEY = "sk-test";
     callQwenRaw.mockResolvedValue(qwenResult('```json\n{"hooks":["a","b"]}\n```'));
 
-    const data = await generateJson<{ hooks: string[] }>({ system: "s", prompt: "p" });
+    const data = await generateJson<{ hooks: string[] }>({ purpose: "internal", system: "s", prompt: "p" });
     expect(data).toEqual({ hooks: ["a", "b"] });
   });
 
@@ -194,7 +193,7 @@ describe("error semantics are provider-independent", () => {
     process.env.QWEN_GROWTHFORGE_KEY = "sk-test";
     callQwenRaw.mockResolvedValue(qwenResult('{"items":[1,2', { truncatedAtTokenLimit: true }));
 
-    await expect(generateJson({ system: "s", prompt: "p", maxTokens: 256 })).rejects.toThrow(
+    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p", maxTokens: 256 })).rejects.toThrow(
       /truncated \(hit the 256-token output limit\)/,
     );
   });
@@ -203,7 +202,7 @@ describe("error semantics are provider-independent", () => {
 describe("platform-credit attribution", () => {
   it("logs Gemini spend under google-genai with unchanged rates", async () => {
     callGeminiRaw.mockResolvedValue(geminiResult('{"ok":true}', { inputTokens: 1000, outputTokens: 1000 }));
-    await generateJson({ system: "s", prompt: "p", label: "Campaign copy" });
+    await generateJson({ purpose: "internal", system: "s", prompt: "p", label: "Campaign copy" });
 
     const [provider, amount, description] = deductPlatformCredits.mock.calls[0]!;
     expect(provider).toBe("google-genai");
@@ -219,7 +218,7 @@ describe("platform-credit attribution", () => {
     process.env.QWEN_COST_PER_MILLION_OUTPUT_TOKENS = "1.5";
     callQwenRaw.mockResolvedValue(qwenResult('{"ok":true}', { inputTokens: 1000, outputTokens: 1000 }));
 
-    await generateJson({ system: "s", prompt: "p", label: "Campaign copy" });
+    await generateJson({ purpose: "internal", system: "s", prompt: "p", label: "Campaign copy" });
 
     const [provider, amount, description] = deductPlatformCredits.mock.calls[0]!;
     expect(provider).toBe("qwen");
@@ -232,7 +231,7 @@ describe("platform-credit attribution", () => {
     process.env.QWEN_GROWTHFORGE_KEY = "sk-test";
     callQwenRaw.mockResolvedValue(qwenResult('{"ok":true}'));
 
-    await generateJson({ system: "s", prompt: "p" });
+    await generateJson({ purpose: "internal", system: "s", prompt: "p" });
 
     expect(deductPlatformCredits.mock.calls[0]![1]).toBe(0);
   });
@@ -243,12 +242,12 @@ describe("prompt enrichment survives the switch", () => {
     process.env.QWEN_GROWTHFORGE_KEY = "sk-test";
 
     callGeminiRaw.mockResolvedValue(geminiResult('{"ok":true}'));
-    await generateJson({ system: "Base instructions.", prompt: "p", locale: "es-MX" });
+    await generateJson({ purpose: "internal", system: "Base instructions.", prompt: "p", locale: "es-MX" });
     const geminiSystem = callGeminiRaw.mock.calls[0]![1]!.system;
 
     process.env.ACTIVE_TEXT_PROVIDER = "qwen";
     callQwenRaw.mockResolvedValue(qwenResult('{"ok":true}'));
-    await generateJson({ system: "Base instructions.", prompt: "p", locale: "es-MX" });
+    await generateJson({ purpose: "internal", system: "Base instructions.", prompt: "p", locale: "es-MX" });
     const qwenSystem = callQwenRaw.mock.calls[0]![1]!.system;
 
     expect(geminiSystem).toContain("Base instructions.");
@@ -263,10 +262,10 @@ describe("prompt enrichment survives the switch", () => {
     process.env.QWEN_GROWTHFORGE_KEY = "sk-test";
 
     callGeminiRaw.mockResolvedValue(geminiResult('{"ok":true}'));
-    await generateJson({ system: "Plain.", prompt: "p" });
+    await generateJson({ purpose: "internal", system: "Plain.", prompt: "p" });
     process.env.ACTIVE_TEXT_PROVIDER = "qwen";
     callQwenRaw.mockResolvedValue(qwenResult('{"ok":true}'));
-    await generateJson({ system: "Plain.", prompt: "p" });
+    await generateJson({ purpose: "internal", system: "Plain.", prompt: "p" });
 
     expect(callGeminiRaw.mock.calls[0]![1]!.system).toBe("Plain.");
     expect(callQwenRaw.mock.calls[0]![1]!.system).toBe("Plain.");

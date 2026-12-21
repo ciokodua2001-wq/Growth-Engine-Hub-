@@ -152,8 +152,7 @@ describe("live failover behaviour", () => {
     callGeminiRaw.mockRejectedValue(geminiOutOfCredit());
     callQwenRaw.mockResolvedValue(qwenCall('{"caption":"hello"}'));
 
-    const data = await generateJson<{ caption: string }>({
-      system: "s",
+    const data = await generateJson<{ caption: string }>({ purpose: "internal", system: "s",
       prompt: "p",
       label: "Social post",
     });
@@ -174,7 +173,7 @@ describe("live failover behaviour", () => {
     callGeminiRaw.mockRejectedValue(geminiOutOfCredit());
     callQwenRaw.mockResolvedValue({ ...qwenCall('{"ok":true}'), inputTokens: 1000, outputTokens: 1000 });
 
-    await generateJson({ system: "s", prompt: "p" });
+    await generateJson({ purpose: "internal", system: "s", prompt: "p" });
 
     const [provider, amount] = deductPlatformCredits.mock.calls[0]!;
     expect(provider).toBe("qwen");
@@ -188,8 +187,8 @@ describe("live failover behaviour", () => {
     callGeminiRaw.mockRejectedValue(geminiOutOfCredit());
     callQwenRaw.mockResolvedValue(qwenCall('{"ok":true}'));
 
-    await generateJson({ system: "s", prompt: "p" });
-    await generateJson({ system: "s", prompt: "p" });
+    await generateJson({ purpose: "internal", system: "s", prompt: "p" });
+    await generateJson({ purpose: "internal", system: "s", prompt: "p" });
 
     expect(callGeminiRaw).toHaveBeenCalledTimes(2);
     expect(callQwenRaw).toHaveBeenCalledTimes(2);
@@ -203,7 +202,7 @@ describe("live failover behaviour", () => {
       model: "gemini-3.6-flash",
     });
 
-    await expect(generateJson({ system: "s", prompt: "p" })).rejects.toThrow(/not valid JSON/);
+    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/not valid JSON/);
     expect(callQwenRaw).not.toHaveBeenCalled();
   });
 
@@ -212,7 +211,7 @@ describe("live failover behaviour", () => {
     callGeminiRaw.mockRejectedValue(geminiOutOfCredit());
     callQwenRaw.mockResolvedValue({ ...qwenCall("not json either") });
 
-    await expect(generateJson({ system: "s", prompt: "p" })).rejects.toThrow(/not valid JSON/);
+    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/not valid JSON/);
     expect(callGeminiRaw).toHaveBeenCalledTimes(1);
     expect(callQwenRaw).toHaveBeenCalledTimes(1);
     vi.restoreAllMocks();
@@ -223,7 +222,7 @@ describe("live failover behaviour", () => {
     callGeminiRaw.mockRejectedValue(geminiOutOfCredit());
     callQwenRaw.mockRejectedValue(new Error("Qwen request failed (HTTP 503)"));
 
-    await expect(generateJson({ system: "s", prompt: "p" })).rejects.toThrow(
+    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(
       /All text providers failed.*prepayment credits.*HTTP 503/s,
     );
     warn.mockRestore();
@@ -233,8 +232,7 @@ describe("live failover behaviour", () => {
     callGeminiRaw.mockRejectedValue(geminiOutOfCredit());
 
     await expect(
-      runTextModel({
-        provider: "gemini",
+      runTextModel({ purpose: "internal", provider: "gemini",
         tier: "quality",
         ...TEXT_TIERS.quality,
         system: "s",
@@ -248,14 +246,14 @@ describe("live failover behaviour", () => {
     process.env.TEXT_PROVIDER_FALLBACK = "none";
     callGeminiRaw.mockRejectedValue(geminiOutOfCredit());
 
-    await expect(generateJson({ system: "s", prompt: "p" })).rejects.toThrow(/prepayment credits/);
+    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/prepayment credits/);
     expect(callQwenRaw).not.toHaveBeenCalled();
   });
 
   it("serves Gemini normally, untouched, when it is healthy", async () => {
     callGeminiRaw.mockResolvedValue({ ...qwenCall('{"ok":true}'), provider: "gemini", model: "gemini-3.6-flash" });
 
-    const data = await generateJson<{ ok: boolean }>({ system: "s", prompt: "p" });
+    const data = await generateJson<{ ok: boolean }>({ purpose: "internal", system: "s", prompt: "p" });
 
     expect(data).toEqual({ ok: true });
     expect(callQwenRaw).not.toHaveBeenCalled();

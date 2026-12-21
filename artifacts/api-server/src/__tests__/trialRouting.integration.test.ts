@@ -57,13 +57,13 @@ describe("account-specific text routing (mocked transports)", () => {
   });
 
   it("paid retains Gemini (until benchmark approval)", async () => {
-    await generateJson({ system: "s", prompt: "p", plan: "starter" });
+    await generateJson({ system: "s", prompt: "p", plan: "starter", userId: `paid-${randomUUID()}` });
     expect(callGeminiRaw).toHaveBeenCalledTimes(1);
     expect(callWavespeedRaw).not.toHaveBeenCalled();
   });
 
   it("unknown entitlement fails closed (no provider invoked)", async () => {
-    await expect(generateJson({ system: "s", prompt: "p", plan: "custom-unknown" })).rejects.toThrow(/entitlement/);
+    await expect(generateJson({ system: "s", prompt: "p", plan: "custom-unknown", userId: `u-${randomUUID()}` })).rejects.toThrow(/entitlement/);
     expect(callGeminiRaw).not.toHaveBeenCalled();
     expect(callWavespeedRaw).not.toHaveBeenCalled();
     expect(callQwenRaw).not.toHaveBeenCalled();

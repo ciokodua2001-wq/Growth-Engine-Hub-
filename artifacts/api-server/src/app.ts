@@ -2,6 +2,10 @@ import express, { type Express } from "express";
 import cors from "cors";
 import pinoHttp from "pino-http";
 import { supabaseAuthMiddleware } from "./lib/supabaseAuth.js";
+import { runWithGenerationContext } from "./lib/generationContext.js";
+import { getAuth } from "./lib/supabaseAuth.js";
+import { db, usersTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
 import { toNodeHandler } from "better-auth/node";
 import { auth } from "./lib/betterAuth.js";
 import router from "./routes/index.js";
@@ -120,6 +124,31 @@ app.use(express.urlencoded({ extended: true }));
 // 3. Session middleware - verifies the Better Auth session cookie (if any) and
 //    attaches the result to req.auth for downstream routes (see lib/supabaseAuth.ts).
 app.use(supabaseAuthMiddleware);
+
+// Bind authenticated customer identity + entitlement for every generation call
+// downstream of this point. Missing plan fails closed inside generateJson.
+app.use((req, res, next) => {
+  const userId = getAuth(req).userId;
+  if (!userId) {
+    next();
+    return;
+  }
+  void (async () => {
+    try {
+      const [row] = await db
+        .select({ plan: usersTable.plan })
+        .from(usersTable)
+        .where(eq(usersTable.id, userId));
+      runWithGenerationContext(
+        { userId, plan: row?.plan ?? null, purpose: "customer" },
+        () => next(),
+      );
+    } catch (err) {
+      req.log?.warn({ err }, "generation-context bind failed");
+      next();
+    }
+  })();
+});
 
 // 4. API routes
 app.use((req, res, next) => {

@@ -1,110 +1,210 @@
 /**
- * DB-backed proof of the $0.14 trial expenditure ceiling using the real
- * reserve/reconcile primitives and (for the end-to-end path) the actual
- * generateJson service with a mocked WaveSpeed transport.
+ * DB-backed proof of trial financial protection: atomic first-use, $0.11
+ * restriction, $0.14 ceiling, operation idempotency, malformed-response charges.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { db, trialTextSpendTable } from "@workspace/db";
+import { db, trialTextSpendTable, trialTextOperationsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import {
   reserveTrialTextSpend,
   reconcileTrialTextSpend,
-  releaseTrialTextSpend,
+  getTrialTextSpend,
   TrialBudgetExceededError,
+  TrialSoftRestrictedError,
+  TrialDuplicateOperationError,
 } from "../lib/trialBudget.js";
 
+const geminiSpy = vi.fn(async () => { throw new Error("gemini must not be called"); });
+const wavespeedSpy = vi.fn(async () => ({
+  provider: "wavespeed", model: "qwen/qwen3.7-flash",
+  text: '{"ok":true}', inputTokens: 10, outputTokens: 5,
+  truncatedAtTokenLimit: false, latencyMs: 1,
+}));
+
 vi.mock("../lib/textProviders.js", () => ({
-  callGeminiRaw: vi.fn(async () => { throw new Error("gemini must not be called"); }),
+  callGeminiRaw: (...args: unknown[]) => geminiSpy(...args),
   callQwenRaw: vi.fn(async () => { throw new Error("qwen must not be called"); }),
-  callWavespeedRaw: vi.fn(async () => ({
-    provider: "wavespeed", model: "qwen/qwen3.7-flash",
-    text: '{"ok":true}', inputTokens: 0, outputTokens: 0,
-    truncatedAtTokenLimit: false, latencyMs: 1,
-  })),
+  callWavespeedRaw: (...args: unknown[]) => wavespeedSpy(...args),
   isProviderOutageError: vi.fn(() => false),
 }));
 
-import { generateJson } from "../lib/aiJson.js";
+import { generateJson, generateJsonFast } from "../lib/aiJson.js";
 
 const saved: Record<string, string | undefined> = {};
 function setEnv(k: string, v?: string) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
 
 beforeEach(() => {
-  for (const k of ["WAVESPEED_API_KEY", "WAVESPEED_COST_PER_MILLION_INPUT_TOKENS", "WAVESPEED_COST_PER_MILLION_OUTPUT_TOKENS", "TRIAL_TEXT_EXPENDITURE_CEILING_USD", "TRIAL_TEXT_PROVIDER"]) saved[k] = process.env[k];
+  geminiSpy.mockClear();
+  wavespeedSpy.mockClear();
+  wavespeedSpy.mockImplementation(async () => ({
+    provider: "wavespeed", model: "qwen/qwen3.7-flash",
+    text: '{"ok":true}', inputTokens: 10, outputTokens: 5,
+    truncatedAtTokenLimit: false, latencyMs: 1,
+  }));
+  for (const k of [
+    "WAVESPEED_API_KEY", "WAVESPEED_COST_PER_MILLION_INPUT_TOKENS", "WAVESPEED_COST_PER_MILLION_OUTPUT_TOKENS",
+    "TRIAL_TEXT_EXPENDITURE_CEILING_USD", "TRIAL_TEXT_SOFT_THRESHOLD_USD", "TRIAL_TEXT_EXPENDITURE_TARGET_USD",
+    "TRIAL_TEXT_PROVIDER", "ACTIVE_TEXT_PROVIDER",
+  ]) saved[k] = process.env[k];
   setEnv("WAVESPEED_API_KEY", "sk-test");
   setEnv("WAVESPEED_COST_PER_MILLION_INPUT_TOKENS", "0.07");
   setEnv("WAVESPEED_COST_PER_MILLION_OUTPUT_TOKENS", "0.21");
   setEnv("TRIAL_TEXT_EXPENDITURE_CEILING_USD", "0.14");
+  setEnv("TRIAL_TEXT_SOFT_THRESHOLD_USD", "0.11");
+  setEnv("TRIAL_TEXT_EXPENDITURE_TARGET_USD", "0.09");
   setEnv("TRIAL_TEXT_PROVIDER", "wavespeed");
+  setEnv("ACTIVE_TEXT_PROVIDER", "gemini");
 });
 afterEach(() => { for (const k of Object.keys(saved)) setEnv(k, saved[k]); });
 
-async function seedSpend(userId: string, spentUsd: number) {
+async function cleanup(userId: string) {
+  await db.delete(trialTextOperationsTable).where(eq(trialTextOperationsTable.userId, userId));
   await db.delete(trialTextSpendTable).where(eq(trialTextSpendTable.userId, userId));
+}
+async function seedSpend(userId: string, spentUsd: number) {
+  await cleanup(userId);
   await db.insert(trialTextSpendTable).values({ userId, spentUsd, reservedUsd: 0, reservationCount: 0 });
 }
-async function cleanup(userId: string) {
-  await db.delete(trialTextSpendTable).where(eq(trialTextSpendTable.userId, userId));
-}
 
-describe("$0.14 trial expenditure ceiling (DB-backed)", () => {
+describe("trial financial gate", () => {
   it("blocks a $0.02 request when $0.13 is already spent", async () => {
     const uid = `t-${randomUUID()}`;
     await seedSpend(uid, 0.13);
-    await expect(reserveTrialTextSpend(uid, 0.02)).rejects.toBeInstanceOf(TrialBudgetExceededError);
+    await expect(reserveTrialTextSpend(uid, 0.02, `op-${randomUUID()}`, { essential: true }))
+      .rejects.toBeInstanceOf(TrialBudgetExceededError);
     await cleanup(uid);
   });
 
-  it("prevents two concurrent requests from exceeding the remaining budget", async () => {
+  it("two simultaneous first-use requests cannot both pass an empty ledger", async () => {
     const uid = `t-${randomUUID()}`;
-    await seedSpend(uid, 0.04); // remaining $0.10
+    await cleanup(uid); // no pre-existing row
     const results = await Promise.allSettled([
-      reserveTrialTextSpend(uid, 0.07),
-      reserveTrialTextSpend(uid, 0.07),
+      reserveTrialTextSpend(uid, 0.10, `op-a-${randomUUID()}`, { essential: true }),
+      reserveTrialTextSpend(uid, 0.10, `op-b-${randomUUID()}`, { essential: true }),
     ]);
     const fulfilled = results.filter(r => r.status === "fulfilled");
     const rejected = results.filter(r => r.status === "rejected");
     expect(fulfilled.length).toBe(1);
     expect(rejected.length).toBe(1);
+    const spend = await getTrialTextSpend(uid);
+    expect(spend.reservedUsd + spend.spentUsd).toBeLessThanOrEqual(0.14 + 1e-9);
     await cleanup(uid);
   });
 
-  it("reconciles actual cost after execution (release + commit)", async () => {
+  it("concurrent reserved amounts cannot exceed $0.14", async () => {
     const uid = `t-${randomUUID()}`;
-    await seedSpend(uid, 0);
-    await reserveTrialTextSpend(uid, 0.02);
-    await reconcileTrialTextSpend(uid, 0.02, 0.005);
-    const [row] = await db.select().from(trialTextSpendTable).where(eq(trialTextSpendTable.userId, uid));
-    expect(row.spentUsd).toBeCloseTo(0.005);
-    expect(row.reservedUsd).toBeCloseTo(0);
+    await cleanup(uid);
+    const results = await Promise.allSettled([
+      reserveTrialTextSpend(uid, 0.08, `op-c-${randomUUID()}`, { essential: true }),
+      reserveTrialTextSpend(uid, 0.08, `op-d-${randomUUID()}`, { essential: true }),
+    ]);
+    expect(results.filter(r => r.status === "fulfilled").length).toBe(1);
+    expect(results.filter(r => r.status === "rejected").length).toBe(1);
     await cleanup(uid);
   });
 
-  it("releases a reservation on failed execution", async () => {
+  it("$0.11 restriction blocks nonessential generation but allows essential", async () => {
     const uid = `t-${randomUUID()}`;
-    await seedSpend(uid, 0);
-    await reserveTrialTextSpend(uid, 0.02);
-    await releaseTrialTextSpend(uid, 0.02);
-    const [row] = await db.select().from(trialTextSpendTable).where(eq(trialTextSpendTable.userId, uid));
-    expect(row.reservedUsd).toBeCloseTo(0);
-    expect(row.spentUsd).toBeCloseTo(0);
+    await seedSpend(uid, 0.11);
+    await expect(reserveTrialTextSpend(uid, 0.01, `op-ne-${randomUUID()}`, { essential: false }))
+      .rejects.toBeInstanceOf(TrialSoftRestrictedError);
+    await expect(reserveTrialTextSpend(uid, 0.01, `op-es-${randomUUID()}`, { essential: true }))
+      .resolves.toMatchObject({ status: "reserved" });
     await cleanup(uid);
   });
 
-  it("end-to-end: generateJson blocks a near-ceiling trial and never invokes the provider", async () => {
+  it("duplicate operation keys cannot reserve twice", async () => {
     const uid = `t-${randomUUID()}`;
-    await seedSpend(uid, 0.1399); // only $0.0001 left
-    await expect(generateJson({ system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 8192 })).rejects.toThrow();
+    await cleanup(uid);
+    const key = `op-dup-${randomUUID()}`;
+    await reserveTrialTextSpend(uid, 0.01, key, { essential: true });
+    await expect(reserveTrialTextSpend(uid, 0.01, key, { essential: true }))
+      .rejects.toBeInstanceOf(TrialDuplicateOperationError);
     await cleanup(uid);
   });
 
-  it("end-to-end: generateJson reserves + reconciles for a fresh trial", async () => {
+  it("trial generateJson invokes WaveSpeed and zero Gemini calls", async () => {
     const uid = `t-${randomUUID()}`;
-    await seedSpend(uid, 0);
-    await expect(generateJson({ system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 10 })).resolves.toEqual({ ok: true });
-    const [row] = await db.select().from(trialTextSpendTable).where(eq(trialTextSpendTable.userId, uid));
-    expect(row.reservedUsd).toBeCloseTo(0);
+    await cleanup(uid);
+    await generateJson({ system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 16, essential: true });
+    expect(wavespeedSpy).toHaveBeenCalled();
+    expect(geminiSpy).not.toHaveBeenCalled();
+    await cleanup(uid);
+  });
+
+  it("trial generateJsonFast (Forge) invokes WaveSpeed and zero Gemini calls", async () => {
+    const uid = `t-${randomUUID()}`;
+    await cleanup(uid);
+    await generateJsonFast({ system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 16 });
+    expect(wavespeedSpy).toHaveBeenCalled();
+    expect(geminiSpy).not.toHaveBeenCalled();
+    await cleanup(uid);
+  });
+
+  it("missing customer entitlement blocks execution", async () => {
+    await expect(generateJson({ system: "s", prompt: "p" })).rejects.toThrow(/entitlement/);
+    expect(wavespeedSpy).not.toHaveBeenCalled();
+    expect(geminiSpy).not.toHaveBeenCalled();
+  });
+
+  it("paid starter retains Gemini", async () => {
+    geminiSpy.mockImplementation(async () => ({
+      provider: "gemini", model: "gemini", text: '{"ok":true}',
+      inputTokens: 1, outputTokens: 1, truncatedAtTokenLimit: false, latencyMs: 1,
+    }));
+    await generateJson({ system: "s", prompt: "p", plan: "starter", userId: `paid-${randomUUID()}` });
+    expect(geminiSpy).toHaveBeenCalled();
+    expect(wavespeedSpy).not.toHaveBeenCalled();
+  });
+
+  it("malformed AI responses retain actual provider charges", async () => {
+    const uid = `t-${randomUUID()}`;
+    await cleanup(uid);
+    wavespeedSpy.mockImplementation(async () => ({
+      provider: "wavespeed", model: "qwen/qwen3.7-flash",
+      text: "NOT JSON", inputTokens: 100, outputTokens: 50,
+      truncatedAtTokenLimit: false, latencyMs: 1,
+    }));
+    await expect(generateJson({
+      system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 16, essential: true,
+    })).rejects.toThrow(/not valid JSON/);
+    const spend = await getTrialTextSpend(uid);
+    expect(spend.spentUsd).toBeGreaterThan(0);
+    expect(geminiSpy).not.toHaveBeenCalled();
+    await cleanup(uid);
+  });
+
+  it("oversized prompts cannot circumvent the ceiling", async () => {
+    const uid = `t-${randomUUID()}`;
+    await seedSpend(uid, 0.13);
+    const huge = "x".repeat(5_000_000);
+    await expect(generateJson({
+      system: huge, prompt: huge, plan: "trial", userId: uid, maxTokens: 8192, essential: true,
+    })).rejects.toBeInstanceOf(TrialBudgetExceededError);
+    expect(wavespeedSpy).not.toHaveBeenCalled();
+    await cleanup(uid);
+  });
+
+  it("duplicate generateJson operationKey does not execute the provider twice", async () => {
+    const uid = `t-${randomUUID()}`;
+    await cleanup(uid);
+    const key = `op-gen-${randomUUID()}`;
+    await generateJson({ system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 16, essential: true, operationKey: key });
+    await expect(generateJson({
+      system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 16, essential: true, operationKey: key,
+    })).rejects.toBeInstanceOf(TrialDuplicateOperationError);
+    expect(wavespeedSpy).toHaveBeenCalledTimes(1);
+    await cleanup(uid);
+  });
+
+  it("reconciliation persists spent amount after a successful call", async () => {
+    const uid = `t-${randomUUID()}`;
+    await cleanup(uid);
+    await generateJson({ system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 16, essential: true });
+    const spend = await getTrialTextSpend(uid);
+    expect(spend.reservedUsd).toBeCloseTo(0);
+    expect(spend.spentUsd).toBeGreaterThan(0);
     await cleanup(uid);
   });
 });

@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { deductPlatformCredits } from "./platformCredits.js";
 import { reserveTrialTextSpend, reconcileTrialTextSpend, releaseTrialTextSpend } from "./trialBudget.js";
+import { getGenerationContext } from "./generationContext.js";
 import { getLocaleProfile, injectCulturalNuance } from "./localization.js";
 import { callGeminiRaw, callQwenRaw, callWavespeedRaw, isProviderOutageError, type RawTextCall } from "./textProviders.js";
 import {
@@ -10,6 +12,7 @@ import {
   getWavespeedCostRates,
   getTextProviderChain,
   getTrialTextProvider,
+  getTrialExpenditureTargetUsd,
   resolveTextProviderChainForPlan,
   type QwenTextTier,
   type TextProvider,
@@ -110,6 +113,9 @@ async function callTextModel<T>(params: {
   provider?: TextProvider;
   plan?: string | null;
   userId?: string | null;
+  operationKey?: string;
+  essential?: boolean;
+  purpose?: "customer" | "internal";
   geminiModel: string;
   geminiCostPerInputToken: number;
   geminiCostPerOutputToken: number;
@@ -145,6 +151,9 @@ export async function runTextModel<T>(params: {
   provider?: TextProvider;
   plan?: string | null;
   userId?: string | null;
+  operationKey?: string;
+  essential?: boolean;
+  purpose?: "customer" | "internal";
   geminiModel: string;
   geminiCostPerInputToken: number;
   geminiCostPerOutputToken: number;
@@ -163,28 +172,26 @@ export async function runTextModel<T>(params: {
   const localeProfile = params.locale ? getLocaleProfile(params.locale) : null;
   const enrichedSystem = injectCulturalNuance(params.system, localeProfile, params.locale);
 
-  // An explicit provider pins the call (no failover): the benchmark must know
-  // which model answered, and a comparison where one vendor silently covered
-  // for the other would be measuring nothing.
-  // Authoritative account-specific routing:
-  //  - trial            -> WaveSpeed only (never Gemini), ignores any explicit override
-  //  - known paid plan  -> Gemini (until benchmark approval) + its configured fallback
-  //  - unknown plan     -> fail closed (no entitlement, no provider spend)
-  //  - plan absent      -> legacy global chain (call sites not yet threaded)
+  const als = getGenerationContext();
+  const purpose = params.purpose ?? als?.purpose ?? "customer";
+  const userId = params.userId ?? als?.userId ?? null;
+  const plan = params.plan ?? als?.plan ?? null;
   const KNOWN_PAID_PLANS = new Set(["starter", "get-going", "growth", "agency"]);
-  const plan = params.plan;
+
   let chain: TextProvider[];
-  if (plan === "trial") {
-    chain = [getTrialTextProvider()];
-  } else if (plan != null && !KNOWN_PAID_PLANS.has(plan)) {
+  if (purpose === "internal") {
+    chain = params.provider ? [params.provider] : getTextProviderChain();
+  } else if (!userId || plan == null || plan === "") {
     throw new Error("Account entitlement could not be resolved for text generation.");
-  } else if (params.provider && plan == null) {
-    chain = [params.provider];
-  } else if (plan != null) {
-    chain = resolveTextProviderChainForPlan(plan);
+  } else if (plan === "trial") {
+    // Explicit provider overrides cannot circumvent trial restrictions.
+    chain = [getTrialTextProvider()];
+  } else if (!KNOWN_PAID_PLANS.has(plan)) {
+    throw new Error("Account entitlement could not be resolved for text generation.");
   } else {
-    chain = getTextProviderChain();
+    chain = resolveTextProviderChainForPlan(plan);
   }
+
   const transportParams = {
     system: enrichedSystem,
     prompt: params.prompt,
@@ -192,37 +199,59 @@ export async function runTextModel<T>(params: {
     thinkingLevel: params.thinkingLevel,
   };
 
-  // ── Transactional trial expenditure enforcement ──────────────────────────
-  // For trial accounts, reserve an upper-bound cost estimate BEFORE any
-  // provider execution and reconcile the actual cost afterward (or release the
-  // reservation if the call fails). This is what makes the $0.14 ceiling a hard
-  // guarantee rather than an after-the-fact audit.
-  const isTrial = plan === "trial";
+  const isTrial = purpose === "customer" && plan === "trial";
   let trialReservedUsd = 0;
+  let trialOperationKey = params.operationKey ?? "";
   if (isTrial) {
-    if (!params.userId) {
-      throw new Error("Trial text generation requires an authenticated account.");
-    }
+    if (!userId) throw new Error("Trial text generation requires an authenticated account.");
     const wsRates = getWavespeedCostRates();
-    const maxTokens = params.maxTokens ?? 8192;
-    // Independently bounded input and output token costs: input estimated from
-    // the actual (enriched) prompt bytes with a conservative chars-per-token
-    // ratio, output bounded by the explicit maxTokens cap.
-    const inputTokensEst = Math.ceil((transportParams.system.length + transportParams.prompt.length) / 3.5) + 32;
-    const outputTokensEst = maxTokens;
-    trialReservedUsd = inputTokensEst * wsRates.costPerInputToken + outputTokensEst * wsRates.costPerOutputToken;
-    await reserveTrialTextSpend(params.userId, trialReservedUsd);
+    if (wsRates.costPerInputToken <= 0 || wsRates.costPerOutputToken <= 0) {
+      throw new Error("WaveSpeed pricing is not configured - billable trial execution is blocked.");
+    }
+    let maxTokens = params.maxTokens ?? 8192;
+    const { getTrialTextSpend } = await import("./trialBudget.js");
+    const current = await getTrialTextSpend(userId);
+    if (current.spentUsd + current.reservedUsd >= getTrialExpenditureTargetUsd()) {
+      maxTokens = Math.min(maxTokens, 1024);
+      transportParams.maxTokens = maxTokens;
+    }
+    // Conservative upper bound (not an estimate): 1 input token per character
+    // of the actual request, plus the explicit output-token cap. This cannot
+    // under-reserve relative to any real tokenizer.
+    const inputTokensBound = transportParams.system.length + transportParams.prompt.length;
+    trialReservedUsd = inputTokensBound * wsRates.costPerInputToken + maxTokens * wsRates.costPerOutputToken;
+    trialOperationKey = params.operationKey || `gen-${randomUUID()}`;
+    await reserveTrialTextSpend(userId, trialReservedUsd, trialOperationKey, {
+      essential: params.essential === true,
+    });
   }
 
   try {
     const outcome = await runTextModelInner<T>(params, chain, transportParams);
-    if (isTrial && params.userId) {
-      await reconcileTrialTextSpend(params.userId, trialReservedUsd, outcome.costUsd).catch((err) => console.error("[trial-budget] reconcile failed", err));
+    if (isTrial && userId) {
+      try {
+        await reconcileTrialTextSpend(userId, trialOperationKey, trialReservedUsd, outcome.costUsd);
+      } catch (err) {
+        console.error("[trial-budget] reconcile failed", err);
+        throw err;
+      }
     }
     return outcome;
   } catch (err) {
-    if (isTrial && params.userId && trialReservedUsd > 0) {
-      await releaseTrialTextSpend(params.userId, trialReservedUsd).catch((err) => console.error("[trial-budget] release failed", err));
+    if (isTrial && userId && trialReservedUsd > 0) {
+      const actual = typeof (err as { costUsd?: number }).costUsd === "number"
+        ? (err as { costUsd: number }).costUsd
+        : trialReservedUsd; // uncertain / parse-after-charge: preserve the reserved amount
+      const isPreExecution = err instanceof Error && /not configured|entitlement|authenticated account/i.test(err.message);
+      try {
+        if (isPreExecution && !(typeof (err as { costUsd?: number }).costUsd === "number")) {
+          await releaseTrialTextSpend(userId, trialOperationKey, trialReservedUsd, 0);
+        } else {
+          await reconcileTrialTextSpend(userId, trialOperationKey, trialReservedUsd, actual);
+        }
+      } catch (finErr) {
+        console.error("[trial-budget] post-failure accounting failed", finErr);
+      }
     }
     throw err;
   }
@@ -325,13 +354,14 @@ function finishCall<T>(
   try {
     data = JSON.parse(jsonText) as T;
   } catch {
-    if (raw.truncatedAtTokenLimit) {
-      throw new Error(
-        `AI response was truncated (hit the ${maxOutputTokens}-token output limit) before it finished ` +
-          `— increase maxTokens for this call. Partial output: ${raw.text.slice(0, 300)}`,
-      );
-    }
-    throw new Error(`AI response was not valid JSON: ${raw.text.slice(0, 500)}`);
+    const parseErr = new Error(
+      raw.truncatedAtTokenLimit
+        ? `AI response was truncated (hit the ${maxOutputTokens}-token output limit) before it finished ` +
+          `— increase maxTokens for this call. Partial output: ${raw.text.slice(0, 300)}`
+        : `AI response was not valid JSON: ${raw.text.slice(0, 500)}`,
+    ) as Error & { costUsd: number };
+    parseErr.costUsd = cost;
+    throw parseErr;
   }
 
   return {
@@ -366,6 +396,9 @@ export async function generateJson<T>(params: {
   plan?: string | null;
   provider?: TextProvider;
   userId?: string | null;
+  operationKey?: string;
+  essential?: boolean;
+  purpose?: "customer" | "internal";
 }): Promise<T> {
   return callTextModel<T>({
     tier: "quality",
@@ -390,10 +423,14 @@ export async function generateJsonFast<T>(params: {
   plan?: string | null;
   provider?: TextProvider;
   userId?: string | null;
+  operationKey?: string;
+  essential?: boolean;
+  purpose?: "customer" | "internal";
 }): Promise<T> {
   return callTextModel<T>({
     tier: "fast",
     ...TEXT_TIERS.fast,
     ...params,
+    essential: params.essential ?? true,
   });
 }
