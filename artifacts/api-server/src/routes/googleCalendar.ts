@@ -1,6 +1,6 @@
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import { db, googleCalendarConnectionsTable, usersTable } from "@workspace/db";
-import { eq } from "drizzle-orm";
+import { eq, and, gt } from "drizzle-orm";
 import { z } from "zod/v4";
 import { requireUserId } from "../lib/authz.js";
 import {
@@ -67,16 +67,33 @@ router.get("/admin/google-calendar/callback", async (req, res): Promise<void> =>
   const state = String(req.query.state ?? "");
   if (!code) { res.status(400).send("Missing code"); return; }
 
-  const [existing] = await db.select().from(googleCalendarConnectionsTable).limit(1);
-  // Single-use, expiring, hashed state validation (rejects missing/invalid/replay).
-  if (!existing?.pendingState) { res.status(400).send("No pending authorization. Start again."); return; }
-  if (hashState(state) !== existing.pendingState) { res.status(400).send("Invalid OAuth state."); return; }
-  if (!existing.pendingStateExpiresAt || existing.pendingStateExpiresAt.getTime() < Date.now()) {
-    res.status(400).send("Authorization expired. Start again.");
+  // Session binding: the callback must originate from the SAME authenticated
+  // admin who initiated the flow. Reject if no authenticated admin session.
+  const adminId = requireUserId(req, res);
+  if (!adminId) { res.status(401).send("Not authenticated."); return; }
+  const [actor] = await db.select({ role: usersTable.role, isOwner: usersTable.isOwner }).from(usersTable).where(eq(usersTable.id, adminId));
+  if (!actor || !(actor.isOwner || actor.role === "super_admin" || actor.role === "admin")) {
+    res.status(403).send("Admin only.");
     return;
   }
-  // Clear the state immediately (single-use) before any further work.
-  await db.update(googleCalendarConnectionsTable).set({ pendingState: null, pendingStateExpiresAt: null }).where(eq(googleCalendarConnectionsTable.id, existing.id));
+
+  const [existing] = await db.select().from(googleCalendarConnectionsTable).limit(1);
+  if (!existing?.pendingState) { res.status(400).send("No pending authorization. Start again."); return; }
+  // Mismatched actor session.
+  if (existing.pendingStateActorId !== adminId) { res.status(403).send("Authorization was initiated by a different session."); return; }
+
+  // Atomic single-use consumption: this UPDATE returns a row ONLY if the
+  // hashed state still matches and is unexpired, clearing it in the same
+  // statement so a replay cannot succeed.
+  const [consumed] = await db.update(googleCalendarConnectionsTable)
+    .set({ pendingState: null, pendingStateExpiresAt: null, pendingStateActorId: null })
+    .where(and(
+      eq(googleCalendarConnectionsTable.id, existing.id),
+      eq(googleCalendarConnectionsTable.pendingState, hashState(state)),
+      gt(googleCalendarConnectionsTable.pendingStateExpiresAt, new Date()),
+    ))
+    .returning();
+  if (!consumed) { res.status(400).send("Invalid or expired OAuth state."); return; }
 
   try {
     const tok = await exchangeCode(code);
@@ -101,7 +118,6 @@ router.get("/admin/google-calendar/callback", async (req, res): Promise<void> =>
       status: "connected",
       lastSyncAt: new Date(),
       lastError: null,
-      pendingState: null,
     };
     if (tok.refresh_token) next.refreshTokenEnc = encryptToken(tok.refresh_token);
     await db.update(googleCalendarConnectionsTable).set(next).where(eq(googleCalendarConnectionsTable.id, existing.id));

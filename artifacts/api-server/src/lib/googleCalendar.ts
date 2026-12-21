@@ -9,7 +9,7 @@ const CALENDAR_BASE = "https://www.googleapis.com/calendar/v3";
 // Least-privilege: calendar.events grants read/write of events + free/busy in the
 // connected calendar WITHOUT full read/write of all calendar settings/shares.
 // openid/email/profile are identity scopes used to verify the connected account.
-const SCOPES = ["openid", "email", "profile", "https://www.googleapis.com/auth/calendar.events"];
+const SCOPES = ["openid", "email", "profile", "https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.freebusy"];
 
 function cfg() {
   return {

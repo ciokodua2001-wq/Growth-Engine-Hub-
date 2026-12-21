@@ -5,7 +5,7 @@ import { eq, desc, and, lt, isNull, count } from "drizzle-orm";
 import { z } from "zod/v4";
 import { Resend } from "resend";
 import { requireUserId } from "../lib/authz.js";
-import { getConnection, createMeetEvent, deleteEvent } from "../lib/googleCalendar.js";
+import { getConnection, createMeetEvent, deleteEvent, getBusyIntervals } from "../lib/googleCalendar.js";
 import { logger } from "../lib/logger.js";
 
 const router: IRouter = Router();
@@ -209,10 +209,21 @@ router.post("/admin/concierge/:id/status", requireAdmin, async (req, res): Promi
     if (conn?.refreshTokenEnc && conn.status === "connected") {
       try {
         const dur = row.durationMinutes ?? 30;
+        const end = new Date(start.getTime() + dur * 60000);
+        // Availability check BEFORE confirmation. A Calendar API error is
+        // surfaced (never treated as an empty/free calendar).
+        const busy = await getBusyIntervals(start, end);
+        if (busy.some((b) => new Date(b.start) < end && new Date(b.end) > start)) {
+          patch.status = "action_required";
+          patch.adminNotes = (parsed.data.adminNotes ?? "") + "\n[Availability conflict: owner calendar is busy for this slot]";
+          res.status(409).json({ error: "Owner calendar is busy for this slot - appointment NOT confirmed." });
+          await db.update(conciergeRequestsTable).set(patch).where(eq(conciergeRequestsTable.id, id));
+          return;
+        }
         const ev = await createMeetEvent({
           summary: `GrowthForge Onboarding - ${row.businessName || row.customerName || "Customer"}`,
           description: `Personal onboarding (${row.plan ?? "Growth/Agency"}). Ref ${row.reference ?? ""}`,
-          start, end: new Date(start.getTime() + dur * 60000),
+          start, end,
           timeZone: row.timezone || "America/Edmonton",
           attendeeEmail: row.email || undefined,
         });
