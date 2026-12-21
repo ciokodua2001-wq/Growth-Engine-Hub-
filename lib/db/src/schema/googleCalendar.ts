@@ -16,6 +16,9 @@ export const googleCalendarConnectionsTable = pgTable("google_calendar_connectio
   status: text("status").notNull().default("disconnected"), // disconnected | connecting | connected | error
   lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
   lastError: text("last_error"),
+  pendingState: text("pending_state"), // single-use OAuth state (hashed)
+  pendingStateExpiresAt: timestamp("pending_state_expires_at", { withTimezone: true }),
+  pendingStateActorId: text("pending_state_actor_id"), // initiating admin session
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

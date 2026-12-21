@@ -6,7 +6,10 @@ const OAUTH_BASE = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const CALENDAR_BASE = "https://www.googleapis.com/calendar/v3";
 
-const SCOPES = ["https://www.googleapis.com/auth/calendar"];
+// Least-privilege: calendar.events grants read/write of events + free/busy in the
+// connected calendar WITHOUT full read/write of all calendar settings/shares.
+// openid/email/profile are identity scopes used to verify the connected account.
+const SCOPES = ["openid", "email", "profile", "https://www.googleapis.com/auth/calendar.events"];
 
 function cfg() {
   return {
@@ -42,6 +45,16 @@ export function decryptToken(payload: string): string {
   const decipher = createDecipheriv("aes-256-gcm", encryptionKey(), Buffer.from(ivB64, "base64"));
   decipher.setAuthTag(Buffer.from(tagB64, "base64"));
   return Buffer.concat([decipher.update(Buffer.from(dataB64, "base64")), decipher.final()]).toString("utf8");
+}
+
+/** Cryptographically secure, single-use OAuth state. */
+export function generateOAuthState(): string {
+  return randomBytes(32).toString("hex");
+}
+
+/** Hash the state before persisting so a DB leak cannot forge callbacks. */
+export function hashState(state: string): string {
+  return createHash("sha256").update(state).digest("hex");
 }
 
 /** Build the administrator-only OAuth authorization URL. */

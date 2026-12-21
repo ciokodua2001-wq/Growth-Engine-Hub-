@@ -5,6 +5,7 @@ import { eq, desc, and, lt, isNull, count } from "drizzle-orm";
 import { z } from "zod/v4";
 import { Resend } from "resend";
 import { requireUserId } from "../lib/authz.js";
+import { getConnection, createMeetEvent, deleteEvent } from "../lib/googleCalendar.js";
 import { logger } from "../lib/logger.js";
 
 const router: IRouter = Router();
@@ -188,13 +189,61 @@ router.post("/admin/concierge/:id/status", requireAdmin, async (req, res): Promi
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
 
+  const [row] = await db.select().from(conciergeRequestsTable).where(eq(conciergeRequestsTable.id, id));
+  if (!row) { res.status(404).json({ error: "Not found" }); return; }
+
   const patch: Record<string, unknown> = { status: parsed.data.status };
   if (parsed.data.adminNotes != null) patch.adminNotes = parsed.data.adminNotes;
   if (parsed.data.meetLink != null) patch.meetLink = parsed.data.meetLink;
   if (parsed.data.appointmentAt != null) patch.appointmentAt = new Date(parsed.data.appointmentAt);
   if (parsed.data.cancelledReason != null) patch.cancelledReason = parsed.data.cancelledReason;
-  if (parsed.data.status === "confirmed") patch.confirmedAt = new Date();
   if (parsed.data.status === "completed") patch.completedAt = new Date();
+
+  // Confirmation is NEVER fabricated: a legitimate calendar event + Meet link
+  // must be established before the appointment is marked confirmed.
+  if (parsed.data.status === "confirmed") {
+    const start = parsed.data.appointmentAt ? new Date(parsed.data.appointmentAt) : (row.appointmentAt ?? null);
+    if (!start) { res.status(400).json({ error: "appointmentAt is required to confirm" }); return; }
+
+    const conn = await getConnection();
+    if (conn?.refreshTokenEnc && conn.status === "connected") {
+      try {
+        const dur = row.durationMinutes ?? 30;
+        const ev = await createMeetEvent({
+          summary: `GrowthForge Onboarding - ${row.businessName || row.customerName || "Customer"}`,
+          description: `Personal onboarding (${row.plan ?? "Growth/Agency"}). Ref ${row.reference ?? ""}`,
+          start, end: new Date(start.getTime() + dur * 60000),
+          timeZone: row.timezone || "America/Edmonton",
+          attendeeEmail: row.email || undefined,
+        });
+        patch.eventId = ev.eventId;
+        patch.meetLink = ev.meetLink;
+        patch.confirmedAt = new Date();
+      } catch (err) {
+        // Calendar event failed: keep unconfirmed + surface action_required.
+        patch.status = "action_required";
+        patch.adminNotes = (parsed.data.adminNotes ?? "") + `\n[Calendar error: ${(err as Error).message}]`;
+        res.status(502).json({ error: "Calendar event creation failed - appointment NOT confirmed." });
+        await db.update(conciergeRequestsTable).set(patch).where(eq(conciergeRequestsTable.id, id));
+        return;
+      }
+    } else {
+      // Manual fallback: only confirm if the admin supplied a real Meet link.
+      if (!parsed.data.meetLink || !/^https:\/\//.test(parsed.data.meetLink)) {
+        patch.status = "awaiting_confirmation";
+        res.status(409).json({ error: "Calendar not connected - provide a Google Meet link to confirm, or keep awaiting confirmation." });
+        await db.update(conciergeRequestsTable).set(patch).where(eq(conciergeRequestsTable.id, id));
+        return;
+      }
+      patch.confirmedAt = new Date();
+    }
+  }
+
+  // Cancellation removes the Google Calendar event so no stale invite remains.
+  if (parsed.data.status === "cancelled" && row.eventId) {
+    try { await deleteEvent(row.eventId); } catch (err) { /* logged below; keep cancelled */ }
+    patch.eventId = null;
+  }
 
   await db.update(conciergeRequestsTable).set(patch).where(eq(conciergeRequestsTable.id, id));
   res.json({ ok: true });
