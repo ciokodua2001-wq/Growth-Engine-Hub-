@@ -249,22 +249,68 @@ router.post("/concierge/request", async (req, res): Promise<void> => {
     }).catch((err) => logger.warn({ err }, "Concierge: customer acknowledgment failed"));
   }
 
-  res.status(201).json({ ok: true, requestId: request.id });
+  res.status(201).json(serializeCustomerRequest(request as unknown as Record<string, unknown>));
 });
 
 // ── Customer: list own requests ───────────────────────────────────────────────
+/**
+ * Customer-safe serializer: returns ONLY fields a customer legitimately needs.
+ * Explicitly excludes private admin notes, internal diagnostic info, calendar
+ * sync errors, admin-only metadata and internal provider identifiers (eventId).
+ */
+/** Server-authoritative timezone conversion using the process's own IANA data
+ *  (authoritative even when a client browser's ICU is outdated). */
+function formatRangeInTz(iso: string | Date | null, durationMinutes: number, tz: string): string {
+  if (!iso) return "—";
+  const start = iso instanceof Date ? iso : new Date(iso);
+  const end = new Date(start.getTime() + (durationMinutes || 30) * 60_000);
+  const fmt = (d: Date) => new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(d);
+  return `${fmt(start)} – ${fmt(end)}`;
+}
+
+function serializeCustomerRequest(r: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: r.id,
+    reference: r.reference,
+    status: r.status,
+    plan: r.plan,
+    durationMinutes: r.durationMinutes,
+    customerName: r.customerName,
+    businessName: r.businessName,
+    timezone: r.timezone,
+    appointmentAt: r.appointmentAt,
+    localRange: formatRangeInTz(r.appointmentAt as (string | Date | null), (r.durationMinutes as number) ?? 30, (r.timezone as string) || "UTC"),
+    meetLink: r.meetLink,
+    categories: r.categories,
+    comments: r.comments,
+    website: r.website,
+    projectId: r.projectId,
+    confirmedAt: r.confirmedAt,
+    completedAt: r.completedAt,
+    createdAt: r.createdAt,
+  };
+}
+
 router.get("/concierge/request", async (req, res): Promise<void> => {
   const userId = requireUserId(req, res);
   if (!userId) return;
   const requests = await db.select().from(conciergeRequestsTable).where(eq(conciergeRequestsTable.userId, userId)).orderBy(desc(conciergeRequestsTable.createdAt));
-  res.json({ requests });
+  res.json({ requests: requests.map((r) => serializeCustomerRequest(r as unknown as Record<string, unknown>)) });
 });
 
 // ── Admin: list requests + unread notification count ──────────────────────────
 router.get("/admin/concierge", requireAdmin, async (_req, res): Promise<void> => {
   const requests = await db.select().from(conciergeRequestsTable).orderBy(desc(conciergeRequestsTable.createdAt));
   const unread = await db.select().from(adminNotificationsTable).where(eq(adminNotificationsTable.isRead, false));
-  res.json({ requests, notifications: unread });
+  const av = await getAvailability();
+  const adminTz = av.adminTimezone ?? "America/Edmonton";
+  const withTimes = requests.map((r) => ({
+    ...r,
+    adminTz,
+    adminLocalRange: formatRangeInTz(r.appointmentAt, r.durationMinutes ?? 30, adminTz),
+    customerLocalRange: formatRangeInTz(r.appointmentAt, r.durationMinutes ?? 30, r.timezone || "UTC"),
+  }));
+  res.json({ requests: withTimes, notifications: unread });
 });
 
 // ── Admin: update status + notes ──────────────────────────────────────────────

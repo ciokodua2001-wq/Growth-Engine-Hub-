@@ -26,6 +26,8 @@ interface ConciergeRequest {
   projectId: number | null;
   website: string | null;
   appointmentAt: string | null;
+  adminLocalRange?: string | null;
+  customerLocalRange?: string | null;
   meetLink: string | null;
   eventId: string | null;
   confirmedAt: string | null;
@@ -129,7 +131,7 @@ function RequestRow({ req, adminTz }: { req: ConciergeRequest; adminTz: string }
             {overdue && <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-red-500 text-white">OVERDUE</span>}
           </div>
           <p className="text-xs text-white/40 truncate">
-            {req.appointmentAt ? `${fmtLocal(req.appointmentAt, req.timezone)} · ${req.durationMinutes ?? 30} min` : "Not yet scheduled"} · {timeAgo(req.createdAt)}
+            {req.appointmentAt ? `${req.adminLocalRange ?? fmtLocal(req.appointmentAt, adminTz)} · ${req.durationMinutes ?? 30} min` : "Not yet scheduled"} · {timeAgo(req.createdAt)}
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -150,8 +152,8 @@ function RequestRow({ req, adminTz }: { req: ConciergeRequest; adminTz: string }
             <Detail label="Reference" value={req.reference || "—"} />
             <Detail label="Project / workspace" value={req.projectId ? `#${req.projectId}` : "—"} />
             <Detail label="Duration" value={`${req.durationMinutes ?? 30} minutes`} />
-            <Detail label="Appointment" value={req.appointmentAt ? `${fmtLocal(req.appointmentAt, adminTz)} – ${fmtLocal(endOf(req.appointmentAt, req.durationMinutes ?? 30), adminTz)} (${adminTz})` : "—"} />
-            <Detail label="Customer's time" value={req.appointmentAt ? `${fmtLocal(req.appointmentAt, req.timezone)} – ${fmtLocal(endOf(req.appointmentAt, req.durationMinutes ?? 30), req.timezone)} (${req.timezone || "UTC"})` : "—"} />
+            <Detail label="Appointment" value={req.adminLocalRange ? `${req.adminLocalRange} (${adminTz})` : (req.appointmentAt ? `${fmtLocal(req.appointmentAt, adminTz)} – ${fmtLocal(endOf(req.appointmentAt, req.durationMinutes ?? 30), adminTz)} (${adminTz})` : "—")} />
+            <Detail label="Customer's time" value={req.customerLocalRange ? `${req.customerLocalRange} (${req.timezone || "UTC"})` : (req.appointmentAt ? `${fmtLocal(req.appointmentAt, req.timezone)} – ${fmtLocal(endOf(req.appointmentAt, req.durationMinutes ?? 30), req.timezone)} (${req.timezone || "UTC"})` : "—")} />
           </div>
 
           {parseCategories(req.categories).length > 0 && (
