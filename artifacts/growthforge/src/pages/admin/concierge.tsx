@@ -19,6 +19,18 @@ interface ConciergeRequest {
   adminNotes: string | null;
   acknowledgedAt: string | null;
   remindedAt: string | null;
+  reference: string | null;
+  plan: string | null;
+  durationMinutes: number | null;
+  email: string | null;
+  projectId: number | null;
+  website: string | null;
+  appointmentAt: string | null;
+  meetLink: string | null;
+  eventId: string | null;
+  confirmedAt: string | null;
+  completedAt: string | null;
+  cancelledReason: string | null;
   createdAt: string;
 }
 
@@ -177,8 +189,123 @@ function CalendarStatus() {
   );
 }
 
+const TAB_LIST = [
+  { id: "overview", label: "Overview" },
+  { id: "calendar", label: "Calendar" },
+  { id: "requests", label: "Requests" },
+  { id: "availability", label: "Availability" },
+  { id: "settings", label: "Settings" },
+] as const;
+type TabId = (typeof TAB_LIST)[number]["id"];
+
+interface Avail { adminTimezone: string; weekdays: string; startTime: string; endTime: string; bufferMinutes: number; minNoticeHours: number; maxAdvanceDays: number; maxPerDay: number; maxPerWeek: number; paused: boolean; vacationMode: boolean; pausedMessage: string; blockedDates: string; autoConfirm: boolean; }
+
+const WEEKDAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+
+function AvailabilityTab() {
+  const qc = useQueryClient();
+  const { data, isLoading } = useQuery({ queryKey: ["onboarding-availability"], queryFn: () => apiFetch<Avail>("/api/admin/onboarding/availability") });
+  const [form, setForm] = useState<Partial<Avail> | null>(null);
+  const [saved, setSaved] = useState(false);
+  const f = (form ?? data) as Avail | undefined;
+  const weekdays = (f?.weekdays ?? "2,3,4").split(",").map(Number);
+
+  const save = useMutation({
+    mutationFn: (body: Partial<Avail>) => apiFetch<{ ok: boolean }>("/api/admin/onboarding/availability", { method: "POST", body: JSON.stringify(body) }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["onboarding-availability"] }); setSaved(true); setTimeout(() => setSaved(false), 2000); },
+  });
+
+  if (isLoading || !f) return <div className="py-16 text-center text-white/30 text-sm">Loading availability…</div>;
+
+  const set = (k: keyof Avail, v: unknown) => setForm(prev => ({ ...(prev ?? data), [k]: v }));
+
+  return (
+    <div className="space-y-5">
+      <div className="grid md:grid-cols-2 gap-5">
+        <div className="rounded-2xl border border-white/8 p-5 space-y-4" style={{ background: "rgba(255,255,255,0.015)" }}>
+          <div className="font-bold text-sm text-white">Working hours</div>
+          <div className="space-y-2">
+            {WEEKDAYS.map((d, i) => {
+              const on = weekdays.includes(i);
+              return (
+                <label key={d} className="flex items-center gap-3 text-sm text-white/70">
+                  <input type="checkbox" checked={on} onChange={e => { const nw = e.target.checked ? [...new Set([...weekdays, i])].sort((a,b)=>a-b) : weekdays.filter(x=>x!==i); set("weekdays", nw.join(",")); }} className="accent-[#00E676]" />
+                  <span className={on ? "text-white" : "text-white/40"}>{d}</span>
+                </label>
+              );
+            })}
+          </div>
+          <div className="flex gap-3 pt-2">
+            <label className="flex-1"><span className="text-[11px] text-white/40">Start</span>
+              <input type="time" value={f.startTime} onChange={e => set("startTime", e.target.value)} className="mt-1 w-full px-3 py-2 rounded-lg text-sm text-white bg-white/5 border border-white/10" />
+            </label>
+            <label className="flex-1"><span className="text-[11px] text-white/40">End</span>
+              <input type="time" value={f.endTime} onChange={e => set("endTime", e.target.value)} className="mt-1 w-full px-3 py-2 rounded-lg text-sm text-white bg-white/5 border border-white/10" />
+            </label>
+          </div>
+          <label className="block"><span className="text-[11px] text-white/40">Buffer (minutes)</span>
+            <input type="number" value={f.bufferMinutes} onChange={e => set("bufferMinutes", Number(e.target.value))} className="mt-1 w-full px-3 py-2 rounded-lg text-sm text-white bg-white/5 border border-white/10" />
+          </label>
+        </div>
+
+        <div className="rounded-2xl border border-white/8 p-5 space-y-4" style={{ background: "rgba(255,255,255,0.015)" }}>
+          <div className="font-bold text-sm text-white">Limits & window</div>
+          {(["minNoticeHours","maxAdvanceDays","maxPerDay","maxPerWeek"] as const).map(k => (
+            <label key={k} className="block"><span className="text-[11px] text-white/40">{k === "minNoticeHours" ? "Minimum notice (hours)" : k === "maxAdvanceDays" ? "Booking window (days)" : k === "maxPerDay" ? "Max per day" : "Max per week"}</span>
+              <input type="number" value={f[k]} onChange={e => set(k, Number(e.target.value))} className="mt-1 w-full px-3 py-2 rounded-lg text-sm text-white bg-white/5 border border-white/10" />
+            </label>
+          ))}
+          <div className="flex flex-col gap-2 pt-1">
+            <label className="flex items-center gap-2 text-sm text-white/70"><input type="checkbox" checked={f.paused} onChange={e => set("paused", e.target.checked)} className="accent-[#00E676]" /> Pause bookings</label>
+            <label className="flex items-center gap-2 text-sm text-white/70"><input type="checkbox" checked={f.vacationMode} onChange={e => set("vacationMode", e.target.checked)} className="accent-[#00E676]" /> Vacation mode</label>
+            <label className="flex items-center gap-2 text-sm text-white/70"><input type="checkbox" checked={f.autoConfirm} onChange={e => set("autoConfirm", e.target.checked)} className="accent-[#00E676]" /> Automatic confirmation</label>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <button onClick={() => save.mutate(form ?? {})} disabled={save.isPending} className="px-4 py-2 rounded-lg text-sm font-bold bg-[#00E676] text-black disabled:opacity-50">{save.isPending ? "Saving…" : "Save settings"}</button>
+        <button onClick={() => { setForm(null); save.mutate({ adminTimezone: "America/Edmonton", weekdays: "2,3,4", startTime: "10:00", endTime: "14:00", bufferMinutes: 15, minNoticeHours: 24, maxAdvanceDays: 14, maxPerDay: 3, maxPerWeek: 9, paused: false, vacationMode: false, pausedMessage: "", blockedDates: "[]", autoConfirm: false }); }} className="px-4 py-2 rounded-lg text-sm font-semibold border border-white/15 text-white/60 hover:text-white">Restore defaults</button>
+        {saved && <span className="text-xs text-emerald-400 font-semibold">Saved ✓</span>}
+      </div>
+    </div>
+  );
+}
+
+function CalendarMonth({ requests }: { requests: ConciergeRequest[] }) {
+  const [cursor, setCursor] = useState(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); });
+  const year = cursor.getFullYear(), month = cursor.getMonth();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const firstDow = new Date(year, month, 1).getDay();
+  const byDay: Record<string, ConciergeRequest[]> = {};
+  for (const r of requests) if (r.appointmentAt) { const d = new Date(r.appointmentAt); if (d.getFullYear() === year && d.getMonth() === month) { const k = d.getDate(); (byDay[k] ??= []).push(r); } }
+  return (
+    <div className="rounded-2xl border border-white/8 p-5" style={{ background: "rgba(255,255,255,0.015)" }}>
+      <div className="flex items-center justify-between mb-4">
+        <button onClick={() => setCursor(new Date(year, month - 1, 1))} className="text-white/60 hover:text-white text-sm">‹</button>
+        <div className="text-white font-bold text-sm">{cursor.toLocaleString("en-US", { month: "long", year: "numeric" })}</div>
+        <div className="flex gap-2">
+          <button onClick={() => setCursor(new Date(new Date().getFullYear(), new Date().getMonth(), 1))} className="text-xs text-white/50 hover:text-white">Today</button>
+          <button onClick={() => setCursor(new Date(year, month + 1, 1))} className="text-white/60 hover:text-white text-sm">›</button>
+        </div>
+      </div>
+      <div className="grid grid-cols-7 gap-1 text-center text-[10px] text-white/40 mb-1">{[...Array(7)].map((_, i) => <div key={i}>{["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][i]}</div>)}</div>
+      <div className="grid grid-cols-7 gap-1">
+        {[...Array(firstDow)].map((_, i) => <div key={"b"+i} />)}
+        {[...Array(daysInMonth)].map((_, i) => { const day = i + 1; const apps = byDay[day] ?? []; return (
+          <div key={day} className="min-h-[52px] rounded-lg border border-white/5 p-1 text-left">
+            <div className="text-[10px] text-white/50">{day}</div>
+            {apps.slice(0, 2).map(a => <div key={a.id} className="mt-0.5 text-[8px] truncate px-1 py-0.5 rounded" style={{ background: STATUS_COLOR[a.status]?.split(" ")[0] ?? "bg-white/10" }}>{a.businessName || a.customerName || "…"}</div>)}
+          </div>
+        ); })}
+      </div>
+    </div>
+  );
+}
+
 export default function AdminConcierge() {
   const qc = useQueryClient();
+  const [tab, setTab] = useState<TabId>("overview");
   const { data, isLoading, isError } = useQuery({
     queryKey: ["concierge"],
     queryFn: () => apiFetch<{ requests: ConciergeRequest[]; notifications: { id: number; type: string }[] }>("/api/admin/concierge"),
@@ -206,25 +333,48 @@ export default function AdminConcierge() {
           </button>
         </div>
 
-        <CalendarStatus />
-
-        <div className="grid grid-cols-3 gap-4">
-          <div className="p-4 rounded-2xl border border-white/8"><div className="text-2xl font-black text-white">{active}</div><div className="text-xs text-white/40">Active requests</div></div>
-          <div className="p-4 rounded-2xl border border-white/8"><div className="text-2xl font-black text-white">{unread}</div><div className="text-xs text-white/40">Unread onboarding</div></div>
-          <div className="p-4 rounded-2xl border border-white/8"><div className="text-2xl font-black text-white">{requests.length}</div><div className="text-xs text-white/40">Total</div></div>
+        <div className="flex gap-1 border-b border-white/10 pb-3 overflow-x-auto">
+          {TAB_LIST.map(t => (
+            <button key={t.id} onClick={() => setTab(t.id)}
+              className={`px-4 py-2 rounded-lg text-sm font-semibold whitespace-nowrap ${tab === t.id ? "bg-white/10 text-white" : "text-white/40 hover:text-white"}`}>
+              {t.label}
+            </button>
+          ))}
         </div>
 
-        {isLoading && <div className="flex items-center justify-center py-16 gap-3"><Loader2 className="w-5 h-5 animate-spin text-white/30" /><span className="text-white/30 text-sm">Loading...</span></div>}
-        {isError && <div className="py-16 text-center text-white/40 text-sm">Failed to load concierge requests.</div>}
-        {!isLoading && !isError && requests.length === 0 && (
-          <div className="py-16 text-center rounded-2xl border border-white/8"><ConciergeBell className="w-12 h-12 text-white/10 mx-auto mb-3" /><div className="text-white/50 font-semibold">No onboarding requests yet</div><div className="text-white/30 text-sm mt-1">Growth & Agency onboarding requests will appear here.</div></div>
+        {tab === "overview" && (
+          <>
+            <CalendarStatus />
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="p-4 rounded-2xl border border-white/8"><div className="text-2xl font-black text-white">{requests.filter(r => r.appointmentAt && new Date(r.appointmentAt).toDateString() === new Date().toDateString() && r.status === "confirmed").length}</div><div className="text-xs text-white/40">Today's sessions</div></div>
+              <div className="p-4 rounded-2xl border border-white/8"><div className="text-2xl font-black text-white">{active}</div><div className="text-xs text-white/40">Active</div></div>
+              <div className="p-4 rounded-2xl border border-white/8"><div className="text-2xl font-black text-white">{requests.filter(r => r.status === "awaiting_confirmation").length}</div><div className="text-xs text-white/40">Pending confirmation</div></div>
+              <div className="p-4 rounded-2xl border border-white/8"><div className="text-2xl font-black text-white">{unread}</div><div className="text-xs text-white/40">Unread requests</div></div>
+            </div>
+            {requests.length === 0
+              ? <div className="py-16 text-center text-white/40 text-sm">No onboarding requests yet.</div>
+              : <RequestRow req={requests[0]} />}
+          </>
         )}
-        {!isLoading && !isError && requests.length > 0 && (
-          <div className="space-y-3">
-            <div className="flex items-center gap-2 text-xs text-white/30 px-1"><Clock className="h-3 w-3" /><span>New requests left unacknowledged for 24h are flagged overdue + auto-reminded.</span></div>
-            {requests.map(r => <RequestRow key={r.id} req={r} />)}
-          </div>
+
+        {tab === "calendar" && <CalendarMonth requests={requests} />}
+
+        {tab === "requests" && (
+          <>
+            {isLoading && <div className="flex items-center justify-center py-16 gap-3"><Loader2 className="w-5 h-5 animate-spin text-white/30" /><span className="text-white/30 text-sm">Loading...</span></div>}
+            {isError && <div className="py-16 text-center text-white/40 text-sm">Failed to load concierge requests.</div>}
+            {!isLoading && !isError && requests.length === 0 && (
+              <div className="py-16 text-center rounded-2xl border border-white/8"><ConciergeBell className="w-12 h-12 text-white/10 mx-auto mb-3" /><div className="text-white/50 font-semibold">No onboarding requests yet</div><div className="text-white/30 text-sm mt-1">Growth & Agency onboarding requests will appear here.</div></div>
+            )}
+            {!isLoading && !isError && requests.length > 0 && (
+              <div className="space-y-3">{requests.map(r => <RequestRow key={r.id} req={r} />)}</div>
+            )}
+          </>
         )}
+
+        {tab === "availability" && <AvailabilityTab />}
+
+        {tab === "settings" && <CalendarStatus />}
       </div>
     </AdminLayout>
   );
