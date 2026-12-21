@@ -3,6 +3,7 @@ import { eq, desc, and } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { videosTable, activityTable } from "@workspace/db";
 import { consumeQuota, getQuotaRemaining, releaseQuota } from "../lib/planLimits.js";
+import { checkVideoSeconds } from "../lib/videoWallet.js";
 import { TRIAL_MAX_VIDEO_BATCH } from "../lib/trialLimits.js";
 import { getGroundingContext } from "../lib/projectContext.js";
 import { generateVideoBlueprints, type VideoBlueprintResult } from "../lib/contentGenerators.js";
@@ -85,20 +86,34 @@ router.post("/projects/:id/videos", requireActiveSubscription, async (req, res):
     count = Math.min(count, TRIAL_MAX_VIDEO_BATCH);
   }
 
-  // Count-based quota: each video produced counts against the monthly limit.
-  // We first check remaining quota and silently cap the batch so a request for
-  // 9 videos on a 3-video plan produces 3 rather than failing outright.
+  // Commercial consumption rule: a video blueprint is billable against the
+  // included monthly `video_blueprints` allowance FIRST. When that monthly
+  // count is exhausted, the customer may still create blueprints against their
+  // video-seconds wallet (monthly remainder, then purchased balance) which is
+  // deducted at render time — without forcing a subscription upgrade.
   const remaining = await getQuotaRemaining(projectId, "video_blueprints");
+  let usingPurchasedCapacity = false;
   if (remaining <= 0) {
-    res.status(403).json({ error: "Monthly promotional video limit reached. Upgrade your plan to continue." });
-    return;
-  }
-  count = Math.min(count, isFinite(remaining) ? remaining : count);
-
-  const quota = await consumeQuota(projectId, "video_blueprints", count);
-  if (!quota.allowed) {
-    res.status(403).json({ error: quota.message });
-    return;
+    const userId = req.project!.ownerId!;
+    const check = await checkVideoSeconds(userId, req.project!.plan, count * 15);
+    if (!check.allowed) {
+      res.status(403).json({
+        error: "Monthly promotional video limit reached.",
+        message: check.message ?? "Add video time to continue creating videos.",
+        canPurchase: true,
+      });
+      return;
+    }
+    // Cap the batch to the seconds capacity actually available (15s per video).
+    count = Math.min(count, Math.max(1, Math.floor(check.balance.totalRemaining / 15)));
+    usingPurchasedCapacity = true;
+  } else {
+    count = Math.min(count, isFinite(remaining) ? remaining : count);
+    const quota = await consumeQuota(projectId, "video_blueprints", count);
+    if (!quota.allowed) {
+      res.status(403).json({ error: quota.message });
+      return;
+    }
   }
 
   let videoResults: VideoBlueprintResult[];
@@ -107,7 +122,10 @@ router.post("/projects/:id/videos", requireActiveSubscription, async (req, res):
   } catch (err) {
     // Restore the reserved quota so a failed generation never permanently
     // consumes blueprint allowance (idempotent: releaseQuota floors at 0).
-    await releaseQuota(projectId, "video_blueprints", count).catch((relErr) => req.log.error({ err: relErr }, "Failed to release video blueprint quota"));
+    // Purchased-capacity runs did not consume blueprint quota, so skip release.
+    if (!usingPurchasedCapacity) {
+      await releaseQuota(projectId, "video_blueprints", count).catch((relErr) => req.log.error({ err: relErr }, "Failed to release video blueprint quota"));
+    }
     req.log.error({ err }, "Video blueprint generation failed");
     res.status(502).json({ error: "Failed to generate video blueprints" });
     return;

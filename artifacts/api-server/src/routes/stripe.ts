@@ -6,7 +6,7 @@ import { getUncachableStripeClient } from "../stripeClient.js";
 import { requireUserId } from "../lib/authz.js";
 import { getAuth } from "../lib/supabaseAuth.js";
 import { db } from "@workspace/db";
-import { usersTable } from "@workspace/db";
+import { usersTable, videoSecondLogsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { getBundleBySeconds, CREDIT_BUNDLES } from "../lib/videoConfig.js";
@@ -161,7 +161,7 @@ router.post("/stripe/checkout/video-credits", async (req, res) => {
   const userId = requireUserId(req, res);
   if (!userId) return;
 
-  const { seconds } = req.body as { seconds?: number };
+  const { seconds, projectId } = req.body as { seconds?: number; projectId?: number };
   if (!seconds) {
     res.status(400).json({ error: "seconds is required", availableBundles: CREDIT_BUNDLES });
     return;
@@ -226,13 +226,14 @@ router.post("/stripe/checkout/video-credits", async (req, res) => {
       mode:                 "payment",
       line_items:           [lineItem],
       metadata: {
-        type:    "video_seconds",
+        type:      "video_seconds",
         userId,
-        seconds: String(bundle.seconds),
-        plan:    user.plan ?? "trial",
+        seconds:   String(bundle.seconds),
+        plan:      user.plan ?? "trial",
+        projectId: projectId ? String(projectId) : "",
       },
-      success_url: `${base}/videos?credits=success&seconds=${bundle.seconds}`,
-      cancel_url:  `${base}/videos?credits=cancelled`,
+      success_url: `${base}${projectId ? `/projects/${projectId}` : ""}/videos?credits=success&seconds=${bundle.seconds}&session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url:  `${base}${projectId ? `/projects/${projectId}` : ""}/videos?credits=cancelled`,
     });
 
     res.json({ url: session.url });
@@ -292,6 +293,48 @@ router.get("/stripe/subscription", async (req, res) => {
   } catch (err) {
     logger.error({ err }, "GET /stripe/subscription failed");
     res.status(500).json({ error: "Failed to get subscription" });
+  }
+});
+
+/**
+ * GET /stripe/checkout/video-credits/verify?session_id=...
+ * Server-verified purchase reconciliation. Never trusts browser URL params for
+ * fulfillment: confirms the session belongs to the caller, is paid, and that the
+ * webhook has already credited the wallet (idempotent ledger lookup).
+ */
+router.get("/stripe/checkout/video-credits/verify", async (req, res) => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+
+  const sessionId = (req.query.session_id as string | undefined)?.trim();
+  if (!sessionId || !sessionId.startsWith("cs_")) {
+    res.status(400).json({ error: "session_id is required" });
+    return;
+  }
+
+  try {
+    const stripe = getUncachableStripeClient();
+    const session = await stripe.checkout.sessions.retrieve(sessionId);
+
+    if (session.metadata?.userId && session.metadata.userId !== userId) {
+      res.status(403).json({ error: "This checkout session belongs to another account." });
+      return;
+    }
+
+    const paid = session.payment_status === "paid";
+    const [log] = await db.select().from(videoSecondLogsTable)
+      .where(eq(videoSecondLogsTable.stripeSessionId, sessionId));
+
+    res.json({
+      paid,
+      fulfilled: paid && !!log,
+      creditedSeconds: log ? Math.max(0, log.secondsChanged) : 0,
+      amountPaidUsd: log?.amountPaidUsd ?? null,
+      type: session.metadata?.type ?? null,
+    });
+  } catch (err) {
+    logger.error({ err, sessionId }, "GET /stripe/checkout/video-credits/verify failed");
+    res.status(500).json({ error: "Failed to verify checkout session" });
   }
 });
 

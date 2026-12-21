@@ -19,6 +19,27 @@ export type VideoWalletBalance = {
   lastResetAt: Date;
 };
 
+/**
+ * Commercial video-capacity consumption rule (mirrored by the blueprint route):
+ * 1. Included monthly `video_blueprints` allowance is consumed FIRST.
+ * 2. When that count is exhausted, generation falls back to the video-seconds
+ *    wallet (monthly remainder then purchased balance) at 15s per video.
+ * This is pure/deterministic so it can be tested in isolation.
+ */
+export function planVideoCapacity(
+  remainingBlueprints: number,
+  totalRemainingSeconds: number,
+  requestedCount: number,
+): { usingPurchasedCapacity: boolean; allowedCount: number; allowed: boolean } {
+  if (remainingBlueprints > 0) {
+    const allowedCount = Math.max(1, Math.min(requestedCount, Math.max(0, Math.floor(remainingBlueprints))));
+    return { usingPurchasedCapacity: false, allowedCount, allowed: true };
+  }
+  const maxBySeconds = Math.floor(totalRemainingSeconds / 15);
+  if (maxBySeconds < 1) return { usingPurchasedCapacity: true, allowedCount: 0, allowed: false };
+  return { usingPurchasedCapacity: true, allowedCount: Math.min(requestedCount, maxBySeconds), allowed: true };
+}
+
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
 export function needsMonthlyReset(lastResetAt: Date, now: Date = new Date()): boolean {

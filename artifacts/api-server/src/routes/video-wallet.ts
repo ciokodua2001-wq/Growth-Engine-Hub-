@@ -18,7 +18,13 @@ router.get("/video-wallet", async (req, res) => {
 
   try {
     const [user] = await db
-      .select({ plan: usersTable.plan })
+      .select({
+        plan: usersTable.plan,
+        subscriptionPeriodStart: usersTable.subscriptionPeriodStart,
+        subscriptionPeriodEnd: usersTable.subscriptionPeriodEnd,
+        cancelAtPeriodEnd: usersTable.cancelAtPeriodEnd,
+        subscriptionStatus: usersTable.subscriptionStatus,
+      })
       .from(usersTable)
       .where(eq(usersTable.id, userId));
 
@@ -37,6 +43,14 @@ router.get("/video-wallet", async (req, res) => {
       pctMonthlyLeft: pctLeft,
       bundles: CREDIT_BUNDLES,
       retailPricePerSecond: parseFloat(config.retail_price_per_second_usd ?? "0.2222"),
+      subscription: user
+        ? {
+            periodStart: user.subscriptionPeriodStart,
+            periodEnd: user.subscriptionPeriodEnd,
+            cancelAtPeriodEnd: user.cancelAtPeriodEnd,
+            status: user.subscriptionStatus,
+          }
+        : null,
     });
   } catch (err) {
     req.log.error({ err }, "GET /video-wallet failed");

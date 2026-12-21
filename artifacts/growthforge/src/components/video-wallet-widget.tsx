@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useParams } from "wouter";
 import { Zap, Plus, AlertTriangle, Clock, ShoppingBag, ChevronDown, ChevronUp, History } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
@@ -26,12 +27,20 @@ interface CreditBundle {
   highlight?: "recommended" | "best-value";
 }
 
+interface SubscriptionInfo {
+  periodStart: string | null;
+  periodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+  status: string;
+}
+
 interface WalletData {
   balance: VideoWalletBalance;
   lowMonthlyBalance: boolean;
   pctMonthlyLeft: number;
   bundles: CreditBundle[];
   retailPricePerSecond: number;
+  subscription?: SubscriptionInfo | null;
 }
 
 interface WalletLog {
@@ -72,7 +81,7 @@ function Bar({ pct, low }: { pct: number; low: boolean }) {
   );
 }
 
-function PurchaseModal({ bundles, onClose }: { bundles: CreditBundle[]; onClose: () => void }) {
+function PurchaseModal({ bundles, onClose, projectId }: { bundles: CreditBundle[]; onClose: () => void; projectId?: number }) {
   const [selected, setSelected] = useState<number | null>(null);
   const [loading, setLoading]   = useState(false);
   const [err, setErr]           = useState("");
@@ -88,7 +97,7 @@ function PurchaseModal({ bundles, onClose }: { bundles: CreditBundle[]; onClose:
         method:      "POST",
         credentials: "include",
         headers:     { "Content-Type": "application/json" },
-        body:        JSON.stringify({ seconds: selected }),
+        body:        JSON.stringify({ seconds: selected, projectId }),
       });
       if (!res.ok) {
         const j = await res.json().catch(() => ({})) as { error?: string };
@@ -190,11 +199,13 @@ function PurchaseModal({ bundles, onClose }: { bundles: CreditBundle[]; onClose:
   );
 }
 
-export default function VideoWalletWidget({ compact = false }: { compact?: boolean }) {
+export default function VideoWalletWidget({ compact = false, projectId }: { compact?: boolean; projectId?: number }) {
   const [showPurchase, setShowPurchase] = useState(false);
   const [expanded, setExpanded]         = useState(false);
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const params = useParams<{ projectId?: string }>();
+  const resolvedProjectId = projectId ?? (params.projectId ? parseInt(params.projectId, 10) : undefined);
 
   const { data, isLoading, error } = useQuery<WalletData>({
     queryKey: ["/api/video-wallet"],
@@ -217,24 +228,61 @@ export default function VideoWalletWidget({ compact = false }: { compact?: boole
     staleTime: 30_000,
   });
 
-  // Handle Stripe Checkout return (success / cancelled) and refresh balances.
+  // Handle Stripe Checkout return. Success is never announced from URL params
+  // alone: we poll the server-verified reconcile endpoint until the webhook
+  // has actually credited the wallet (bounded retries), then refresh balances.
   useEffect(() => {
     const sp = new URLSearchParams(window.location.search);
     const credits = sp.get("credits");
-    if (credits === "success") {
-      const secs = sp.get("seconds");
-      toast({ title: "Payment successful", description: secs ? `${fmtSec(Number(secs))} of video time added.` : "Video time added." });
-      queryClient.invalidateQueries({ queryKey: ["/api/video-wallet"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/video-wallet/logs"] });
-    } else if (credits === "cancelled") {
-      toast({ title: "Checkout cancelled", description: "No payment was taken." });
-    }
+    const sessionId = sp.get("session_id");
+    const seconds = sp.get("seconds");
+
     if (credits) {
       const u = new URL(window.location.href);
       u.searchParams.delete("credits");
       u.searchParams.delete("seconds");
+      u.searchParams.delete("session_id");
       window.history.replaceState({}, "", u.pathname + u.search);
     }
+
+    if (credits === "cancelled") {
+      toast({ title: "Checkout cancelled", description: "No payment was taken." });
+      return;
+    }
+    if (credits !== "success") return;
+
+    if (!sessionId) {
+      toast({ title: "Payment successful", description: seconds ? `${fmtSec(Number(seconds))} of video time added.` : "Video time added." });
+      queryClient.invalidateQueries({ queryKey: ["/api/video-wallet"] });
+      return;
+    }
+
+    let attempts = 0;
+    const maxAttempts = 10;
+    toast({ title: "Confirming payment", description: "Verifying your purchase…" });
+    const poll = setInterval(async () => {
+      attempts += 1;
+      try {
+        const r = await fetch(`/api/stripe/checkout/video-credits/verify?session_id=${encodeURIComponent(sessionId)}`, { credentials: "include" });
+        if (r.ok) {
+          const v = await r.json() as { paid?: boolean; fulfilled?: boolean; creditedSeconds?: number };
+          if (v.fulfilled) {
+            clearInterval(poll);
+            toast({ title: "Payment confirmed", description: `${fmtSec(v.creditedSeconds ?? 0)} of video time added.` });
+            queryClient.invalidateQueries({ queryKey: ["/api/video-wallet"] });
+            queryClient.invalidateQueries({ queryKey: ["/api/video-wallet/logs"] });
+            return;
+          }
+        }
+      } catch {
+        /* transient */
+      }
+      if (attempts >= maxAttempts) {
+        clearInterval(poll);
+        toast({ title: "Payment processing", description: "Your payment is being confirmed. Your balance will update shortly." });
+      }
+    }, 2000);
+    return () => clearInterval(poll);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -245,10 +293,11 @@ export default function VideoWalletWidget({ compact = false }: { compact?: boole
   const hasPurchased   = balance.purchasedSecondsRemaining > 0;
   const estRemainingVideos = Math.floor(totalRemaining / 15);
 
-  // Authoritative renewal: billing period start + one month when available.
-  const renewsAt = balance.billingPeriodStart
-    ? new Date(new Date(balance.billingPeriodStart).getTime() + 30 * 24 * 60 * 60 * 1000)
-    : null;
+  // Authoritative renewal/expiration from subscription fields (never invented).
+  const sub = data.subscription;
+  const periodEnd = sub?.periodEnd ? new Date(sub.periodEnd) : null;
+  const cancelScheduled = !!sub?.cancelAtPeriodEnd;
+  const renewsAt = periodEnd;
 
   const purchases = (logs ?? []).filter((l) => l.type === "purchased_credit").slice(0, 5);
 
@@ -268,7 +317,7 @@ export default function VideoWalletWidget({ compact = false }: { compact?: boole
           {fmtSec(totalRemaining)} left
           {lowMonthlyBalance && <AlertTriangle className="w-3 h-3" />}
         </button>
-        {showPurchase && <PurchaseModal bundles={bundles} onClose={() => setShowPurchase(false)} />}
+        {showPurchase && <PurchaseModal bundles={bundles} projectId={resolvedProjectId} onClose={() => setShowPurchase(false)} />}
       </>
     );
   }
@@ -344,7 +393,7 @@ export default function VideoWalletWidget({ compact = false }: { compact?: boole
               <span className="text-white/50">~{estRemainingVideos} × 15s videos</span>
             </div>
             <div className="flex justify-between">
-              <span>Renews</span>
+              <span>{cancelScheduled ? "Expires" : "Renews"}</span>
               <span className="text-white/50">{renewsAt ? fmtDate(renewsAt.toISOString()) : "On billing period"}</span>
             </div>
             <div className="flex justify-between">
@@ -380,7 +429,7 @@ export default function VideoWalletWidget({ compact = false }: { compact?: boole
         </button>
       </div>
 
-      {showPurchase && <PurchaseModal bundles={bundles} onClose={() => setShowPurchase(false)} />}
+      {showPurchase && <PurchaseModal bundles={bundles} projectId={resolvedProjectId} onClose={() => setShowPurchase(false)} />}
     </>
   );
 }
