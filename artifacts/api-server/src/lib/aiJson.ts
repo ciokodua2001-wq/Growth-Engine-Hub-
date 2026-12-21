@@ -1,4 +1,5 @@
 import { deductPlatformCredits } from "./platformCredits.js";
+import { reserveTrialTextSpend, reconcileTrialTextSpend, releaseTrialTextSpend } from "./trialBudget.js";
 import { getLocaleProfile, injectCulturalNuance } from "./localization.js";
 import { callGeminiRaw, callQwenRaw, callWavespeedRaw, isProviderOutageError, type RawTextCall } from "./textProviders.js";
 import {
@@ -108,6 +109,7 @@ async function callTextModel<T>(params: {
   tier: QwenTextTier;
   provider?: TextProvider;
   plan?: string | null;
+  userId?: string | null;
   geminiModel: string;
   geminiCostPerInputToken: number;
   geminiCostPerOutputToken: number;
@@ -142,6 +144,7 @@ export async function runTextModel<T>(params: {
   tier: QwenTextTier;
   provider?: TextProvider;
   plan?: string | null;
+  userId?: string | null;
   geminiModel: string;
   geminiCostPerInputToken: number;
   geminiCostPerOutputToken: number;
@@ -189,6 +192,49 @@ export async function runTextModel<T>(params: {
     thinkingLevel: params.thinkingLevel,
   };
 
+  // ── Transactional trial expenditure enforcement ──────────────────────────
+  // For trial accounts, reserve an upper-bound cost estimate BEFORE any
+  // provider execution and reconcile the actual cost afterward (or release the
+  // reservation if the call fails). This is what makes the $0.14 ceiling a hard
+  // guarantee rather than an after-the-fact audit.
+  const isTrial = plan === "trial";
+  let trialReservedUsd = 0;
+  if (isTrial) {
+    if (!params.userId) {
+      throw new Error("Trial text generation requires an authenticated account.");
+    }
+    const wsRates = getWavespeedCostRates();
+    const maxTokens = params.maxTokens ?? 8192;
+    trialReservedUsd = maxTokens * (wsRates.costPerInputToken + wsRates.costPerOutputToken);
+    await reserveTrialTextSpend(params.userId, trialReservedUsd);
+  }
+
+  try {
+    const outcome = await runTextModelInner<T>(params, chain, transportParams);
+    if (isTrial && params.userId) {
+      await reconcileTrialTextSpend(params.userId, trialReservedUsd, outcome.costUsd).catch(() => {});
+    }
+    return outcome;
+  } catch (err) {
+    if (isTrial && params.userId && trialReservedUsd > 0) {
+      await releaseTrialTextSpend(params.userId, trialReservedUsd).catch(() => {});
+    }
+    throw err;
+  }
+}
+
+async function runTextModelInner<T>(
+  params: {
+    tier: QwenTextTier;
+    geminiModel: string;
+    geminiCostPerInputToken: number;
+    geminiCostPerOutputToken: number;
+    maxTokens?: number;
+    label?: string;
+  },
+  chain: TextProvider[],
+  transportParams: { system: string; prompt: string; maxTokens?: number; thinkingLevel: "minimal" | "low" | "medium" | "high" },
+): Promise<TextModelOutcome<T>> {
   const attempt = async (provider: TextProvider): Promise<RawTextCall> => {
     if (provider === "wavespeed") {
       const readiness = checkTextProviderReadiness("wavespeed");
@@ -314,6 +360,7 @@ export async function generateJson<T>(params: {
   locale?: string;
   plan?: string | null;
   provider?: TextProvider;
+  userId?: string | null;
 }): Promise<T> {
   return callTextModel<T>({
     tier: "quality",
@@ -337,6 +384,7 @@ export async function generateJsonFast<T>(params: {
   label?: string;
   plan?: string | null;
   provider?: TextProvider;
+  userId?: string | null;
 }): Promise<T> {
   return callTextModel<T>({
     tier: "fast",
