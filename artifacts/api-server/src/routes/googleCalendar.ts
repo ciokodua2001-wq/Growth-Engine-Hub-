@@ -46,13 +46,14 @@ router.get("/admin/google-calendar/authorize", requireAdmin, async (req, res): P
   if (existing) {
     await db.update(googleCalendarConnectionsTable).set({
       status: "connecting",
+      lastError: null,
       pendingState: hashState(state),
       pendingStateExpiresAt: new Date(Date.now() + 10 * 60 * 1000),
       pendingStateActorId: adminId,
     }).where(eq(googleCalendarConnectionsTable.id, existing.id));
   } else {
     await db.insert(googleCalendarConnectionsTable).values({
-      googleEmail: "", status: "connecting",
+      googleEmail: "", status: "connecting", lastError: null,
       pendingState: hashState(state),
       pendingStateExpiresAt: new Date(Date.now() + 10 * 60 * 1000),
       pendingStateActorId: adminId,
