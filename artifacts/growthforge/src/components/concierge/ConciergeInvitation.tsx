@@ -79,8 +79,9 @@ export default function ConciergeInvitation() {
     queryFn: () => apiFetch<Project[]>("/api/projects"),
     enabled: eligible && open,
   });
+  useEffect(() => { setSelectedSlot(""); setSelectedSlotLabel(""); }, [tz]);
   const { data: slotData, isFetching: slotsLoading, error: slotsErr } = useQuery({
-    queryKey: ["avail", selectedDate, duration],
+    queryKey: ["avail", selectedDate, duration, tz],
     queryFn: () => apiFetch<{ slots: { start: string; end: string; localTime: string; customerLocalTime: string }[]; reason?: string }>(`/api/concierge/availability?date=${selectedDate}&durationMinutes=${duration}&timezone=${encodeURIComponent(tz)}`),
     enabled: eligible && open && step === 2 && !!selectedDate,
   });
@@ -304,8 +305,13 @@ export default function ConciergeInvitation() {
                 {step === 4 && result && (
                   <div className="text-center py-4">
                     <div className="mx-auto w-12 h-12 rounded-full flex items-center justify-center mb-3" style={{ background: "rgba(0,230,118,0.15)" }}><Check className="h-6 w-6" style={{ color: "#00E676" }} /></div>
-                    <div className="font-bold text-white">{result.status === "confirmed" ? "Appointment confirmed" : "Booking request received"}</div>
-                    <p className="text-xs text-white/50 mt-1">{result.localRange ?? (result.appointmentAt ? fmtTz(result.appointmentAt, tz) : "We'll reach out to schedule.")}</p>
+                    <div className="font-bold text-white">{{ confirmed: "Appointment confirmed", awaiting_confirmation: "Booking request received", action_required: "Scheduling pending", reschedule_requested: "New time proposed", cancelled: "Appointment cancelled", completed: "Session complete" }[result.status] ?? "Booking request received"}</div>
+                    <p className="text-xs text-white/50 mt-1">
+                      {result.status === "awaiting_confirmation" && `${result.localRange ?? (result.appointmentAt ? fmtTz(result.appointmentAt, tz) : "")} · awaiting confirmation`.trim()}
+                      {result.status === "action_required" && "We're finalising a time for you — we'll be in touch with next steps."}
+                      {result.status === "confirmed" && (result.localRange ?? (result.appointmentAt ? fmtTz(result.appointmentAt, tz) : ""))}
+                      {!["awaiting_confirmation", "action_required", "confirmed"].includes(result.status) && (result.localRange ?? (result.appointmentAt ? fmtTz(result.appointmentAt, tz) : "We'll reach out to schedule."))}
+                    </p>
                     {result.meetLink && <a href={result.meetLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 mt-3 text-[#00E676] font-semibold text-sm"><Video className="h-4 w-4" /> Join Google Meet</a>}
                     <div className="mt-4"><button onClick={() => { setOpen(false); setStep(1); }} className="px-4 py-2 rounded-lg text-xs font-semibold border border-white/15 text-white/70 hover:text-white">Close</button></div>
                   </div>

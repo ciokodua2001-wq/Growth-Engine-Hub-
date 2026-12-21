@@ -232,6 +232,7 @@ router.post("/concierge/request", async (req, res): Promise<void> => {
       } catch (err) {
         // Never confirm without a valid Meet link; surface for admin intervention.
         await db.update(conciergeRequestsTable).set({ status: "action_required", adminNotes: `[Auto-confirm failed: ${(err as Error).message}]` }).where(eq(conciergeRequestsTable.id, request.id));
+        request.status = "action_required"; // return the actual persisted status to the customer
       }
     }
   }
