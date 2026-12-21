@@ -167,6 +167,11 @@ export async function runTextModel<T>(params: {
   };
 
   const attempt = async (provider: TextProvider): Promise<RawTextCall> => {
+    if (provider === "wavespeed") {
+      const readiness = checkTextProviderReadiness("wavespeed");
+      if (!readiness.ok) throw new Error(readiness.reason ?? "Trial text provider is not configured");
+      return callWavespeedRaw(transportParams);
+    }
     if (provider !== "qwen") return callGeminiRaw(params.geminiModel, transportParams);
     const readiness = checkTextProviderReadiness("qwen");
     if (!readiness.ok) throw new Error(readiness.reason ?? "Qwen text provider is not configured");

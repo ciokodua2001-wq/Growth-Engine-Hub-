@@ -14,6 +14,9 @@ import {
   getQwenAudioModel,
   getQwenTextModel,
   getQwenTimeoutMs,
+  getWavespeedApiKey,
+  getWavespeedBaseUrl,
+  getWavespeedTextModel,
   type QwenTextTier,
 } from "./textProviderConfig.js";
 import type { TextProvider } from "./textProviderConfig.js";
@@ -230,6 +233,54 @@ export async function callQwenRaw(
   const completion = parseQwenChatResponse(response.payload);
   return {
     provider: "qwen",
+    model,
+    text: completion.text,
+    inputTokens: completion.inputTokens,
+    outputTokens: completion.outputTokens,
+    truncatedAtTokenLimit: completion.finishReason === "length",
+    latencyMs: Date.now() - started,
+  };
+}
+
+/**
+ * WaveSpeed — OpenAI-compatible transport (same request/response path as Qwen),
+ * used for free-trial text generation. Fail-closed: no credential throws a
+ * friendly error rather than silently falling back to a paid production model.
+ */
+export async function callWavespeedRaw(
+  params: RawTextCallParams,
+): Promise<RawTextCall> {
+  const apiKey = getWavespeedApiKey();
+  if (!apiKey) {
+    throw new Error(
+      "Trial text provider (WaveSpeed) is not configured - set WAVESPEED_API_KEY. " +
+        "Please try again shortly.",
+    );
+  }
+  const model = getWavespeedTextModel();
+  const url = `${getWavespeedBaseUrl()}${QWEN_CHAT_COMPLETIONS_PATH}`;
+  const started = Date.now();
+
+  const body = buildQwenChatRequest({
+    model,
+    system: params.system,
+    prompt: params.prompt,
+    maxTokens: params.maxTokens ?? 8192,
+    jsonMode: params.jsonMode !== false,
+    thinking: false,
+  });
+
+  const response = await postQwenChat(url, apiKey, body);
+  if (!response.ok) {
+    // Friendly, retry-safe message for a trial outage - no provider failover.
+    throw new Error(
+      `Trial text service is temporarily unavailable (${response.status}). Please try again shortly.`,
+    );
+  }
+
+  const completion = parseQwenChatResponse(response.payload);
+  return {
+    provider: "wavespeed",
     model,
     text: completion.text,
     inputTokens: completion.inputTokens,

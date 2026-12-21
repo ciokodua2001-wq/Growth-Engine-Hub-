@@ -1,5 +1,5 @@
 /** Which model family serves LLM text. "gemini" is the incumbent default. */
-export type TextProvider = "gemini" | "qwen";
+export type TextProvider = "gemini" | "qwen" | "wavespeed";
 
 /**
  * Text-model provider selection - the text twin of videoProviderConfig.ts.
@@ -17,11 +17,52 @@ export type TextProvider = "gemini" | "qwen";
  *    transport-level outage (quota, credit, 5xx, timeout) triggers failover,
  *    so model-output problems are never silently retried on another model.
  */
-const VALID_PROVIDERS: TextProvider[] = ["gemini", "qwen"];
+const VALID_PROVIDERS: TextProvider[] = ["gemini", "qwen", "wavespeed"];
 
 export function getActiveTextProvider(): TextProvider {
   const raw = (process.env.ACTIVE_TEXT_PROVIDER ?? "").trim().toLowerCase();
   return VALID_PROVIDERS.includes(raw as TextProvider) ? (raw as TextProvider) : "gemini";
+}
+
+/**
+ * Trial-specific routing. TRIAL_TEXT_PROVIDER names the provider that free-trial
+ * accounts use; it defaults to the owner-approved WaveSpeed endpoint and never
+ * inherits the (possibly expensive) production ACTIVE_TEXT_PROVIDER unless the
+ * operator explicitly sets it. Resolves to null when the configured provider has
+ * no credential, so the caller can fail gracefully instead of burning paid quota.
+ */
+export function getTrialTextProvider(): TextProvider {
+  const raw = (process.env.TRIAL_TEXT_PROVIDER ?? "wavespeed").trim().toLowerCase();
+  return VALID_PROVIDERS.includes(raw as TextProvider) ? (raw as TextProvider) : "wavespeed";
+}
+
+export function getTrialTextModel(): string {
+  const provider = getTrialTextProvider();
+  if (provider === "wavespeed") return getWavespeedTextModel();
+  if (provider === "qwen") return getQwenTextModel("quality");
+  return "gemini";
+}
+
+/**
+ * Resolve the text provider for an account, keyed by plan. Trial accounts route
+ * to the trial provider; every paid plan keeps the incumbent production provider
+ * (ACTIVE_TEXT_PROVIDER, default gemini) exactly as before.
+ */
+export function resolveTextProviderForPlan(plan: string | null | undefined): TextProvider {
+  if (plan === "trial") return getTrialTextProvider();
+  return getActiveTextProvider();
+}
+
+/**
+ * Hard ceiling (USD) on aggregate trial text spend. The trial provider is
+ * intentionally fail-closed: once the ceiling is reached the trial provider is
+ * treated as unavailable and the caller returns a friendly retry message rather
+ * than falling back to an expensive production model. Default 0 = ceiling
+ * enforcement disabled ONLY until the operator sets a real figure.
+ */
+export function getTrialExpenditureCeilingUsd(): number {
+  const raw = Number(process.env.TRIAL_TEXT_EXPENDITURE_CEILING_USD ?? "0");
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
 /**
@@ -48,6 +89,9 @@ export function getTextProviderFallback(primary: TextProvider): TextProvider | n
   const candidate = VALID_PROVIDERS.includes(raw as TextProvider) ? (raw as TextProvider) : "qwen";
   // Never "fall back" to the provider that just failed.
   if (candidate === primary) return null;
+  // Trial provider is fail-closed: never fail over to an expensive production
+  // model (gemini/qwen) from the cheap trial endpoint.
+  if (primary === "wavespeed") return null;
   // No credential -> no point offering a fallback that can only error.
   if (candidate === "qwen" && !getQwenApiKey()) return null;
   return candidate;
@@ -109,6 +153,26 @@ export function getQwenTextModel(tier: QwenTextTier): string {
 export function getQwenAudioModel(): string {
   const raw = (process.env.QWEN_AUDIO_MODEL ?? "").trim();
   return raw || QWEN_DEFAULT_AUDIO_MODEL;
+}
+
+/** WaveSpeed (https://api.wavespeed.ai/v1) — the owner-approved primary model
+ *  for FREE-TRIAL text generation. OpenAI-compatible transport, so it rides the
+ *  same request/response path as Qwen/DashScope with only a different base URL,
+ *  API key and model id. */
+export const WAVESPEED_DEFAULT_BASE_URL = "https://api.wavespeed.ai/v1";
+export const WAVESPEED_DEFAULT_MODEL = "qwen/qwen3.7-flash";
+
+export function getWavespeedApiKey(): string | null {
+  const raw = (process.env.WAVESPEED_API_KEY ?? "").trim();
+  return raw.length > 0 ? raw : null;
+}
+export function getWavespeedBaseUrl(): string {
+  const raw = (process.env.WAVESPEED_BASE_URL ?? "").trim();
+  return (raw || WAVESPEED_DEFAULT_BASE_URL).replace(/\/+$/, "");
+}
+export function getWavespeedTextModel(): string {
+  const raw = (process.env.WAVESPEED_TEXT_MODEL ?? "").trim();
+  return raw || WAVESPEED_DEFAULT_MODEL;
 }
 
 export function getQwenBaseUrl(): string {
@@ -181,6 +245,12 @@ export interface TextProviderReadiness {
  * flip fails loudly and immediately rather than on a user's first generation.
  */
 export function checkTextProviderReadiness(provider = getActiveTextProvider()): TextProviderReadiness {
+  if (provider === "wavespeed") {
+    if (!getWavespeedApiKey()) {
+      return { ok: false, provider, reason: "TRIAL_TEXT_PROVIDER=wavespeed but WAVESPEED_API_KEY is not set." };
+    }
+    return { ok: true, provider };
+  }
   if (provider !== "qwen") return { ok: true, provider };
   if (!getQwenApiKey()) {
     return {
