@@ -8,6 +8,7 @@ import {
   getQwenCostRates,
   getWavespeedCostRates,
   getTextProviderChain,
+  getTrialTextProvider,
   resolveTextProviderChainForPlan,
   type QwenTextTier,
   type TextProvider,
@@ -162,11 +163,25 @@ export async function runTextModel<T>(params: {
   // An explicit provider pins the call (no failover): the benchmark must know
   // which model answered, and a comparison where one vendor silently covered
   // for the other would be measuring nothing.
-  const chain = params.provider
-    ? [params.provider]
-    : params.plan != null
-      ? resolveTextProviderChainForPlan(params.plan)
-      : getTextProviderChain();
+  // Authoritative account-specific routing:
+  //  - trial            -> WaveSpeed only (never Gemini), ignores any explicit override
+  //  - known paid plan  -> Gemini (until benchmark approval) + its configured fallback
+  //  - unknown plan     -> fail closed (no entitlement, no provider spend)
+  //  - plan absent      -> legacy global chain (call sites not yet threaded)
+  const KNOWN_PAID_PLANS = new Set(["starter", "get-going", "growth", "agency"]);
+  const plan = params.plan;
+  let chain: TextProvider[];
+  if (plan === "trial") {
+    chain = [getTrialTextProvider()];
+  } else if (plan != null && !KNOWN_PAID_PLANS.has(plan)) {
+    throw new Error("Account entitlement could not be resolved for text generation.");
+  } else if (params.provider && plan == null) {
+    chain = [params.provider];
+  } else if (plan != null) {
+    chain = resolveTextProviderChainForPlan(plan);
+  } else {
+    chain = getTextProviderChain();
+  }
   const transportParams = {
     system: enrichedSystem,
     prompt: params.prompt,
@@ -297,6 +312,8 @@ export async function generateJson<T>(params: {
   thinkingLevel?: "minimal" | "low" | "medium" | "high";
   label?: string;
   locale?: string;
+  plan?: string | null;
+  provider?: TextProvider;
 }): Promise<T> {
   return callTextModel<T>({
     tier: "quality",
@@ -318,6 +335,8 @@ export async function generateJsonFast<T>(params: {
   maxTokens?: number;
   thinkingLevel?: "minimal" | "low" | "medium" | "high";
   label?: string;
+  plan?: string | null;
+  provider?: TextProvider;
 }): Promise<T> {
   return callTextModel<T>({
     tier: "fast",
