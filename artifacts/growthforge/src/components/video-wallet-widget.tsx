@@ -1,6 +1,7 @@
-import { useState } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { Zap, Plus, AlertTriangle, Clock, ShoppingBag, ChevronDown, ChevronUp } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Zap, Plus, AlertTriangle, Clock, ShoppingBag, ChevronDown, ChevronUp, History } from "lucide-react";
+import { useToast } from "@/hooks/use-toast";
 
 interface VideoWalletBalance {
   monthlySecondsTotal: number;
@@ -9,6 +10,9 @@ interface VideoWalletBalance {
   purchasedSecondsRemaining: number;
   totalRemaining: number;
   plan: string;
+  billingPeriodStart: string | null;
+  totalPurchasedSeconds: number;
+  totalRenderedSeconds: number;
   lastResetAt: string;
 }
 
@@ -16,6 +20,10 @@ interface CreditBundle {
   seconds: number;
   priceUsd: number;
   label: string;
+  minutes: number;
+  equivalent15s: number;
+  savingsPct: number;
+  highlight?: "recommended" | "best-value";
 }
 
 interface WalletData {
@@ -26,11 +34,30 @@ interface WalletData {
   retailPricePerSecond: number;
 }
 
+interface WalletLog {
+  id: number;
+  type: string;
+  secondsChanged: number;
+  description: string;
+  amountPaidUsd: number | null;
+  createdAt: string;
+}
+
 function fmtSec(s: number): string {
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   const rem = s % 60;
   return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
+}
+
+function fmtDate(iso: string | null): string {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  } catch {
+    return "";
+  }
 }
 
 function Bar({ pct, low }: { pct: number; low: boolean }) {
@@ -45,16 +72,12 @@ function Bar({ pct, low }: { pct: number; low: boolean }) {
   );
 }
 
-function PurchaseModal({
-  bundles,
-  onClose,
-}: {
-  bundles: CreditBundle[];
-  onClose: () => void;
-}) {
+function PurchaseModal({ bundles, onClose }: { bundles: CreditBundle[]; onClose: () => void }) {
   const [selected, setSelected] = useState<number | null>(null);
   const [loading, setLoading]   = useState(false);
   const [err, setErr]           = useState("");
+
+  const selectedBundle = bundles.find((b) => b.seconds === selected) ?? null;
 
   async function purchase() {
     if (selected === null) return;
@@ -81,7 +104,7 @@ function PurchaseModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto"
       style={{ background: "rgba(0,0,0,0.75)" }}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
@@ -90,42 +113,59 @@ function PurchaseModal({
         style={{ background: "#0d1b2e" }}
       >
         <div>
-          <div className="text-white font-bold text-lg">Buy Video Credits</div>
-          <div className="text-white/40 text-xs mt-0.5">Purchased seconds never expire</div>
+          <div className="text-white font-bold text-lg">Add Video Time</div>
+          <div className="text-white/40 text-xs mt-0.5">One-time purchase · Purchased seconds never expire</div>
         </div>
 
         <div className="space-y-2">
-          {bundles.map((b) => (
-            <button
-              key={b.seconds}
-              onClick={() => setSelected(b.seconds)}
-              className="w-full flex items-center justify-between px-4 py-3 rounded-xl border transition-all"
-              style={{
-                background: selected === b.seconds ? "rgba(0,230,118,0.08)" : "rgba(255,255,255,0.03)",
-                borderColor: selected === b.seconds ? "rgba(0,230,118,0.4)" : "rgba(255,255,255,0.08)",
-              }}
-            >
-              <div className="flex items-center gap-3">
-                <div
-                  className="w-7 h-7 rounded-full flex items-center justify-center"
-                  style={{ background: "rgba(0,230,118,0.12)" }}
-                >
-                  <Clock className="w-3.5 h-3.5" style={{ color: "#00E676" }} />
-                </div>
-                <div className="text-left">
-                  <div className="text-white text-sm font-semibold">{b.label}</div>
-                  <div className="text-white/35 text-xs">
-                    {Math.floor(b.seconds / 15)} × 15s promo videos
+          {bundles.map((b) => {
+            const isSel = selected === b.seconds;
+            return (
+              <button
+                key={b.seconds}
+                onClick={() => setSelected(b.seconds)}
+                className="w-full flex items-center justify-between px-4 py-3 rounded-xl border transition-all text-left"
+                style={{
+                  background: isSel ? "rgba(0,230,118,0.08)" : "rgba(255,255,255,0.03)",
+                  borderColor: isSel ? "rgba(0,230,118,0.4)" : "rgba(255,255,255,0.08)",
+                }}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={{ background: "rgba(0,230,118,0.12)" }}>
+                    <Clock className="w-3.5 h-3.5" style={{ color: "#00E676" }} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-white text-sm font-semibold flex items-center gap-1.5">
+                      {b.label}
+                      {b.highlight === "recommended" && (
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">Recommended</span>
+                      )}
+                      {b.highlight === "best-value" && (
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300">Best Value</span>
+                      )}
+                    </div>
+                    <div className="text-white/35 text-xs">
+                      {b.equivalent15s} × 15s videos · {fmtSec(b.seconds)}
+                    </div>
                   </div>
                 </div>
-              </div>
-              <div className="text-right">
-                <div className="text-white font-bold">${b.priceUsd.toFixed(0)}</div>
-                <div className="text-white/30 text-[10px]">${(b.priceUsd / b.seconds).toFixed(2)}/s</div>
-              </div>
-            </button>
-          ))}
+                <div className="text-right shrink-0">
+                  <div className="text-white font-bold">${b.priceUsd.toFixed(0)}</div>
+                  <div className="text-white/30 text-[10px]">${(b.priceUsd / b.seconds).toFixed(2)}/s</div>
+                </div>
+              </button>
+            );
+          })}
         </div>
+
+        {selectedBundle && (
+          <div className="px-3 py-2.5 rounded-lg text-xs flex items-center justify-between" style={{ background: "rgba(0,212,255,0.06)", border: "1px solid rgba(0,212,255,0.12)" }}>
+            <span className="text-white/40">Summary</span>
+            <span className="text-white font-semibold">
+              {selectedBundle.equivalent15s} × 15s videos · ${selectedBundle.priceUsd.toFixed(0)} one-time
+            </span>
+          </div>
+        )}
 
         {err && <p className="text-red-400 text-sm">{err}</p>}
 
@@ -142,7 +182,7 @@ function PurchaseModal({
             className="flex-1 py-2.5 rounded-xl text-sm font-bold text-black transition-all hover:scale-[1.02] disabled:opacity-40"
             style={{ background: "#00E676" }}
           >
-            {loading ? "Redirecting…" : "Buy Now"}
+            {loading ? "Redirecting..." : "Buy Now"}
           </button>
         </div>
       </div>
@@ -153,6 +193,8 @@ function PurchaseModal({
 export default function VideoWalletWidget({ compact = false }: { compact?: boolean }) {
   const [showPurchase, setShowPurchase] = useState(false);
   const [expanded, setExpanded]         = useState(false);
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
 
   const { data, isLoading, error } = useQuery<WalletData>({
     queryKey: ["/api/video-wallet"],
@@ -165,11 +207,50 @@ export default function VideoWalletWidget({ compact = false }: { compact?: boole
     refetchInterval: 60_000,
   });
 
+  const { data: logs } = useQuery<WalletLog[]>({
+    queryKey: ["/api/video-wallet/logs"],
+    queryFn: async () => {
+      const res = await fetch("/api/video-wallet/logs", { credentials: "include" });
+      if (!res.ok) return [];
+      return res.json() as Promise<WalletLog[]>;
+    },
+    staleTime: 30_000,
+  });
+
+  // Handle Stripe Checkout return (success / cancelled) and refresh balances.
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search);
+    const credits = sp.get("credits");
+    if (credits === "success") {
+      const secs = sp.get("seconds");
+      toast({ title: "Payment successful", description: secs ? `${fmtSec(Number(secs))} of video time added.` : "Video time added." });
+      queryClient.invalidateQueries({ queryKey: ["/api/video-wallet"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/video-wallet/logs"] });
+    } else if (credits === "cancelled") {
+      toast({ title: "Checkout cancelled", description: "No payment was taken." });
+    }
+    if (credits) {
+      const u = new URL(window.location.href);
+      u.searchParams.delete("credits");
+      u.searchParams.delete("seconds");
+      window.history.replaceState({}, "", u.pathname + u.search);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   if (isLoading || error || !data) return null;
 
   const { balance, lowMonthlyBalance, pctMonthlyLeft, bundles } = data;
   const totalRemaining = balance.totalRemaining;
   const hasPurchased   = balance.purchasedSecondsRemaining > 0;
+  const estRemainingVideos = Math.floor(totalRemaining / 15);
+
+  // Authoritative renewal: billing period start + one month when available.
+  const renewsAt = balance.billingPeriodStart
+    ? new Date(new Date(balance.billingPeriodStart).getTime() + 30 * 24 * 60 * 60 * 1000)
+    : null;
+
+  const purchases = (logs ?? []).filter((l) => l.type === "purchased_credit").slice(0, 5);
 
   if (compact) {
     return (
@@ -205,21 +286,15 @@ export default function VideoWalletWidget({ compact = false }: { compact?: boole
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div
-              className="w-7 h-7 rounded-lg flex items-center justify-center"
-              style={{ background: "rgba(0,230,118,0.1)" }}
-            >
+            <div className="w-7 h-7 rounded-lg flex items-center justify-center" style={{ background: "rgba(0,230,118,0.1)" }}>
               <Zap className="w-3.5 h-3.5" style={{ color: "#00E676" }} />
             </div>
             <div>
               <div className="text-white text-sm font-bold">Video Credits</div>
-              <div className="text-white/35 text-[10px]">Monthly allowance</div>
+              <div className="text-white/35 text-[10px]">Monthly allowance + purchased</div>
             </div>
           </div>
-          <button
-            onClick={() => setExpanded((v) => !v)}
-            className="text-white/30 hover:text-white/60 transition-colors"
-          >
+          <button onClick={() => setExpanded((v) => !v)} className="text-white/30 hover:text-white/60 transition-colors">
             {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>
         </div>
@@ -247,16 +322,13 @@ export default function VideoWalletWidget({ compact = false }: { compact?: boole
         )}
 
         {lowMonthlyBalance && !hasPurchased && balance.monthlySecondsTotal > 0 && (
-          <div
-            className="flex items-start gap-2 px-2.5 py-2 rounded-lg text-xs"
-            style={{ background: "rgba(245,158,11,0.08)", border: "1px solid rgba(245,158,11,0.15)" }}
-          >
+          <div className="flex items-start gap-2 px-2.5 py-2 rounded-lg text-xs" style={{ background: "rgba(245,158,11,0.08)", border: "1px solid rgba(245,158,11,0.15)" }}>
             <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
             <span className="text-amber-300/80">
               {balance.monthlySecondsRemaining === 0
                 ? "Monthly video allowance used up."
                 : `Only ${fmtSec(balance.monthlySecondsRemaining)} left this month.`}{" "}
-              Purchase extra seconds to keep creating.
+              Add more seconds to keep creating.
             </span>
           </div>
         )}
@@ -264,17 +336,37 @@ export default function VideoWalletWidget({ compact = false }: { compact?: boole
         {expanded && (
           <div className="pt-1 space-y-1 text-[10px] text-white/30">
             <div className="flex justify-between">
-              <span>Total remaining</span>
+              <span>Total available</span>
               <span className="text-white/50 font-semibold">{fmtSec(totalRemaining)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Estimated capacity</span>
+              <span className="text-white/50">~{estRemainingVideos} × 15s videos</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Renews</span>
+              <span className="text-white/50">{renewsAt ? fmtDate(renewsAt.toISOString()) : "On billing period"}</span>
             </div>
             <div className="flex justify-between">
               <span>Plan</span>
               <span className="text-white/50 capitalize">{balance.plan}</span>
             </div>
-            <div className="flex justify-between">
-              <span>Resets</span>
-              <span className="text-white/50">1st of each month</span>
-            </div>
+
+            {purchases.length > 0 && (
+              <div className="pt-2 mt-1 border-t border-white/5">
+                <div className="flex items-center gap-1.5 text-white/40 mb-1.5">
+                  <History className="w-3 h-3" /> Purchase history
+                </div>
+                <div className="space-y-1">
+                  {purchases.map((p) => (
+                    <div key={p.id} className="flex justify-between text-white/40">
+                      <span>{p.description}</span>
+                      <span className="text-white/50">{p.amountPaidUsd != null ? `$${p.amountPaidUsd.toFixed(0)}` : ""} · {fmtDate(p.createdAt)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -284,7 +376,7 @@ export default function VideoWalletWidget({ compact = false }: { compact?: boole
           style={{ background: "#00E676" }}
         >
           <Plus className="w-3.5 h-3.5" />
-          Buy More Seconds
+          Add Video Time
         </button>
       </div>
 

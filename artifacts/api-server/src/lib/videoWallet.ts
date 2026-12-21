@@ -13,6 +13,9 @@ export type VideoWalletBalance = {
   purchasedSecondsRemaining: number;
   totalRemaining: number;
   plan: string;
+  billingPeriodStart: Date | null;
+  totalPurchasedSeconds: number;
+  totalRenderedSeconds: number;
   lastResetAt: Date;
 };
 
@@ -41,6 +44,9 @@ function toBalance(row: typeof videoWalletsTable.$inferSelect): VideoWalletBalan
     purchasedSecondsRemaining: row.purchasedVideoSeconds,
     totalRemaining:           monthlyRemaining + row.purchasedVideoSeconds,
     plan:                     row.plan,
+    billingPeriodStart:       row.billingPeriodStart,
+    totalPurchasedSeconds:    row.totalPurchasedSeconds,
+    totalRenderedSeconds:     row.totalRenderedSeconds,
     lastResetAt:              row.lastResetAt,
   };
 }
