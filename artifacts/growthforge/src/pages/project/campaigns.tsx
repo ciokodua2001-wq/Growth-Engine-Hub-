@@ -15,7 +15,7 @@ import {
   Send, History, Bot,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { TrialGate } from "@/components/ui/trial-gate";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { isTrialPlan, meetsMinPlanClient, isUpgradeError } from "@/lib/plan-access";
@@ -701,6 +701,7 @@ function AICampaignBuilderModal({ projectId, onClose, onBuilt, initialGoal, init
   const [theme, setTheme] = useState(initialTheme ?? "");
   const [channels, setChannels] = useState<string[]>(initialChannels ?? ["social", "email", "ads"]);
   const [isBuilding, setIsBuilding] = useState(false);
+  const buildOpKey = useRef<string>(crypto.randomUUID());
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CampaignBuilderResult | null>(null);
   const [preview, setPreview] = useState<{ consumption: Array<{ feature: string; label: string; amount: number }>; remaining: Record<string, number> } | null>(null);
@@ -716,10 +717,11 @@ function AICampaignBuilderModal({ projectId, onClose, onBuilt, initialGoal, init
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ goal, theme, channels }),
+        body: JSON.stringify({ goal, theme, channels, operationKey: buildOpKey.current }),
       });
       const d = await r.json() as CampaignBuilderResult & { error?: string };
       if (!r.ok) { setError(d.error ?? "Failed to build campaign"); return; }
+      buildOpKey.current = crypto.randomUUID();
       setResult(d);
       setStep(3);
     } catch {
