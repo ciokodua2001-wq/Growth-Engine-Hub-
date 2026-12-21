@@ -11,6 +11,19 @@ import { eq } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { getBundleBySeconds, CREDIT_BUNDLES } from "../lib/videoConfig.js";
 
+/** Commercially launchable subscription tiers. Agency is intentionally disabled
+ *  until its plan-specific features (white-label + PDFs) pass acceptance.
+ *  Override via STRIPE_ENABLED_TIERS (comma-separated) for controlled activation. */
+const DEFAULT_ENABLED_TIERS = ["starter", "get-going", "growth"];
+function enabledTiers(): Set<string> {
+  const override = process.env.STRIPE_ENABLED_TIERS;
+  if (!override) return new Set(DEFAULT_ENABLED_TIERS);
+  return new Set(override.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+}
+function isTierEnabled(plan: string): boolean {
+  return enabledTiers().has(plan);
+}
+
 const router = Router();
 
 /**
@@ -93,6 +106,23 @@ router.post("/stripe/checkout", async (req, res) => {
     const [user] = await db.select().from(usersTable).where(eq(usersTable.id, userId));
     if (!user) {
       res.status(404).json({ error: "User not found" });
+      return;
+    }
+
+    // Server-authoritative activation gate: validate the supplied price against
+    // approved products/prices + commercially enabled tiers, independent of any
+    // frontend visibility (a disabled tier can stay visible but not be purchased).
+    const stripe = getUncachableStripeClient();
+    const price = await stripe.prices.retrieve(priceId, { expand: ["product"] });
+    if (!price.active) { res.status(400).json({ error: "This plan is not currently available." }); return; }
+    if (price.recurring?.interval !== "month") { res.status(400).json({ error: "Only monthly subscriptions are available." }); return; }
+    if ((price.currency ?? "").toLowerCase() !== "usd") { res.status(400).json({ error: "Unsupported currency." }); return; }
+    const product = price.product as Stripe.Product;
+    const meta = product.metadata as Record<string, string> | null;
+    const planSlug = meta?.plan;
+    if (!planSlug || meta?.type === "video_seconds") { res.status(400).json({ error: "Invalid plan." }); return; }
+    if (!isTierEnabled(planSlug)) {
+      res.status(403).json({ error: "This plan is coming soon and is not yet available for purchase." });
       return;
     }
 
