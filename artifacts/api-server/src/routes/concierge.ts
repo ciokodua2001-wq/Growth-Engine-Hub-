@@ -355,12 +355,20 @@ router.post("/admin/onboarding/availability", requireAdmin, async (req, res): Pr
 // ── Customer availability: compute slots from admin config + Google free/busy ─
 function tzOffsetMinutes(timeZone: string, date: Date): number {
   try {
-    const fmt = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "shortOffset" });
-    const part = fmt.formatToParts(date).find((p) => p.type === "timeZoneName")?.value ?? "";
-    const m = part.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/);
-    if (!m) return 0;
-    const sign = m[1] === "-" ? -1 : 1;
-    return sign * (parseInt(m[2], 10) * 60 + parseInt(m[3] ?? "0", 10));
+    // Robust DST-aware offset: render the wall-clock time in the target zone,
+    // then interpret it as UTC and diff against the real UTC instant. (The
+    // timeZoneName:"shortOffset" form is unreliable across ICU builds.)
+    const dtf = new Intl.DateTimeFormat("en-CA", {
+      timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+    });
+    const parts: Record<string, string> = {};
+    for (const p of dtf.formatToParts(date)) parts[p.type] = p.value;
+    const asUTC = Date.UTC(
+      Number(parts.year), Number(parts.month) - 1, Number(parts.day),
+      Number(parts.hour), Number(parts.minute), Number(parts.second),
+    );
+    return Math.round((asUTC - date.getTime()) / 60000);
   } catch {
     return 0;
   }
