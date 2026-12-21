@@ -13,7 +13,7 @@ import {
 } from "@workspace/api-client-react";
 import { motion } from "framer-motion";
 import { useQueryClient } from "@tanstack/react-query";
-import { Loader2, Zap, Users2, Brain, Target, MessageCircle, TrendingUp, AlertTriangle } from "lucide-react";
+import { Loader2, Zap, Users2, Brain, Target, MessageCircle, TrendingUp, AlertTriangle, Download } from "lucide-react";
 import GenerateModal from "@/components/ui/generate-modal";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { useTrialUsage } from "@/hooks/use-trial-usage";
@@ -146,13 +146,23 @@ export default function ProjectAnalysis() {
           <h1 className="text-3xl font-black tracking-tight">Business Analysis</h1>
           <p className="text-muted-foreground mt-1">AI-powered intelligence about your business, customers, and market</p>
         </div>
-        <button
-          onClick={() => setAnalyzeModalOpen(true)}
-          className="flex items-center gap-2 bg-primary hover:bg-primary/90 text-primary-foreground font-bold px-5 py-2.5 rounded-xl transition-colors text-sm"
-        >
-          <Zap className="h-4 w-4" />
-          {analysis ? "Re-Analyze" : "Start Analysis"}
-        </button>
+        <div className="flex items-center gap-2">
+          {analysis ? (
+            <a
+              href={`/api/projects/${projectId}/website-analysis/pdf`}
+              className="flex items-center gap-2 border border-border text-foreground font-bold px-5 py-2.5 rounded-xl transition-colors text-sm hover:bg-secondary"
+            >
+              <Download className="h-4 w-4" /> Download PDF
+            </a>
+          ) : null}
+          <button
+            onClick={() => setAnalyzeModalOpen(true)}
+            className="flex items-center gap-2 bg-primary hover:bg-primary/90 text-primary-foreground font-bold px-5 py-2.5 rounded-xl transition-colors text-sm"
+          >
+            <Zap className="h-4 w-4" />
+            {analysis ? "Re-Analyze" : "Start Analysis"}
+          </button>
+        </div>
       </div>
 
       {isLoading ? (

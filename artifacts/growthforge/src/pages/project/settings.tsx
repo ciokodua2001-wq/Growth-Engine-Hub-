@@ -155,6 +155,31 @@ export default function ProjectSettings() {
     setBrandingLogoUrl(project?.logoUrl ?? "");
   };
 
+  const [logoUploading, setLogoUploading] = useState(false);
+  const handleLogoUpload = async (file: File) => {
+    if (!file) return;
+    setLogoUploading(true);
+    try {
+      const r = await fetch(`/api/projects/${projectId}/branding/logo`, { method: "POST", credentials: "include" });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.uploadURL) throw new Error(d.error || "Could not start upload");
+      const up = await fetch(d.uploadURL, { method: "PUT", body: file, headers: { "Content-Type": file.type } });
+      if (!up.ok) throw new Error("Could not upload file");
+      const c = await fetch(`/api/projects/${projectId}/branding/logo/confirm`, {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ objectPath: d.objectPath }),
+      });
+      const cd = await c.json().catch(() => ({}));
+      if (!c.ok) throw new Error(cd.error || "Could not save logo");
+      setBrandingLogoUrl(d.objectPath);
+      toast({ title: "Logo uploaded!", description: "Save branding to include it in your PDFs." });
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : "Logo upload failed", variant: "destructive" });
+    } finally {
+      setLogoUploading(false);
+    }
+  };
+
   if (isLoading) {
     return <div className="flex items-center justify-center h-full"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>;
   }
@@ -276,8 +301,19 @@ export default function ProjectSettings() {
               </div>
 
               <div>
-                <label className="text-sm font-medium mb-2 block">Logo URL <span className="text-muted-foreground font-normal">(optional)</span></label>
-                <input type="url" value={brandingLogoUrl} onChange={e => setBrandingLogoUrl(e.target.value)} placeholder="https://yourbrand.com/logo.png" className="w-full bg-secondary border border-border rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 transition-colors" />
+                <label className="text-sm font-medium mb-2 block">Logo <span className="text-muted-foreground font-normal">(optional)</span></label>
+                <div className="flex items-center gap-3 flex-wrap">
+                  <label className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold border border-border text-muted-foreground hover:bg-secondary cursor-pointer transition-colors">
+                    {logoUploading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                    {brandingLogoUrl ? "Replace Logo" : "Upload Logo"}
+                    <input type="file" accept="image/png,image/jpeg,image/svg+xml,image/webp" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) handleLogoUpload(f); }} />
+                  </label>
+                  {brandingLogoUrl ? (
+                    <button onClick={() => setBrandingLogoUrl("")} className="text-xs font-semibold text-red-400 hover:text-red-300">Remove</button>
+                  ) : null}
+                </div>
+                <input type="url" value={brandingLogoUrl} onChange={e => setBrandingLogoUrl(e.target.value)} placeholder="…or paste a logo URL (https://…)" className="w-full bg-secondary border border-border rounded-xl px-4 py-3 text-sm mt-2 focus:outline-none focus:ring-2 focus:ring-primary/50 transition-colors" />
+                <p className="text-xs text-muted-foreground mt-1.5">Uploaded logo replaces GrowthForge branding in exported PDF headers. PNG/JPG/SVG/WebP up to a few MB.</p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
