@@ -272,7 +272,7 @@ router.post("/admin/concierge/:id/status", requireAdmin, async (req, res): Promi
   const id = parseInt(String(req.params.id ?? ""), 10);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
   const schema = z.object({
-    status: z.enum(["requested", "awaiting_confirmation", "confirmed", "reschedule_requested", "completed", "cancelled", "no_show", "action_required"]),
+    status: z.enum(["requested", "awaiting_confirmation", "confirmed", "reschedule_requested", "completed", "cancelled", "no_show", "action_required"]).optional(),
     adminNotes: z.string().optional(),
     meetLink: z.string().optional(),
     appointmentAt: z.string().optional(),
@@ -284,7 +284,8 @@ router.post("/admin/concierge/:id/status", requireAdmin, async (req, res): Promi
   const [row] = await db.select().from(conciergeRequestsTable).where(eq(conciergeRequestsTable.id, id));
   if (!row) { res.status(404).json({ error: "Not found" }); return; }
 
-  const patch: Record<string, unknown> = { status: parsed.data.status };
+  const patch: Record<string, unknown> = {};
+  if (parsed.data.status != null) patch.status = parsed.data.status;
   if (parsed.data.adminNotes != null) patch.adminNotes = parsed.data.adminNotes;
   if (parsed.data.meetLink != null) patch.meetLink = parsed.data.meetLink;
   if (parsed.data.appointmentAt != null) patch.appointmentAt = new Date(parsed.data.appointmentAt);
@@ -319,6 +320,13 @@ router.post("/admin/concierge/:id/status", requireAdmin, async (req, res): Promi
           timeZone: row.timezone || "America/Edmonton",
           attendeeEmail: row.email || undefined,
         });
+        if (!ev.meetLink || !/^https:\/\/meet\.google\.com\//.test(ev.meetLink)) {
+          patch.status = "action_required";
+          patch.adminNotes = (parsed.data.adminNotes ?? "") + "\n[Meet link empty or invalid from provider - appointment NOT confirmed]";
+          res.status(502).json({ error: "Google Meet link was not generated - appointment NOT confirmed." });
+          await db.update(conciergeRequestsTable).set(patch).where(eq(conciergeRequestsTable.id, id));
+          return;
+        }
         patch.eventId = ev.eventId;
         patch.meetLink = ev.meetLink;
         patch.confirmedAt = new Date();
@@ -332,7 +340,7 @@ router.post("/admin/concierge/:id/status", requireAdmin, async (req, res): Promi
       }
     } else {
       // Manual fallback: only confirm if the admin supplied a real Meet link.
-      if (!parsed.data.meetLink || !/^https:\/\//.test(parsed.data.meetLink)) {
+      if (!parsed.data.meetLink || !/^https:\/\/meet\.google\.com\//.test(parsed.data.meetLink)) {
         patch.status = "awaiting_confirmation";
         res.status(409).json({ error: "Calendar not connected - provide a Google Meet link to confirm, or keep awaiting confirmation." });
         await db.update(conciergeRequestsTable).set(patch).where(eq(conciergeRequestsTable.id, id));
@@ -343,9 +351,21 @@ router.post("/admin/concierge/:id/status", requireAdmin, async (req, res): Promi
   }
 
   // Cancellation removes the Google Calendar event so no stale invite remains.
+  // Deletion failure is NEVER swallowed: retain eventId for durable retry + notify admin.
   if (parsed.data.status === "cancelled" && row.eventId) {
-    try { await deleteEvent(row.eventId); } catch (err) { /* logged below; keep cancelled */ }
-    patch.eventId = null;
+    try {
+      await deleteEvent(row.eventId);
+      patch.eventId = null;
+    } catch (err) {
+      logger.warn({ err, eventId: row.eventId }, "Concierge: calendar deletion failed on cancel (retained for retry)");
+      patch.eventId = row.eventId; // retain identifier until deletion is verified
+      await db.insert(adminNotificationsTable).values({
+        type: "onboarding_request",
+        title: `⚠️ Calendar sync failed - ${row.businessName || row.customerName || "appointment"}`,
+        body: `Google Calendar event ${row.eventId} could not be deleted. Reconnect calendar and retry cancellation to avoid a stale invite.`,
+        link: "/admin/concierge",
+      }).catch(() => {});
+    }
   }
 
   await db.update(conciergeRequestsTable).set(patch).where(eq(conciergeRequestsTable.id, id));

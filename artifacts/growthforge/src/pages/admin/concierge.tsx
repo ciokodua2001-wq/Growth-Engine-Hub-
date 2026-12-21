@@ -71,7 +71,9 @@ function timeAgo(iso: string): string {
   return `${Math.floor(h / 24)}d ago`;
 }
 
-const ADMIN_TZ = "America/Edmonton";
+function endOf(iso: string, durationMinutes: number): string {
+  return new Date(new Date(iso).getTime() + durationMinutes * 60_000).toISOString();
+}
 function fmtLocal(iso: string | null, tz?: string | null): string {
   if (!iso) return "—";
   try { return new Date(iso).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: tz || "UTC" }); }
@@ -100,7 +102,7 @@ function ActionBtn({ label, onClick, primary }: { label: string; onClick: () => 
   );
 }
 
-function RequestRow({ req }: { req: ConciergeRequest }) {
+function RequestRow({ req, adminTz }: { req: ConciergeRequest; adminTz: string }) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState(req.status);
   const [note, setNote] = useState(req.adminNotes ?? "");
@@ -144,12 +146,12 @@ function RequestRow({ req }: { req: ConciergeRequest }) {
             <Detail label="Business" value={req.businessName || "—"} />
             <Detail label="Email" value={req.email || "—"} />
             <Detail label="Website" value={req.website || "—"} />
-            <Detail label="Tier" value={req.plan || "—"} />
+            <Detail label="Tier" value={(req.plan || "—").replace(/^\w/, m => m.toUpperCase())} />
             <Detail label="Reference" value={req.reference || "—"} />
+            <Detail label="Project / workspace" value={req.projectId ? `#${req.projectId}` : "—"} />
             <Detail label="Duration" value={`${req.durationMinutes ?? 30} minutes`} />
-            <Detail label="Customer time zone" value={req.timezone || "—"} />
-            <Detail label="Appointment (admin)" value={fmtLocal(req.appointmentAt, ADMIN_TZ)} />
-            <Detail label="Appointment (customer)" value={fmtLocal(req.appointmentAt, req.timezone)} />
+            <Detail label="Appointment" value={req.appointmentAt ? `${fmtLocal(req.appointmentAt, adminTz)} – ${fmtLocal(endOf(req.appointmentAt, req.durationMinutes ?? 30), adminTz)} (${adminTz})` : "—"} />
+            <Detail label="Customer's time" value={req.appointmentAt ? `${fmtLocal(req.appointmentAt, req.timezone)} – ${fmtLocal(endOf(req.appointmentAt, req.durationMinutes ?? 30), req.timezone)} (${req.timezone || "UTC"})` : "—"} />
           </div>
 
           {parseCategories(req.categories).length > 0 && (
@@ -380,6 +382,8 @@ export default function AdminConcierge() {
     refetchInterval: 30_000,
   });
 
+  const { data: availCfg } = useQuery({ queryKey: ["onboarding-availability-admin"], queryFn: () => apiFetch<{ adminTimezone: string }>("/api/admin/onboarding/availability") });
+  const adminTz = availCfg?.adminTimezone ?? "America/Edmonton";
   const requests = data?.requests ?? [];
   const unread = (data?.notifications ?? []).filter(n => n.type === "onboarding_request").length;
   const active = requests.filter(r => !["completed", "cancelled"].includes(r.status)).length;
@@ -421,7 +425,7 @@ export default function AdminConcierge() {
             </div>
             {requests.length === 0
               ? <div className="py-16 text-center text-white/40 text-sm">No onboarding requests yet.</div>
-              : <RequestRow req={requests[0]} />}
+              : <RequestRow req={requests[0]} adminTz={adminTz} />}
           </>
         )}
 
@@ -435,7 +439,7 @@ export default function AdminConcierge() {
               <div className="py-16 text-center rounded-2xl border border-white/8"><ConciergeBell className="w-12 h-12 text-white/10 mx-auto mb-3" /><div className="text-white/50 font-semibold">No onboarding requests yet</div><div className="text-white/30 text-sm mt-1">Growth & Agency onboarding requests will appear here.</div></div>
             )}
             {!isLoading && !isError && requests.length > 0 && (
-              <div className="space-y-3">{requests.map(r => <RequestRow key={r.id} req={r} />)}</div>
+              <div className="space-y-3">{requests.map(r => <RequestRow key={r.id} req={r} adminTz={adminTz} />)}</div>
             )}
           </>
         )}
