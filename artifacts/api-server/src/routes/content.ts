@@ -347,26 +347,22 @@ router.post("/projects/:id/social-posts", requireActiveSubscription, async (req,
     return;
   }
 
-  // Paid plans: every social post gets its own caption-complementary Fal.ai raster.
-  // Trial accounts must never incur fal.ai expenditure — persist text-only drafts.
-  const plan = req.project?.plan ?? "trial";
+  // WaveSpeed FLUX 3.1 fast 1K is the social-image provider. Trial image cost
+  // is reserved/reconciled against the same cumulative ledger as trial text.
   let imageUrls: string[];
-  if (plan === "trial") {
-    imageUrls = postResults.map(() => "");
-  } else {
-    try {
-      imageUrls = await Promise.all(postResults.map((post) => {
-        if (!post.imagePrompt?.trim()) throw new Error(`AI returned no visual brief for ${post.platform} post.`);
-        return generateAndUploadSocialImage(post.imagePrompt, post.platform, req.log);
-      }));
-    } catch (err) {
-      req.log.error({ err, projectId, imageProvider: "fal.ai" }, "Social post raster generation failed");
-      res.status(502).json({
-        error: "Social post images could not be generated. No posts were saved; please retry.",
-        provider: "fal.ai",
-      });
-      return;
-    }
+  try {
+    imageUrls = await Promise.all(postResults.map((post) => {
+      if (!post.imagePrompt?.trim()) throw new Error(`AI returned no visual brief for ${post.platform} post.`);
+      return generateAndUploadSocialImage(post.imagePrompt, post.platform, req.log);
+    }));
+  } catch (err) {
+    req.log.error({ err, projectId, imageProvider: "wavespeed", imageModel: "black-forest-labs/flux-3.1-image/text-to-image" }, "Social post raster generation failed");
+    const status = err instanceof TrialSoftRestrictedError || err instanceof TrialBudgetExceededError ? 403 : 502;
+    res.status(status).json({
+      error: err instanceof Error ? err.message : "Social post images could not be generated.",
+      provider: "wavespeed",
+    });
+    return;
   }
 
   const toInsert = postResults.map((p, i) => ({

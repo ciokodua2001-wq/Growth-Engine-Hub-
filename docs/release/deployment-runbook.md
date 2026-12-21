@@ -40,3 +40,10 @@ DEV only. No production modifications, real payments, customer communications or
 - Trial operations are keyed by account + workspace + kind + content hash.
 - Interrupted reservations release without repeating an uncertain provider execution.
 - In-flight campaign builds are protected from stale-reservation recovery.
+
+## Candidate cutover blockers
+
+- Confirm the exact owner-provided overlay patch and logo files are present before visual acceptance; none were present in `attached_assets` at the last audit.
+- WaveSpeed FLUX Schnell is retired. Candidate images use WaveSpeed FLUX 3.1, whose 1K fast tier is $0.015. Ensure the request explicitly selects `mode: "fast"` and 1K before any paid DEV smoke; otherwise the default quality tier costs $0.03/image and the trial ledger would understate spend.
+- DEV service endpoints/process and fresh API/storage credentials must be supplied/verified before deployment. Never use production.
+- Stripe card-entry test must use provider test-mode credentials, demonstrate no customer charge, and remove the temporary payment method immediately afterward. No test keys are committed or inferred from `.env.example`.

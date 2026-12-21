@@ -1,4 +1,5 @@
 export * from "./campaignReservations";
+export * from "./socialImageOperations";
 export * from "./trialTextSpend";
 export * from "./trialTextOperations";
 export * from "./projects";

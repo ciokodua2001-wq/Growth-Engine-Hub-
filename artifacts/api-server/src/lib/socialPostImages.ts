@@ -1,50 +1,39 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import { db, socialImageOperationsTable } from "@workspace/db";
 import { objectStorageClient, signObjectURL } from "./objectStorage.js";
 import { getGenerationContext } from "./generationContext.js";
+import { buildTrialOperationKey } from "./operationKey.js";
+import { getWavespeedApiKey, getWavespeedImageBaseUrl, getWavespeedImageModel, getWavespeedSocialImageCostUsd } from "./textProviderConfig.js";
+import { lookupTrialOperation, reserveTrialTextSpend, reconcileTrialTextSpend, TrialDuplicateOperationError, TrialConflictingOperationError } from "./trialBudget.js";
 
-const FAL_QUEUE_BASE = (process.env.FAL_BASE_URL ?? "https://queue.fal.run").replace(/\/$/, "");
-const FAL_IMAGE_SIZES: Record<string, string> = {
-  instagram: "portrait_4_3",
-  tiktok: "portrait_16_9",
-  linkedin: "landscape_16_9",
-  facebook: "landscape_4_3",
-  x: "square_hd",
+const IMAGE_SIZES: Record<string, string> = {
+  instagram: "4:3",
+  tiktok: "9:16",
+  linkedin: "16:9",
+  facebook: "4:3",
+  x: "1:1",
 };
 
+/** WaveSpeed social-image dimensions; retained as a compatibility name for existing crop helpers. */
 export function getFalImageSize(platform: string): string {
-  return FAL_IMAGE_SIZES[platform.toLowerCase()] ?? "square_hd";
+  return IMAGE_SIZES[platform.toLowerCase()] ?? "1:1";
 }
-
 export function getFalImageModel(): string {
-  return process.env.FAL_IMAGE_MODEL ?? "fal-ai/flux-1/schnell";
+  return getWavespeedImageModel();
 }
-
 export function getFalImageQueueUrl(model = getFalImageModel()): string {
-  return `${FAL_QUEUE_BASE}/${model.split("/").map(encodeURIComponent).join("/")}`;
+  return `${getWavespeedImageBaseUrl()}/${model.split("/").map(encodeURIComponent).join("/")}`;
 }
-
-/**
- * Fal routes status/result requests through the model *family* path, not the
- * full model path: submitting to `fal-ai/flux-1/schnell` returns URLs under
- * `fal-ai/flux-1/requests/<id>`. Building `${endpoint}/requests/...` from the
- * submitted model therefore 404s, so the response URLs are always preferred
- * and this only reproduces Fal's documented convention as a fallback.
- */
 export function getFalRequestsBaseUrl(model = getFalImageModel()): string {
-  const segments = model.split("/").map(encodeURIComponent);
-  const familyPath = segments.length > 1 ? segments.slice(0, -1) : segments;
-  return `${FAL_QUEUE_BASE}/${familyPath.join("/")}`;
+  return `${getWavespeedImageBaseUrl()}/${model.split("/").map(encodeURIComponent).join("/")}`;
 }
-
 export function normalizeFalRequestId(requestId: string): string {
-  // Fal has returned model-prefixed IDs in some integrations; status/result
-  // routes expect only the request UUID.
   return requestId.includes(":") ? requestId.split(":").pop()! : requestId;
 }
 
-/** Add photographic art direction while preserving the generated, caption-specific brief. */
 export function buildSocialImagePrompt(imageBrief: string, platform: string): string {
-  const aspect = getFalImageSize(platform).replaceAll("_", ":");
+  const aspect = getFalImageSize(platform);
   return [
     imageBrief.trim(),
     "Create one premium, beautiful, believable editorial-quality photograph that directly complements the specific social post. Interpret the brief as an art director: make its central idea immediately legible through the subject's action, expression, setting, and visual metaphor. Use natural cinematic light, intentional composition, rich but realistic color, authentic details, and professional commercial photography. Keep a clear focal subject and avoid generic stock-photo staging.",
@@ -52,121 +41,132 @@ export function buildSocialImagePrompt(imageBrief: string, platform: string): st
   ].join("\n\n");
 }
 
+async function pollWaveSpeed(taskId: string, key: string): Promise<string> {
+  const base = getWavespeedImageBaseUrl();
+  for (let i = 0; i < 90; i++) {
+    const response = await fetch(`${base}/predictions/${encodeURIComponent(taskId)}/result`, {
+      headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+    const body = await response.text();
+    if (!response.ok) throw new Error(`WaveSpeed image poll HTTP ${response.status}: ${body.slice(0, 500)}`);
+    const parsed = JSON.parse(body) as { data?: { status?: string; outputs?: unknown; error?: unknown }; status?: string; outputs?: unknown; error?: unknown };
+    const result = parsed.data ?? parsed;
+    const status = (result.status ?? "").toLowerCase();
+    if (status === "completed") {
+      const outputs = result.outputs;
+      const first = Array.isArray(outputs) ? outputs[0] : undefined;
+      const url = typeof first === "string" ? first : first && typeof first === "object" ? (first as Record<string, unknown>).url ?? (first as Record<string, unknown>).image : undefined;
+      if (typeof url !== "string" || !url) throw new Error("WaveSpeed completed without an image URL.");
+      return url;
+    }
+    if (["failed", "cancelled", "timeout", "deleted"].includes(status)) {
+      throw new Error(`WaveSpeed image task ${taskId} ${status}: ${JSON.stringify(result.error ?? "provider failure")}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
+  throw new Error(`WaveSpeed image task ${taskId} timed out; automatic resubmission is disabled.`);
+}
+
+async function generateWaveSpeedImage(imageBrief: string, platform: string, key: string): Promise<Buffer> {
+  const endpoint = getFalImageQueueUrl();
+  const submit = await fetch(endpoint, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    // 1K fast is the provider-verified tier matching our $0.015 trial reserve.
+    body: JSON.stringify({ prompt: buildSocialImagePrompt(imageBrief, platform), aspect_ratio: getFalImageSize(platform), resolution: "1k", mode: "fast", output_format: "jpeg" }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const text = await submit.text();
+  if (!submit.ok) throw new Error(`WaveSpeed image submission HTTP ${submit.status}: ${text.slice(0, 500)}`);
+  const json = JSON.parse(text) as { data?: { id?: string }; id?: string };
+  const taskId = json.data?.id ?? json.id;
+  if (!taskId) throw new Error("WaveSpeed image submission returned no prediction id; operation is not retried.");
+  const imageUrl = await pollWaveSpeed(taskId, key);
+  const response = await fetch(imageUrl, { signal: AbortSignal.timeout(60_000) });
+  if (!response.ok) throw new Error(`WaveSpeed image download HTTP ${response.status}`);
+  const contentType = response.headers.get("content-type") ?? "image/jpeg";
+  if (!contentType.startsWith("image/")) throw new Error(`WaveSpeed returned non-image content type ${contentType}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (!bytes.length || bytes.length > 25 * 1024 * 1024) throw new Error(`WaveSpeed returned invalid image size (${bytes.length})`);
+  return bytes;
+}
+
+async function storeImage(bytes: Buffer, platform: string): Promise<string> {
+  const bucketId = process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID;
+  if (!bucketId) throw new Error("Image object storage is not configured (DEFAULT_OBJECT_STORAGE_BUCKET_ID missing).");
+  const objectName = `images/social-posts/${new Date().toISOString().slice(0, 10)}/${randomUUID()}.jpg`;
+  await objectStorageClient.bucket(bucketId).file(objectName).save(bytes, { metadata: { contentType: "image/jpeg" } });
+  return signObjectURL({ bucketName: bucketId, objectName, method: "GET", ttlSec: 2_592_000 });
+}
+
+/**
+ * Social post raster generation is WaveSpeed-only (FLUX 3.1 fast 1K by default), shared-key,
+ * independently configured from the WaveSpeed LLM endpoint. Trial requests use
+ * the same cumulative $0.09/$0.11/$0.14 ledger as trial text and persist results
+ * for idempotent replay. Provider submission uncertainty is never auto-retried.
+ */
 export async function generateAndUploadSocialImage(
   imageBrief: string,
   platform: string,
   log: { warn: (obj: object, msg: string) => void },
 ): Promise<string> {
-  const gen = getGenerationContext();
-  if (gen?.purpose === "customer" && (gen.plan === "trial" || gen.plan == null || gen.plan === "")) {
-    throw new Error("fal.ai image generation is not available on the free trial.");
-  }
-  const apiKey = process.env.FAL_KEY ?? process.env.FAL_AI_API_KEY;
-  if (!apiKey) {
-    throw new Error("fal.ai image generation is not configured (set FAL_KEY).");
+  const ctx = getGenerationContext();
+  if (!ctx?.userId) throw new Error("Image generation requires an authenticated account context.");
+  if (ctx.purpose !== "customer") throw new Error("Social image generation must be explicitly initiated by an authenticated customer request.");
+  if (ctx.plan == null || ctx.plan === "") throw new Error("Account entitlement could not be resolved for image generation.");
+
+  const key = getWavespeedApiKey();
+  if (!key) throw new Error("WaveSpeed image generation is unavailable (WAVESPEED_API_KEY missing); no fallback provider is permitted.");
+  const price = getWavespeedSocialImageCostUsd();
+  const projectId = ctx.projectId ?? null;
+  const contentHash = createHash("sha256").update(`${platform.toLowerCase()}\0${imageBrief.trim()}`).digest("hex");
+  const operationKey = buildTrialOperationKey({ userId: ctx.userId, projectId, kind: "social-image", contentHash });
+  const [existing] = await db.select().from(socialImageOperationsTable).where(eq(socialImageOperationsTable.operationKey, operationKey));
+  if (existing) {
+    if (existing.contentHash !== contentHash) throw new Error("This image operation identifier conflicts with different content.");
+    if (existing.status === "completed" && existing.resultUrl) return existing.resultUrl;
+    throw new Error("This image operation is already reserved or uncertain; provider submission will not be repeated.");
   }
 
-  const model = getFalImageModel();
-  const endpoint = getFalImageQueueUrl(model);
-  const submitResponse = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      Authorization: `Key ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      prompt: buildSocialImagePrompt(imageBrief, platform),
-      image_size: getFalImageSize(platform),
-      num_images: 1,
-      output_format: "jpeg",
-    }),
-    signal: AbortSignal.timeout(30_000),
-  });
-
-  if (!submitResponse.ok) {
-    const detail = (await submitResponse.text()).slice(0, 500);
-    throw new Error(`fal.ai image request submission failed (${submitResponse.status}): ${detail}`);
-  }
-
-  const submitted = await submitResponse.json() as {
-    request_id?: string;
-    status_url?: string;
-    response_url?: string;
-  };
-  if (!submitted.request_id) throw new Error("fal.ai image submission did not return a request_id.");
-
-  const requestId = normalizeFalRequestId(submitted.request_id);
-  const requestsBase = getFalRequestsBaseUrl(model);
-  const statusUrl = submitted.status_url ?? `${requestsBase}/requests/${encodeURIComponent(requestId)}/status`;
-  const resultUrl = submitted.response_url ?? `${requestsBase}/requests/${encodeURIComponent(requestId)}`;
-  const authHeaders = { Authorization: `Key ${apiKey}` };
-  const maxPolls = 90;
-  let completed = false;
-  for (let attempt = 0; attempt < maxPolls; attempt++) {
-    const statusResponse = await fetch(statusUrl, {
-      headers: authHeaders,
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!statusResponse.ok) {
-      const detail = (await statusResponse.text()).slice(0, 500);
-      throw new Error(`fal.ai image status failed (${statusResponse.status}): ${detail}`);
-    }
-    const status = await statusResponse.json() as { status?: string; error?: string };
-    if (status.status === "COMPLETED") {
-      completed = true;
-      break;
-    }
-    if (status.status === "FAILED" || status.status === "CANCELLED") {
-      throw new Error(`fal.ai image generation ${status.status.toLowerCase()}: ${status.error ?? "unknown provider error"}`);
-    }
-    if (status.status !== "IN_QUEUE" && status.status !== "IN_PROGRESS") {
-      throw new Error(`fal.ai returned an unknown image-job status: ${status.status ?? "missing status"}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
-  }
-  if (!completed) throw new Error("fal.ai image generation timed out while waiting for the queued job.");
-
-  const resultResponse = await fetch(resultUrl, {
-    headers: authHeaders,
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!resultResponse.ok) {
-    const detail = (await resultResponse.text()).slice(0, 500);
-    throw new Error(`fal.ai image result fetch failed (${resultResponse.status}): ${detail}`);
-  }
-  const result = await resultResponse.json() as { images?: Array<{ url?: string; content_type?: string }> };
-  const imageUrl = result.images?.[0]?.url;
-  if (!imageUrl) {
-    throw new Error("fal.ai image response did not include an image URL.");
-  }
-
-  const imageResponse = await fetch(imageUrl, { signal: AbortSignal.timeout(60_000) });
-  if (!imageResponse.ok) {
-    throw new Error(`Failed to download fal.ai raster (${imageResponse.status}).`);
-  }
-  const contentType = imageResponse.headers.get("content-type") ?? result.images?.[0]?.content_type ?? "image/jpeg";
-  if (!contentType.startsWith("image/")) {
-    throw new Error(`fal.ai returned a non-image content type: ${contentType}.`);
-  }
-  const bytes = Buffer.from(await imageResponse.arrayBuffer());
-  if (bytes.length === 0 || bytes.length > 25 * 1024 * 1024) {
-    throw new Error(`fal.ai returned an invalid image size (${bytes.length} bytes).`);
-  }
-
-  const bucketId = process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID;
-  if (!bucketId) throw new Error("Image object storage is not configured (DEFAULT_OBJECT_STORAGE_BUCKET_ID missing).");
-
-  const extension = contentType.includes("png") ? "png" : "jpg";
-  const objectName = `images/social-posts/${new Date().toISOString().slice(0, 10)}/${randomUUID()}.${extension}`;
   try {
-    await objectStorageClient.bucket(bucketId).file(objectName).save(bytes, {
-      metadata: { contentType: extension === "png" ? "image/png" : "image/jpeg" },
-    });
+    await db.insert(socialImageOperationsTable).values({ operationKey, userId: ctx.userId, projectId, contentHash, status: "reserved" });
+  } catch {
+    const [raced] = await db.select().from(socialImageOperationsTable).where(eq(socialImageOperationsTable.operationKey, operationKey));
+    if (raced?.contentHash !== contentHash) throw new Error("This image operation identifier conflicts with different content.");
+    if (raced?.status === "completed" && raced.resultUrl) return raced.resultUrl;
+    throw new Error("This image operation is already reserved or uncertain; provider submission will not be repeated.");
+  }
+
+  let trialReserved = false;
+  let providerStarted = false;
+  try {
+    if (ctx.plan === "trial") {
+      const reservation = await reserveTrialTextSpend(ctx.userId, price, operationKey, { contentHash, projectId });
+      if (reservation.duplicate) {
+        const prior = await lookupTrialOperation(operationKey);
+        const savedUrl = prior?.resultJson && typeof prior.resultJson === "object" ? (prior.resultJson as { url?: string }).url : undefined;
+        if (reservation.status === "reconciled" && savedUrl) return savedUrl;
+        throw new TrialDuplicateOperationError(operationKey, reservation.status);
+      }
+      trialReserved = true;
+    }
+    providerStarted = true;
+    const bytes = await generateWaveSpeedImage(imageBrief, platform, key);
+    const url = await storeImage(bytes, platform);
+    await db.update(socialImageOperationsTable).set({ status: "completed", resultUrl: url, updatedAt: new Date() }).where(and(eq(socialImageOperationsTable.operationKey, operationKey), eq(socialImageOperationsTable.status, "reserved")));
+    if (trialReserved) await reconcileTrialTextSpend(ctx.userId, operationKey, price, price, { url, provider: "wavespeed", model: getWavespeedImageModel() });
+    return url;
   } catch (err) {
-    log.warn({ err, platform }, "fal.ai raster generated but object-storage upload failed");
+    // The provider may have accepted a request before the connection failed.
+    // Charge the reserved trial amount conservatively and keep the op blocked.
+    if (trialReserved && providerStarted) await reconcileTrialTextSpend(ctx.userId, operationKey, price, price).catch((reconcileErr) => log.warn({ err: reconcileErr, platform }, "Failed to reconcile uncertain WaveSpeed image charge"));
+    if (!providerStarted) {
+      if (trialReserved) await reconcileTrialTextSpend(ctx.userId, operationKey, price, 0).catch(() => undefined);
+      await db.delete(socialImageOperationsTable).where(eq(socialImageOperationsTable.operationKey, operationKey)).catch(() => undefined);
+    } else {
+      await db.update(socialImageOperationsTable).set({ status: "uncertain", updatedAt: new Date() }).where(eq(socialImageOperationsTable.operationKey, operationKey)).catch(() => undefined);
+    }
     throw err;
   }
-
-  // Match the existing generated-image flow's 30-day private-object URL policy.
-  return signObjectURL({ bucketName: bucketId, objectName, method: "GET", ttlSec: 60 * 60 * 24 * 30 });
 }

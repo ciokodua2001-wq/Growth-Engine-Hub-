@@ -86,7 +86,7 @@ export function getTrialSoftThresholdUsd(): number {
   return Number.isFinite(raw) && raw >= 0 ? raw : 0.11;
 }
 
-/** Absolute hard ceiling — blocking reservation beyond this fails closed. */
+/** Absolute hard ceiling - blocking reservation beyond this fails closed. */
 export function getTrialExpenditureCeilingUsd(): number {
   const raw = Number(process.env.TRIAL_TEXT_EXPENDITURE_CEILING_USD ?? "0.14");
   return Number.isFinite(raw) && raw >= 0 ? raw : 0.14;
@@ -183,12 +183,14 @@ export function getQwenAudioModel(): string {
   return raw || QWEN_DEFAULT_AUDIO_MODEL;
 }
 
-/** WaveSpeed (https://api.wavespeed.ai/v1) — the owner-approved primary model
+/** WaveSpeed (https://api.wavespeed.ai/v1) - the owner-approved primary model
  *  for FREE-TRIAL text generation. OpenAI-compatible transport, so it rides the
  *  same request/response path as Qwen/DashScope with only a different base URL,
  *  API key and model id. */
 export const WAVESPEED_DEFAULT_BASE_URL = "https://llm.wavespeed.ai/v1";
 export const WAVESPEED_DEFAULT_MODEL = "qwen/qwen3.7-flash";
+export const WAVESPEED_IMAGE_DEFAULT_BASE_URL = "https://api.wavespeed.ai/api/v3";
+export const WAVESPEED_IMAGE_DEFAULT_MODEL = "black-forest-labs/flux-3.1-image/text-to-image";
 
 export function getWavespeedApiKey(): string | null {
   const raw = (process.env.WAVESPEED_API_KEY ?? "").trim();
@@ -201,6 +203,21 @@ export function getWavespeedBaseUrl(): string {
 export function getWavespeedTextModel(): string {
   const raw = (process.env.WAVESPEED_TEXT_MODEL ?? "").trim();
   return raw || WAVESPEED_DEFAULT_MODEL;
+}
+
+/** Image endpoint/model are separate from OpenAI-compatible text generation. */
+export function getWavespeedImageBaseUrl(): string {
+  const raw = (process.env.WAVESPEED_IMAGE_BASE_URL ?? "").trim();
+  return (raw || WAVESPEED_IMAGE_DEFAULT_BASE_URL).replace(/\/+$/, "");
+}
+export function getWavespeedImageModel(): string {
+  const raw = (process.env.WAVESPEED_IMAGE_MODEL ?? "").trim();
+  return raw || WAVESPEED_IMAGE_DEFAULT_MODEL;
+}
+/** Published WaveSpeed FLUX 3.1 fast 1K tier; override when selecting another tier/model. */
+export function getWavespeedSocialImageCostUsd(): number {
+  const raw = Number(process.env.WAVESPEED_SOCIAL_IMAGE_COST_USD ?? "0.015");
+  return Number.isFinite(raw) && raw > 0 ? raw : 0.015;
 }
 
 export function getQwenBaseUrl(): string {

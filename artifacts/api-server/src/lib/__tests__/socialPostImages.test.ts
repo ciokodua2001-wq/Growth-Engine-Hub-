@@ -8,42 +8,39 @@ import {
   normalizeFalRequestId,
 } from "../socialPostImages.js";
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-});
+afterEach(() => vi.unstubAllEnvs());
 
-describe("fal.ai queue integration", () => {
-  it("uses the previously tested Flux Schnell queue endpoint by default", () => {
-    expect(getFalImageModel()).toBe("fal-ai/flux-1/schnell");
-    expect(getFalImageQueueUrl()).toBe("https://queue.fal.run/fal-ai/flux-1/schnell");
+describe("WaveSpeed image endpoint configuration", () => {
+  it("uses FLUX 3.1 text-to-image with a WaveSpeed-specific image endpoint", () => {
+    expect(getFalImageModel()).toBe("black-forest-labs/flux-3.1-image/text-to-image");
+    expect(getFalImageQueueUrl()).toBe("https://api.wavespeed.ai/api/v3/black-forest-labs/flux-3.1-image/text-to-image");
   });
 
-  it("builds status/result URLs on the model family path, not the full model path", () => {
-    // Verified against the live API: submitting to fal-ai/flux-1/schnell returns
-    // status_url https://queue.fal.run/fal-ai/flux-1/requests/<id>/status
-    expect(getFalRequestsBaseUrl()).toBe("https://queue.fal.run/fal-ai/flux-1");
-    expect(getFalRequestsBaseUrl("fal-ai/flux/schnell")).toBe("https://queue.fal.run/fal-ai/flux");
+  it("keeps image configuration independent from the text endpoint", () => {
+    vi.stubEnv("WAVESPEED_BASE_URL", "https://llm.example.test/v1");
+    vi.stubEnv("WAVESPEED_IMAGE_BASE_URL", "https://image.example.test/api/v3/");
+    vi.stubEnv("WAVESPEED_IMAGE_MODEL", "vendor/model");
+    expect(getFalImageQueueUrl()).toBe("https://image.example.test/api/v3/vendor/model");
+    expect(getFalRequestsBaseUrl()).toContain("image.example.test");
   });
 
-  it("normalizes model-prefixed request IDs for Fal status/result URLs", () => {
-    expect(normalizeFalRequestId("fal-ai/model-name:123e4567-e89b-12d3-a456-426614174000"))
-      .toBe("123e4567-e89b-12d3-a456-426614174000");
-    expect(normalizeFalRequestId("123e4567-e89b-12d3-a456-426614174000"))
-      .toBe("123e4567-e89b-12d3-a456-426614174000");
+  it("uses the published WaveSpeed FLUX 3.1 fast 1K $0.015 unit price", async () => {
+    const config = await import("../textProviderConfig.js");
+    expect(config.getWavespeedSocialImageCostUsd()).toBe(0.015);
   });
 });
 
 describe("social post image art direction", () => {
-  it("uses the platform-appropriate crop for each social network", () => {
-    expect(getFalImageSize("instagram")).toBe("portrait_4_3");
-    expect(getFalImageSize("TikTok")).toBe("portrait_16_9");
-    expect(getFalImageSize("linkedin")).toBe("landscape_16_9");
-    expect(getFalImageSize("facebook")).toBe("landscape_4_3");
-    expect(getFalImageSize("x")).toBe("square_hd");
-    expect(getFalImageSize("unknown")).toBe("square_hd");
+  it("uses the platform-appropriate aspect ratio", () => {
+    expect(getFalImageSize("instagram")).toBe("4:3");
+    expect(getFalImageSize("TikTok")).toBe("9:16");
+    expect(getFalImageSize("linkedin")).toBe("16:9");
+    expect(getFalImageSize("facebook")).toBe("4:3");
+    expect(getFalImageSize("x")).toBe("1:1");
+    expect(getFalImageSize("unknown")).toBe("1:1");
   });
 
-  it("retains the post-specific visual brief and instructs a beautiful, clean photo", () => {
+  it("retains the specific visual brief and forbids text and invented logos", () => {
     const prompt = buildSocialImagePrompt(
       "A Nigerian teacher smiles as a student masters a difficult maths concept in class.",
       "instagram",

@@ -187,7 +187,7 @@ describe("authenticated trial HTTP financial gate", () => {
     expect(wavespeedSpy).toHaveBeenCalled();
   });
 
-  it("trial social content uses WaveSpeed", async () => {
+  it("trial social content uses WaveSpeed and its image route never uses fal.ai", async () => {
     const res = await request(app)
       .post(`/projects/${trialProject}/social-posts`)
       .set("x-test-user", USER)
@@ -195,7 +195,7 @@ describe("authenticated trial HTTP financial gate", () => {
     expect([200, 201]).toContain(res.status);
     expect(geminiSpy).not.toHaveBeenCalled();
     expect(wavespeedSpy).toHaveBeenCalledTimes(1);
-    expect(falSpy).not.toHaveBeenCalled();
+    expect(falSpy).toHaveBeenCalledTimes(1);
     const posts = await db.select().from(socialPostsTable).where(eq(socialPostsTable.projectId, trialProject));
     expect(posts.length).toBeGreaterThan(0);
     expect(posts[0]?.caption).toBeTruthy();
@@ -278,7 +278,7 @@ describe("authenticated trial HTTP financial gate", () => {
     const b = await request(app).post(`/projects/${trialProject}/social-posts`).set("x-test-user", USER).send(body);
     expect(b.status).toBeLessThan(500);
     expect(wavespeedSpy).toHaveBeenCalledTimes(1);
-    expect(falSpy).not.toHaveBeenCalled();
+    expect(falSpy).toHaveBeenCalledTimes(2);
     if (b.status === 200) {
       const secondCaption = Array.isArray(b.body) ? b.body[0]?.caption : b.body?.caption ?? b.body?.[0]?.caption;
       if (firstCaption && secondCaption) expect(secondCaption).toEqual(firstCaption);
@@ -355,7 +355,7 @@ describe("authenticated trial HTTP financial gate", () => {
     expect(spend.spentUsd).toBeGreaterThan(0);
   });
 
-  it("trial accounts cannot incur fal.ai image-generation expenditure", async () => {
+  it("trial social image requests cannot incur fal.ai expenditure", async () => {
     falSpy.mockClear();
     process.env.FAL_KEY = "fal-must-not-be-used";
     const res = await request(app)
