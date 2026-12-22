@@ -75,3 +75,14 @@ export async function uploadAccountLogo(file: File): Promise<string> {
   const res = await confirmAccountLogoUpload(objectPath);
   return res.logoUrl;
 }
+
+/**
+ * The logo is stored as an internal "/objects/<entityId>" reference (used by the
+ * PDF renderer). Browsers must fetch it through the authenticated storage
+ * endpoint instead, so map /objects/* -> /api/storage/objects/* for <img src>.
+ */
+export function logoDisplayUrl(logoUrl: string | null | undefined): string | null {
+  if (!logoUrl) return null;
+  if (logoUrl.startsWith("/objects/")) return `/api/storage/objects/${logoUrl.slice("/objects/".length)}`;
+  return logoUrl;
+}

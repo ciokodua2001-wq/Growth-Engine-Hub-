@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import GenerateModal from "@/components/ui/generate-modal";
 import { useCurrentUser } from "@/hooks/use-current-user";
-import { getAccountBranding, type AccountBrandingPayload } from "@/lib/brandingApi";
+import { getAccountBranding, logoDisplayUrl, type AccountBrandingPayload } from "@/lib/brandingApi";
 import { useTrialUsage } from "@/hooks/use-trial-usage";
 import { isTrialPlan } from "@/lib/plan-access";
 
@@ -256,7 +256,7 @@ function ReportBrandingBar({ projectId, projectName }: { projectId: number; proj
     <div className="mb-6 rounded-2xl border border-border bg-white/[0.03] px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-3">
       <div className="flex items-center gap-3 min-w-0">
         {marketerLogo ? (
-          <img src={marketerLogo} alt="marketer logo" className="h-9 w-auto object-contain shrink-0" />
+          <img src={logoDisplayUrl(marketerLogo) ?? undefined} alt="marketer logo" className="h-9 w-auto object-contain shrink-0" />
         ) : (
           <div className="h-9 w-9 rounded-lg flex items-center justify-center font-black text-sm shrink-0" style={{ background: branding?.primaryColor || "#00E676", color: "#04120a" }}>
             {marketerName.slice(0, 1).toUpperCase()}

@@ -6,6 +6,7 @@ import {
   saveAccountBranding,
   resetAccountBranding,
   uploadAccountLogo,
+  logoDisplayUrl,
   type AccountBrandingPayload,
 } from "@/lib/brandingApi";
 import { useCurrentUser } from "@/hooks/use-current-user";
@@ -185,7 +186,7 @@ export default function AccountBrandingPage() {
           <div className="p-5" style={{ background: "rgba(4,11,20,1)" }}>
             <div className="flex items-center gap-3 mb-3">
               {branding.logoUrl ? (
-                <img src={branding.logoUrl} alt="logo" className="h-10 w-auto object-contain" />
+                <img src={logoDisplayUrl(branding.logoUrl) ?? undefined} alt="logo" className="h-10 w-auto object-contain" />
               ) : (
                 <div className="h-10 w-10 rounded-lg flex items-center justify-center font-black" style={{ background: preview.primary }}>
                   {preview.company.slice(0, 1).toUpperCase()}
@@ -208,7 +209,7 @@ export default function AccountBrandingPage() {
           <p className="text-xs text-white/40 mb-4">Upload, replace or remove your logo. PNG with transparency is recommended.</p>
           <div className="flex items-center gap-3 flex-wrap">
             {branding.logoUrl && (
-              <img src={branding.logoUrl} alt="current logo" className="h-12 w-auto object-contain rounded-lg bg-white/[0.04] px-2 py-1" />
+              <img src={logoDisplayUrl(branding.logoUrl) ?? undefined} alt="current logo" className="h-12 w-auto object-contain rounded-lg bg-white/[0.04] px-2 py-1" />
             )}
             <label className="inline-flex items-center gap-2 border border-border bg-white/[0.04] text-white/70 hover:text-white font-semibold px-4 py-2.5 rounded-xl text-sm cursor-pointer">
               <Upload className="h-4 w-4" />
