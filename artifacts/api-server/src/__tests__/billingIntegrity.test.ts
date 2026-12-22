@@ -35,6 +35,7 @@ vi.mock("../lib/supabaseAuth.js", () => ({
 // Stub stripe-replit-sync so webhook processing never talks to Stripe.
 vi.mock("../stripeClient.js", () => ({
   getStripeSync: () => ({ processWebhook: () => Promise.resolve() }),
+  getUncachableStripeClient: () => ({ webhooks: { constructEvent: () => ({}) } }),
 }));
 
 import { requireActiveSubscription } from "../lib/authz.js";

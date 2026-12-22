@@ -1,4 +1,4 @@
-import { getStripeSync } from "./stripeClient.js";
+import { getStripeSync, getUncachableStripeClient } from "./stripeClient.js";
 import { db } from "@workspace/db";
 import { usersTable, adminNotificationsTable } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
@@ -216,8 +216,40 @@ export class WebhookHandlers {
       );
     }
 
-    const sync = await getStripeSync();
-    await sync.processWebhook(payload, signature);
+    let syncOk = false;
+    let syncErr: unknown;
+    try {
+      const sync = await getStripeSync();
+      await sync.processWebhook(payload, signature);
+      syncOk = true;
+    } catch (err) {
+      syncErr = err;
+    }
+
+    if (!syncOk) {
+      let altOk = false;
+      try {
+        const stripe = getUncachableStripeClient();
+        for (const secret of [
+          process.env.STRIPE_WEBHOOK_SECRET,
+          process.env.STRIPE_WEBHOOK_SECRET_SECONDARY,
+        ].map((s) => s?.trim()).filter((s): s is string => Boolean(s))) {
+          try {
+            stripe.webhooks.constructEvent(payload, signature, secret);
+            altOk = true;
+            logger.warn("Stripe webhook verified with an alternate signing secret; stripe-replit-sync skipped for this delivery");
+            break;
+          } catch {
+            // try next secret
+          }
+        }
+      } catch (err) {
+        logger.warn({ err }, "Alternate Stripe webhook verification unavailable");
+      }
+      if (!altOk) {
+        throw syncErr instanceof Error ? syncErr : new Error("Stripe webhook signature verification failed");
+      }
+    }
 
     try {
       const event = JSON.parse(payload.toString()) as StripeEvent;

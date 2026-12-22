@@ -113,7 +113,13 @@ export const auth = betterAuth({
   rateLimit: {
     enabled: true,
     window: 60, // seconds
-    max: 60, // requests per window per IP
+    max: 30, // requests per window per IP
+    customRules: {
+      "/sign-up/email": { window: 60, max: 5 },
+      "/sign-in/email": { window: 60, max: 10 },
+      "/forget-password": { window: 60, max: 3 },
+      "/request-password-reset": { window: 60, max: 3 },
+    },
   },
   // Trust reverse proxies (local Caddy + the old migration proxy) so
   // Better Auth resolves the real client IP from X-Forwarded-For
