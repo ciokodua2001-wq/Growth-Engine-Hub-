@@ -24,3 +24,13 @@
 - Never change approved providers or pricing without explicit owner authorization.
 - Preserve unrelated working-tree files when staging GrowthForge changes.
 - Run `git push origin main` only after isolating the exact approved slice.
+
+
+## Confirmed Lightsail SSH (2026-12-22)
+```
+ssh -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/id_growthforge_prod ubuntu@15.222.93.253
+```
+- `id_growthforge` is for GitHub (`github-growthforge`) only.
+- Overlay deploy into `/home/ubuntu/dev/app` without replacing `.env`.
+- Restart **only** `growthforge-dev-api` for DEV. Never restart `growthforge-prod-api` from a DEV task.
+- Apply additive SQL 0017–0020 against isolated `growthforge_test` before touching `growthforge_dev`.

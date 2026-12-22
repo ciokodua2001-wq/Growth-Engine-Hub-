@@ -1,25 +1,25 @@
 # Environment Topology — GrowthForge (2026-12-22)
 
-## Verified Original DEV
-- Host: AWS Lightsail instance (ca-central-1)
-- Dev app path: /home/ubuntu/dev/app
-- Dev service: growthforge-dev-api (systemd)
+## Confirmed DEV (migrated Lightsail)
+- Instance name: growthforge-box-8gb
+- Hostname: ip-172-26-6-73
+- Static IP: 15.222.93.253
+- Region: ca-central-1
+- SSH user: ubuntu
+- Authorized identity: ~/.ssh/id_growthforge_prod (IdentitiesOnly)
+- Note: ~/.ssh/id_growthforge is GitHub-only and is rejected by this host (Permission denied publickey)
+- Dev app path: /home/ubuntu/dev/app (overlay checkout, not a git working tree)
+- Dev service: growthforge-dev-api (systemd, PORT=4001)
 - Dev URL: https://dev.usegrowthforge.com
-- Deployment method: git clone + tar+scp overlay + pnpm install + build + systemd restart
-- Database: Supabase (same project for dev/prod until launch)
-
-## Current Session Host
-- Hostname: ip-172-26-2-131
-- Type: Shared Strap Bank infrastructure
-- Status: Not the authorized GrowthForge DEV box
-- Database connection from this host: failing (ENOTFOUND on pooler hostname)
-- Cleanup performed: only disposable npm/.cache + /tmp artifacts (no impact on running pm2 services)
-
-## Production Boundaries
 - Prod path: /home/ubuntu/prod/app
-- Prod service: growthforge-prod-api
-- Public URL: usegrowthforge.com (pre-launch: static Coming Soon page)
+- Prod service: growthforge-prod-api (PORT=4002) — do not restart or modify during DEV deploys
 
-## Outstanding Connection
-- The Supabase hostname in .env resolves from the original Lightsail box but not from the current shared host.
-- Next action: reconnect to the Lightsail instance before running DB-backed tests or deployment.
+## Databases on the Lightsail box (local Postgres 18)
+- growthforge_dev — DEV application database (DATABASE_URL / DIRECT_DATABASE_URL)
+- growthforge_prod — production database (do not modify during DEV work)
+- growthforge_nigeria_staging — staging isolate (do not modify)
+- growthforge_test — isolated verification database for migrations/regression (created for this release)
+
+## Session host (not the deploy target)
+- Hostname: ip-172-26-2-131 (shared Strap Bank infrastructure)
+- Role: agent workspace / source overlay origin only
