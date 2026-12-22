@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useLocation } from "wouter";
+import { Link, useSearch } from "wouter";
 import { Loader2, Save, RotateCcw, Upload, Trash2, Check, Crown, Palette, ArrowLeft } from "lucide-react";
 import {
   getAccountBranding,
@@ -50,12 +50,13 @@ function Field({
 }
 
 export default function AccountBrandingPage() {
-  const [location] = useLocation();
+  // NOTE: wouter's useLocation() returns pathname only (no query string) in v3,
+  // so read the query via useSearch() to recover the originating page.
+  const search = useSearch();
   const backHref = useMemo(() => {
-    const qs = new URLSearchParams(location.split("?")[1] ?? "");
-    const from = qs.get("from");
+    const from = new URLSearchParams(search).get("from");
     return from && from.startsWith("/") ? from : "/dashboard";
-  }, [location]);
+  }, [search]);
   const backLabel = backHref.includes("/strategy") ? "Back to Marketing Strategy" : "Back to Dashboard";
   const { data: currentUser, isLoading: loadingUser } = useCurrentUser();
   const [branding, setBranding] = useState<AccountBrandingPayload>(EMPTY);
