@@ -8,7 +8,6 @@ import {
   seoSitemapTable,
   seoWatchdogTable,
   seoComparisonPagesTable,
-  projectsTable,
 } from "@workspace/db";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { consumeQuota, meetsMinPlan } from "../lib/planLimits.js";
@@ -41,9 +40,7 @@ router.post(
     const id = parseInt(String(req.params["id"] ?? ""), 10);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid project id" }); return; }
 
-    const [project] = await db.select({ plan: projectsTable.plan }).from(projectsTable).where(eq(projectsTable.id, id));
-    if (!project) { res.status(404).json({ error: "Project not found" }); return; }
-    if (!req.isPlatformOwner && !meetsMinPlan(project.plan, "starter")) {
+    if (!req.isPlatformOwner && !meetsMinPlan(req.project?.plan ?? "trial", "starter")) {
       res.status(403).json({ error: "SEO Blog Post Generator requires a paid plan. Upgrade to unlock." });
       return;
     }
@@ -146,9 +143,7 @@ router.post(
     const id = parseInt(String(req.params["id"] ?? ""), 10);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid project id" }); return; }
 
-    const [project] = await db.select({ plan: projectsTable.plan }).from(projectsTable).where(eq(projectsTable.id, id));
-    if (!project) { res.status(404).json({ error: "Project not found" }); return; }
-    if (!req.isPlatformOwner && !meetsMinPlan(project.plan, "starter")) {
+    if (!req.isPlatformOwner && !meetsMinPlan(req.project?.plan ?? "trial", "starter")) {
       res.status(403).json({ error: "Meta Tags Generator requires a paid plan." });
       return;
     }
@@ -236,9 +231,7 @@ router.post(
     const id = parseInt(String(req.params["id"] ?? ""), 10);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid project id" }); return; }
 
-    const [project] = await db.select({ plan: projectsTable.plan }).from(projectsTable).where(eq(projectsTable.id, id));
-    if (!project) { res.status(404).json({ error: "Project not found" }); return; }
-    if (!req.isPlatformOwner && !meetsMinPlan(project.plan, "starter")) {
+    if (!req.isPlatformOwner && !meetsMinPlan(req.project?.plan ?? "trial", "starter")) {
       res.status(403).json({ error: "Schema Markup Generator requires a paid plan." });
       return;
     }
@@ -313,9 +306,7 @@ router.post(
     const id = parseInt(String(req.params["id"] ?? ""), 10);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid project id" }); return; }
 
-    const [project] = await db.select({ plan: projectsTable.plan }).from(projectsTable).where(eq(projectsTable.id, id));
-    if (!project) { res.status(404).json({ error: "Project not found" }); return; }
-    if (!req.isPlatformOwner && !meetsMinPlan(project.plan, "starter")) {
+    if (!req.isPlatformOwner && !meetsMinPlan(req.project?.plan ?? "trial", "starter")) {
       res.status(403).json({ error: "Sitemap Generator requires a paid plan." });
       return;
     }
@@ -473,9 +464,7 @@ router.post(
     const id = parseInt(String(req.params["id"] ?? ""), 10);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid project id" }); return; }
 
-    const [project] = await db.select({ plan: projectsTable.plan }).from(projectsTable).where(eq(projectsTable.id, id));
-    if (!project) { res.status(404).json({ error: "Project not found" }); return; }
-    if (!req.isPlatformOwner && !meetsMinPlan(project.plan, "starter")) {
+    if (!req.isPlatformOwner && !meetsMinPlan(req.project?.plan ?? "trial", "starter")) {
       res.status(403).json({ error: "Comparison Page Generator requires a paid plan." });
       return;
     }

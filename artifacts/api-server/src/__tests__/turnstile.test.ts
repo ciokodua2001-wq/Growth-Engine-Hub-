@@ -217,7 +217,7 @@ describe("turnstile middleware", () => {
 
   it("verifyTurnstileToken posts to siteverify without logging the secret", async () => {
     process.env.TURNSTILE_SECRET_KEY = "test-secret";
-    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => okSiteverify({ action: "password-reset" }) }));
+    const fetchMock = vi.fn(async (_url: string) => ({ ok: true, json: async () => okSiteverify({ action: "password-reset" }) }));
     vi.stubGlobal("fetch", fetchMock);
     await expect(verifyTurnstileToken("tok", "password-reset", "8.8.8.8")).resolves.toEqual({ ok: true });
     expect(fetchMock).toHaveBeenCalledOnce();

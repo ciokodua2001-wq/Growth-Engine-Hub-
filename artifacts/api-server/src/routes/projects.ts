@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, count, and, isNull } from "drizzle-orm";
+import { eq, desc, count, and, isNull, inArray } from "drizzle-orm";
 import { db } from "@workspace/db";
 import {
   usersTable,
@@ -25,7 +25,7 @@ import {
   GetProjectDashboardParams,
 } from "@workspace/api-zod";
 import { requireUserId, requireProjectOwnershipParam } from "../lib/authz.js";
-import { PLAN_PROJECT_LIMITS } from "../lib/planLimits.js";
+import { PLAN_PROJECT_LIMITS, overlayOwnerPlan, applyOwnerPlanToProjects } from "../lib/planLimits.js";
 
 const router: IRouter = Router();
 
@@ -53,7 +53,36 @@ router.get("/projects", async (req, res): Promise<void> => {
     .filter((r) => !ownedIds.has(r.project.id))
     .map((r) => ({ ...r.project, isOwner: false, isShared: true }));
 
-  res.json([...owned.map((p) => ({ ...p, isOwner: true, isShared: false })), ...shared]);
+  const [userRow] = await db.select({ plan: usersTable.plan }).from(usersTable).where(eq(usersTable.id, userId));
+  const ownerPlan = userRow?.plan ?? null;
+
+  if (ownerPlan && owned.some((p) => p.plan !== ownerPlan)) {
+    try {
+      await applyOwnerPlanToProjects(userId, ownerPlan);
+    } catch {
+      // Overlay still unlocks the workspace even if the persist write fails.
+    }
+  }
+
+  const extraOwnerIds = [
+    ...new Set(shared.map((p) => p.ownerId).filter((id): id is string => Boolean(id) && id !== userId)),
+  ];
+  const extraPlans = new Map<string, string>();
+  if (extraOwnerIds.length) {
+    const extraRows = await db
+      .select({ id: usersTable.id, plan: usersTable.plan })
+      .from(usersTable)
+      .where(inArray(usersTable.id, extraOwnerIds));
+    for (const row of extraRows) extraPlans.set(row.id, row.plan);
+  }
+
+  res.json([
+    ...owned.map((p) => ({ ...overlayOwnerPlan(p, ownerPlan), isOwner: true, isShared: false })),
+    ...shared.map((p) => {
+      const plan = p.ownerId === userId ? ownerPlan : extraPlans.get(p.ownerId ?? "") ?? null;
+      return { ...overlayOwnerPlan(p, plan), isOwner: false, isShared: true };
+    }),
+  ]);
 });
 
 // Plan tier ordering — higher index = higher tier

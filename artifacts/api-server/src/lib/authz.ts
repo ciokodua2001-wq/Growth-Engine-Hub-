@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { getAuth } from "./supabaseAuth.js";
+import { overlayOwnerPlan } from "./planLimits.js";
 import { getGenerationContext, runWithGenerationContext } from "./generationContext.js";
 import { eq, and } from "drizzle-orm";
 import { db } from "@workspace/db";
@@ -29,12 +30,23 @@ export function requireUserId(req: Request, res: Response): string | null {
   return userId;
 }
 
+
+/** Overlay the project owner's `users.plan` so paid gates don't wait on a stale `projects.plan`. */
+async function withOwnerPlan(project: Project): Promise<Project> {
+  if (!project.ownerId) return project;
+  const [owner] = await db
+    .select({ plan: usersTable.plan })
+    .from(usersTable)
+    .where(eq(usersTable.id, project.ownerId));
+  return overlayOwnerPlan(project, owner?.plan);
+}
+
 /** Loads a project only if it exists and is owned by the given user; otherwise null. */
 export async function loadOwnedProject(userId: string, projectId: number): Promise<Project | null> {
   if (Number.isNaN(projectId)) return null;
   const [project] = await db.select().from(projectsTable).where(eq(projectsTable.id, projectId));
   if (!project || project.ownerId !== userId) return null;
-  return project;
+  return withOwnerPlan(project);
 }
 
 /**
@@ -49,7 +61,7 @@ export async function loadAccessibleProject(
   const [project] = await db.select().from(projectsTable).where(eq(projectsTable.id, projectId));
   if (!project || project.deletedAt) return null;
 
-  if (project.ownerId === userId) return { project, isOwner: true };
+  if (project.ownerId === userId) return { project: await withOwnerPlan(project), isOwner: true };
 
   const [member] = await db
     .select()
@@ -61,7 +73,7 @@ export async function loadAccessibleProject(
         eq(teamMembersTable.status, "active")
       )
     );
-  if (member) return { project, isOwner: false };
+  if (member) return { project: await withOwnerPlan(project), isOwner: false };
 
   return null;
 }

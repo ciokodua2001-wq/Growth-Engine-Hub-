@@ -11,7 +11,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
-import { db, usersTable, videoWalletsTable, videoSecondLogsTable } from "@workspace/db";
+import { db, usersTable, projectsTable, videoWalletsTable, videoSecondLogsTable } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
 
 const HOUR = 3600 * 1000;
@@ -22,7 +22,9 @@ const U_DUP      = "__test_billing_dup__";
 const U_DISTINCT = "__test_billing_distinct__";
 const U_CROSS_A  = "__test_billing_cross_a__";
 const U_CROSS_B  = "__test_billing_cross_b__";
+const U_CASCADE  = "__test_billing_cascade__";
 const CUST_ID    = "cus_test_billing";
+const CUST_CASCADE = "cus_test_billing_cascade";
 const PRODUCT_ID = "prod_test_billing";
 const ACCOUNT_ID = "acct_test_billing";
 
@@ -41,13 +43,15 @@ vi.mock("../stripeClient.js", () => ({
 import { requireActiveSubscription } from "../lib/authz.js";
 import { WebhookHandlers } from "../webhookHandlers.js";
 import { creditPurchasedSeconds } from "../lib/videoWallet.js";
+import { overlayOwnerPlan } from "../lib/planLimits.js";
 
-const ALL_USERS = [U_GRACE, U_RECOVER, U_DUP, U_DISTINCT, U_CROSS_A, U_CROSS_B];
+const ALL_USERS = [U_GRACE, U_RECOVER, U_DUP, U_DISTINCT, U_CROSS_A, U_CROSS_B, U_CASCADE];
 
 async function cleanup() {
   for (const id of ALL_USERS) {
     await db.delete(videoSecondLogsTable).where(eq(videoSecondLogsTable.userId, id));
     await db.delete(videoWalletsTable).where(eq(videoWalletsTable.userId, id));
+    await db.delete(projectsTable).where(eq(projectsTable.ownerId, id));
     await db.delete(usersTable).where(eq(usersTable.id, id));
   }
   await db.execute(sql`DELETE FROM stripe.products WHERE id = ${PRODUCT_ID}`);
@@ -197,6 +201,22 @@ describe("failed-payment access policy (requireActiveSubscription)", () => {
 });
 
 describe("grace-period tracking in the Stripe webhook handler", () => {
+  it("cascades the paid plan from a subscription event onto the owner's projects", async () => {
+    await upsertUser(U_CASCADE, "active", null, CUST_CASCADE);
+    await db.delete(projectsTable).where(eq(projectsTable.ownerId, U_CASCADE));
+    const [proj] = await db
+      .insert(projectsTable)
+      .values({ name: "__test_billing_cascade__", ownerId: U_CASCADE, status: "active", plan: "trial" })
+      .returning({ id: projectsTable.id });
+
+    await sendSubEvent({ status: "active", created: Math.floor(Date.now() / 1000), customer: CUST_CASCADE, subId: "sub_cascade_starter" });
+
+    const [user] = await db.select({ plan: usersTable.plan }).from(usersTable).where(eq(usersTable.id, U_CASCADE));
+    const [after] = await db.select({ plan: projectsTable.plan }).from(projectsTable).where(eq(projectsTable.id, proj.id));
+    expect(user.plan).toBe("starter");
+    expect(after.plan).toBe("starter");
+  });
+
   it("records the first past_due entry with the authoritative Stripe event time", async () => {
     await upsertUser(U_GRACE, "active", null, CUST_ID);
     const t1 = Math.floor(Date.now() / 1000) - 10 * 3600; // 10h ago
@@ -244,6 +264,14 @@ describe("grace-period tracking in the Stripe webhook handler", () => {
 });
 
 describe("video-credit idempotency", () => {
+  it("overlayOwnerPlan overlays the holder's plan onto a stale project row without mutating it", () => {
+    const project = { id: 1, plan: "trial" };
+    expect(overlayOwnerPlan(project, "starter")).toEqual({ id: 1, plan: "starter" });
+    expect(project.plan).toBe("trial"); // original untouched
+    expect(overlayOwnerPlan(project, null)).toBe(project);
+    expect(overlayOwnerPlan(project, "trial")).toBe(project);
+  });
+
   it("credits a legitimate purchase exactly once", async () => {
     await upsertUser(U_DUP, "active", null);
     await creditPurchasedSeconds(U_DUP, 100, "sess_dup_1", 5);

@@ -5,6 +5,7 @@ import { eq, sql } from "drizzle-orm";
 import { logger } from "./lib/logger.js";
 import { creditPurchasedSeconds, resetMonthlySecondsForUser } from "./lib/videoWallet.js";
 import { getBundleBySeconds } from "./lib/videoConfig.js";
+import { applyOwnerPlanToProjects } from "./lib/planLimits.js";
 
 type StripeEvent = {
   type: string;
@@ -141,6 +142,15 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     .update(usersTable)
     .set(setFields)
     .where(eq(usersTable.stripeCustomerId, customerId));
+
+  if (priorUser?.id && plan) {
+    try {
+      const n = await applyOwnerPlanToProjects(priorUser.id, plan);
+      logger.info({ userId: priorUser.id, plan, projectsUpdated: n }, "Stripe: cascaded owner plan onto projects");
+    } catch (err) {
+      logger.warn({ err, userId: priorUser.id, plan }, "Stripe: user plan saved but project cascade failed");
+    }
+  }
 
   logger.info({ customerId, plan, stripeStatus: status }, "Stripe: user plan synced from subscription event");
 

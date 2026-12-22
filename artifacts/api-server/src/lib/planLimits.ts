@@ -95,6 +95,29 @@ export const PLAN_PROJECT_LIMITS: Record<string, number> = {
   agency: 20,
 };
 
+/**
+ * Overlay the subscription holder's plan onto a project row.
+ * `users.plan` is the source of truth; `projects.plan` can lag a checkout
+ * until the cascade write lands. Does not mutate the original row.
+ */
+export function overlayOwnerPlan<T extends { plan: string }>(
+  project: T,
+  ownerPlan: string | null | undefined,
+): T {
+  if (!ownerPlan || ownerPlan === project.plan) return project;
+  return { ...project, plan: ownerPlan };
+}
+
+/** Persist the owner's plan onto every non-deleted project they own. */
+export async function applyOwnerPlanToProjects(ownerId: string, plan: string): Promise<number> {
+  const rows = await db
+    .update(projectsTable)
+    .set({ plan })
+    .where(and(eq(projectsTable.ownerId, ownerId), isNull(projectsTable.deletedAt)))
+    .returning({ id: projectsTable.id });
+  return rows.length;
+}
+
 export const FEATURE_LABELS: Record<PlanFeature, string> = {
   analysis: "website analysis",
   competitors: "competitor discovery",

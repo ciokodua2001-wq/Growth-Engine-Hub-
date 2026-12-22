@@ -41,6 +41,8 @@ vi.mock("../lib/planLimits.js", () => ({
   consumeQuota: () => Promise.resolve({ allowed: true, message: "" }),
   meetsMinPlan: () => true,
   getQuotaRemaining: () => Promise.resolve(999),
+  overlayOwnerPlan: (p: unknown) => p,
+  applyOwnerPlanToProjects: () => Promise.resolve(0),
 }));
 vi.mock("../lib/projectContext.js", () => ({
   getGroundingContext: () => Promise.resolve(null),
