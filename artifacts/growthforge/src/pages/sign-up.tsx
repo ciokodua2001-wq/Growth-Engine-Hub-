@@ -6,6 +6,7 @@ import { Logo } from "@/components/ui/logo";
 import { PasswordInput } from "@/components/ui/password-input";
 import { authClient } from "@/lib/authClient";
 import { basePath } from "@/lib/basePath";
+import { TurnstileField, isTurnstileConfigured } from "@/components/TurnstileField";
 
 const inputClasses =
   "w-full h-11 rounded-lg bg-[#0f2035] border border-[#1e3a5f] text-white placeholder:text-[#7a8fa6] px-3.5 text-sm outline-none focus:border-[#00E676] transition-colors";
@@ -19,16 +20,26 @@ export default function SignUpPage() {
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [awaitingConfirmation, setAwaitingConfirmation] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [honeypot, setHoneypot] = useState("");
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (honeypot) return;
+    if (isTurnstileConfigured() && !turnstileToken) {
+      setError("Complete the bot check before creating an account.");
+      return;
+    }
     setLoading(true);
     try {
+      const headers: Record<string, string> = {};
+      if (turnstileToken) headers["x-turnstile-token"] = turnstileToken;
       const { data, error: signUpError } = await authClient.signUp.email({
         email,
         password,
         name: email.split("@")[0] || "User",
+        fetchOptions: { headers },
       });
       if (signUpError) {
         setError(signUpError.message ?? "Sign-up failed");
@@ -135,6 +146,17 @@ export default function SignUpPage() {
                 />
               </div>
 
+              <input
+                type="text"
+                name="company_website"
+                autoComplete="off"
+                tabIndex={-1}
+                aria-hidden="true"
+                value={honeypot}
+                onChange={(e) => setHoneypot(e.target.value)}
+                className="absolute -left-[9999px] h-0 w-0 opacity-0"
+              />
+              <TurnstileField onToken={setTurnstileToken} />
               {error && <p className="text-sm text-[#ff4757]">{error}</p>}
 
               <button

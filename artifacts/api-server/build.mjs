@@ -178,13 +178,16 @@ async function writeBuildInfo(distDir) {
   if (envCommit) {
     commit = envCommit;
   } else {
+    // Prefer the live git SHA when the build tree is a clone. A stale
+    // .source-commit overlay must not win over git (that is how /api/version
+    // reported 38569b0 after c29de31 was already on main).
     try {
-      commit = (await readFile(path.join(repoRoot, ".source-commit"), "utf8")).trim();
+      commit = execSync("git rev-parse HEAD", { cwd: repoRoot, encoding: "utf8" }).trim();
     } catch {
       try {
-        commit = execSync("git rev-parse HEAD", { cwd: repoRoot, encoding: "utf8" }).trim();
+        commit = (await readFile(path.join(repoRoot, ".source-commit"), "utf8")).trim();
       } catch {
-        // overlay deploy without git - leave unknown unless SOURCE_COMMIT is set
+        // overlay deploy without git and without SOURCE_COMMIT
       }
     }
   }

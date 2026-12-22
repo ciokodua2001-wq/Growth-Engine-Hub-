@@ -8,6 +8,7 @@ import { db, usersTable, seoSitemapTable, seoComparisonPagesTable } from "@works
 import { eq, and } from "drizzle-orm";
 import { toNodeHandler } from "better-auth/node";
 import { auth } from "./lib/betterAuth.js";
+import { requireTurnstile } from "./middlewares/turnstile.js";
 import router from "./routes/index.js";
 import { recordRequest } from "./lib/apiMetrics.js";
 import resendWebhookHandler from "./routes/resendWebhook.js";
@@ -164,6 +165,6 @@ app.use("/api", router);
 //    router so the app's own /api/auth/provision, /api/auth/me and
 //    /api/auth/start-trial routes win; everything else under /api/auth/*
 //    falls through to Better Auth.
-app.all("/api/auth/*splat", (req, res) => toNodeHandler(auth)(req, res));
+app.all("/api/auth/*splat", requireTurnstile, (req, res) => toNodeHandler(auth)(req, res));
 
 export default app;

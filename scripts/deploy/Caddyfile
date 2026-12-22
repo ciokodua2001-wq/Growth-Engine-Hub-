@@ -37,6 +37,9 @@ dev.usegrowthforge.com {
 			not path /sign-in
 			not path /sign-up
 			not path /auth/redirect
+			not path /terms
+			not path /privacy
+			not path /refund-policy
 			not header_regexp Cookie "gf_gate=9c4e7a1f2b8d6e0c5a3f9b7d1e8c4a6f"
 		}
 		basic_auth @needs_gate {
