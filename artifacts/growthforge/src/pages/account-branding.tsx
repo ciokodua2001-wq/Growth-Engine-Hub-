@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
-import { Loader2, Save, RotateCcw, Upload, Trash2, Check, Crown, Palette } from "lucide-react";
+import { Loader2, Save, RotateCcw, Upload, Trash2, Check, Crown, Palette, ArrowLeft } from "lucide-react";
 import {
   getAccountBranding,
   saveAccountBranding,
@@ -141,6 +141,12 @@ export default function AccountBrandingPage() {
   if (!eligible) {
     return (
       <div className="max-w-xl mx-auto px-6 py-16">
+        <Link
+          href="/dashboard"
+          className="inline-flex items-center gap-1.5 text-sm text-white/60 hover:text-white transition-colors mb-6"
+        >
+          <ArrowLeft className="h-4 w-4" /> Back to Dashboard
+        </Link>
         <div className="rounded-2xl border border-border bg-white/[0.03] p-8 text-center">
           <Crown className="h-10 w-10 text-[#00E676] mx-auto mb-4" />
           <h1 className="text-2xl font-black mb-2">My Branding</h1>
@@ -158,6 +164,12 @@ export default function AccountBrandingPage() {
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10">
+      <Link
+        href="/dashboard"
+        className="inline-flex items-center gap-1.5 text-sm text-white/60 hover:text-white transition-colors mb-6"
+      >
+        <ArrowLeft className="h-4 w-4" /> Back to Dashboard
+      </Link>
       <div className="flex items-start justify-between gap-4 mb-8">
         <div>
           <h1 className="text-3xl font-black tracking-tight">My Branding</h1>
