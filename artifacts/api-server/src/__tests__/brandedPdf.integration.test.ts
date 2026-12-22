@@ -17,6 +17,7 @@ import {
   marketingStrategyTable,
   competitorsTable,
   reportsTable,
+  accountBrandingTable,
 } from "@workspace/db";
 
 const USER = `__pdf_${randomUUID().slice(0, 8)}__`;
@@ -64,13 +65,21 @@ beforeAll(async () => {
     plan: "growth",
     subscriptionStatus: "active",
   }).onConflictDoNothing();
+  await db.insert(accountBrandingTable).values({
+    userId: USER,
+    companyName: "Forge Agency",
+    logoUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    primaryColor: "#00E676",
+    website: "https://forge.example",
+    email: "hello@forge.example",
+    footer: "Forge Agency · Confidential",
+  }).onConflictDoNothing();
   const [proj] = await db.insert(projectsTable).values({
     name: "Northside Coffee",
     ownerId: USER,
     status: "active",
     plan: "growth",
-    brandingCompanyName: "Northside Coffee Co",
-    brandingAccentColor: "#00E676",
+    // No project-level branding: PDF must pick up the account-owner logo/name.
   }).returning({ id: projectsTable.id });
   projectId = proj.id;
   await db.insert(businessAnalysisTable).values({
@@ -115,6 +124,7 @@ afterAll(async () => {
   await db.delete(marketingStrategyTable).where(eq(marketingStrategyTable.projectId, projectId));
   await db.delete(businessAnalysisTable).where(eq(businessAnalysisTable.projectId, projectId));
   await db.delete(projectsTable).where(eq(projectsTable.id, projectId));
+  await db.delete(accountBrandingTable).where(eq(accountBrandingTable.userId, USER));
   await db.delete(usersTable).where(eq(usersTable.id, USER));
 });
 
