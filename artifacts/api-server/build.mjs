@@ -174,10 +174,19 @@ async function rewriteBundledPinoWorkerPaths(distDir) {
 async function writeBuildInfo(distDir) {
   const repoRoot = path.resolve(artifactDir, "..", "..");
   let commit = "unknown";
-  try {
-    commit = execSync("git rev-parse HEAD", { cwd: repoRoot, encoding: "utf8" }).trim();
-  } catch {
-    // not a git checkout (e.g. prod artifact deploy) — leave unknown
+  const envCommit = (process.env.SOURCE_COMMIT || process.env.GIT_COMMIT || "").trim();
+  if (envCommit) {
+    commit = envCommit;
+  } else {
+    try {
+      commit = (await readFile(path.join(repoRoot, ".source-commit"), "utf8")).trim();
+    } catch {
+      try {
+        commit = execSync("git rev-parse HEAD", { cwd: repoRoot, encoding: "utf8" }).trim();
+      } catch {
+        // overlay deploy without git - leave unknown unless SOURCE_COMMIT is set
+      }
+    }
   }
   const info = { commit, buildTime: new Date().toISOString(), version: "0.0.0" };
   await writeFile(path.join(distDir, "build-info.json"), JSON.stringify(info, null, 2) + "\n");

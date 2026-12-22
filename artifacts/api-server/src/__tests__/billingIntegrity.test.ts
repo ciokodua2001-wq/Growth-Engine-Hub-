@@ -24,6 +24,7 @@ const U_CROSS_A  = "__test_billing_cross_a__";
 const U_CROSS_B  = "__test_billing_cross_b__";
 const CUST_ID    = "cus_test_billing";
 const PRODUCT_ID = "prod_test_billing";
+const ACCOUNT_ID = "acct_test_billing";
 
 // Stub auth identity so requireActiveSubscription resolves a per-call user id.
 vi.mock("../lib/supabaseAuth.js", () => ({
@@ -49,13 +50,35 @@ async function cleanup() {
     await db.delete(usersTable).where(eq(usersTable.id, id));
   }
   await db.execute(sql`DELETE FROM stripe.products WHERE id = ${PRODUCT_ID}`);
+  await db.execute(sql`DELETE FROM stripe.accounts WHERE id = ${ACCOUNT_ID}`);
 }
 
 beforeAll(async () => {
-  await db.execute(sql`CREATE SCHEMA IF NOT EXISTS stripe`);
-  await db.execute(sql`CREATE TABLE IF NOT EXISTS stripe.products (id text PRIMARY KEY, metadata jsonb)`);
-  await db.execute(sql`INSERT INTO stripe.products (id, metadata) VALUES (${PRODUCT_ID}, '{"plan":"starter"}'::jsonb) ON CONFLICT (id) DO UPDATE SET metadata = EXCLUDED.metadata`);
   await cleanup();
+  await db.execute(sql`CREATE SCHEMA IF NOT EXISTS stripe`);
+  // Isolated Stripe-sync schema: id and metadata are generated from _raw_data.
+  // Never insert into generated columns. Cleanup runs first so leftover
+  // fixtures cannot collide, then the account+product are created for tests.
+  const accountRaw = JSON.stringify({
+    id: ACCOUNT_ID,
+    object: "account",
+    type: "standard",
+    country: "CA",
+    email: "acct-test-billing@invalid.test",
+  });
+  const productRaw = JSON.stringify({
+    id: PRODUCT_ID,
+    object: "product",
+    active: true,
+    name: "Starter",
+    metadata: { plan: "starter" },
+  });
+  await db.execute(sql`INSERT INTO stripe.accounts (_raw_data) VALUES (CAST(${accountRaw} AS jsonb)) ON CONFLICT (id) DO NOTHING`);
+  await db.execute(sql`
+    INSERT INTO stripe.products (_account_id, _raw_data)
+    VALUES (${ACCOUNT_ID}, CAST(${productRaw} AS jsonb))
+    ON CONFLICT (id) DO UPDATE SET _raw_data = EXCLUDED._raw_data, _account_id = EXCLUDED._account_id
+  `);
 });
 
 afterAll(async () => {
