@@ -312,25 +312,38 @@ export class ObjectStorageService {
    * served via presigned URLs and never hit this path.
    */
   normalizeObjectEntityPath(rawPath: string): string {
+    if (!rawPath.startsWith("http")) return rawPath;
+
+    // Presigned PUT/GET URLs returned by getObjectEntityUploadURL() are S3
+    // path-style URLs of the form <endpoint>/<bucket>/<privateDir>/uploads/<id>?X-Amz-...
+    // (no /storage/v1/object/public/ marker). Resolve them to /objects/<entityId>
+    // by matching the private object dir against the URL pathname.
     const marker = "/storage/v1/object/public/";
     const markerIdx = rawPath.indexOf(marker);
-    if (!rawPath.startsWith("http") || markerIdx === -1) {
-      return rawPath;
+    let rawObjectPath: string;
+    if (markerIdx !== -1) {
+      rawObjectPath = rawPath.slice(markerIdx + marker.length);
+    } else {
+      try {
+        rawObjectPath = new URL(rawPath).pathname.replace(/^\/+/, "");
+      } catch {
+        return rawPath;
+      }
     }
 
-    const rawObjectPath = rawPath.slice(markerIdx + marker.length);
-
-    let objectEntityDir = this.getPrivateObjectDir();
-    if (!objectEntityDir.endsWith("/")) {
-      objectEntityDir = `${objectEntityDir}/`;
+    const dirFull = this.getPrivateObjectDir().replace(/^\/+/, "").replace(/\/+$/, "");
+    const candidates = [dirFull];
+    const segs = dirFull.split("/");
+    if (segs.length > 1) candidates.push(segs.slice(1).join("/"));
+    for (const c of candidates) {
+      if (!c) continue;
+      if (rawObjectPath.startsWith(`${c}/`)) {
+        const entityId = rawObjectPath.slice(c.length + 1);
+        if (entityId) return `/objects/${entityId}`;
+      }
     }
 
-    if (!rawObjectPath.startsWith(objectEntityDir)) {
-      return rawObjectPath;
-    }
-
-    const entityId = rawObjectPath.slice(objectEntityDir.length);
-    return `/objects/${entityId}`;
+    return rawPath;
   }
 
   async trySetObjectEntityAclPolicy(
