@@ -1,6 +1,8 @@
-# GrowthForge launch decision (authoritative, 2026-12-22)
+# GrowthForge launch decision (authoritative, 2026-12-22, SHA `888c689`)
 
 Evidence is DEV-only. No live Stripe, no billable AI, no production schema or service changes.
+DEV `/api/version` reports `888c689a8b3894a536761982976d3d00afc24bbf`. Isolated suite: **646 passed / 3 skipped / 0 failed**.
+Stripe test-mode Creator Pack: checkout `cs_test_a0PMsZ0vFIlWcNhVQwJOSiWreDO0b4OCHIWJxblcbMv3XG2B4wayiQhpEs` at $45, PaymentIntent `pi_3UpJDSGfF1AjsQ4B1HzO2Ppk` **succeeded**, wallet 300s/20bp → duplicate ignored → 285s/19bp.
 
 ## Tier decisions
 
