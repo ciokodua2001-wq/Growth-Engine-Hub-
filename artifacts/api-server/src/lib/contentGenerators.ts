@@ -1,4 +1,5 @@
 import { generateJson } from "./aiJson.js";
+import { acceptanceMockEnabled } from "./acceptanceMock.js";
 import { renderGroundingBlock, projectIdentityLabel, type GroundingContext } from "./projectContext.js";
 
 export interface SocialPostResult {
@@ -249,7 +250,7 @@ export async function generateVideoBlueprints(
 ): Promise<VideoBlueprintResult[]> {
   // DEV acceptance only: produce deterministic blueprints without a billable
   // model call. Never enabled in production (.env carries no such flag).
-  if (process.env.GROWTHFORGE_ACCEPTANCE_MOCK === "1") {
+  if (acceptanceMockEnabled()) {
     return Array.from({ length: opts.count }, (_, i) => ({
       title: `Acceptance blueprint ${i + 1}`,
       type: opts.type ?? "promo",

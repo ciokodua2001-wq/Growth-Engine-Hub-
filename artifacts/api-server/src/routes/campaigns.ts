@@ -1,8 +1,6 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, and, sql, inArray } from "drizzle-orm";
 import { db } from "@workspace/db";
-import PDFDocument from "pdfkit";
-import { PassThrough } from "stream";
 import { campaignsTable, assetsTable, reportsTable, agentMessagesTable, activityTable, competitorsTable, socialPostsTable, emailCampaignsTable, adCreativesTable, videosTable, projectsTable, contentTable, connectedAdAccountsTable, adPlatformActionsTable, campaignReservationsTable } from "@workspace/db";
 import { consumeQuota, releaseQuota, getQuotaRemaining, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
 import { reserveCampaignQuota, releaseCampaignReservation, heartbeatCampaignReservation, type CampaignDeliverableIds } from "../lib/campaignReservation.js";
@@ -37,7 +35,8 @@ import {
 } from "@workspace/api-zod";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { resolveReportBranding } from "../lib/reportBranding.js";
-import { resolveLogoBytes, stampFooters } from "../lib/reportPdf.js";
+import { buildPdfBuffer, pdfHeader, stampFooters, PDF_W } from "../lib/reportPdf.js";
+import { getAccountBranding } from "../lib/accountBranding.js";
 
 const router: IRouter = Router();
 
@@ -463,31 +462,6 @@ router.get("/projects/:id/reports", async (req, res): Promise<void> => {
 
 /* ── Campaign Report PDF ───────────────────────────────────── */
 
-const PDF_GREEN_C = "#00E676";
-const PDF_CYAN_C = "#00D4FF";
-const PDF_DARK_C = "#040B14";
-const PDF_GRAY_C = "#7a8fa6";
-const PDF_WHITE_C = "#ffffff";
-const PDF_W_C = 595 - 120;
-
-function buildPdfBufferC(builder: (doc: InstanceType<typeof PDFDocument>) => void): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    const doc = new PDFDocument({
-      size: "A4",
-      bufferPages: true,
-      margins: { top: 50, bottom: 52, left: 60, right: 60 },
-    });
-    const chunks: Buffer[] = [];
-    const stream = new PassThrough();
-    stream.on("data", (c) => chunks.push(c as Buffer));
-    stream.on("end", () => resolve(Buffer.concat(chunks)));
-    stream.on("error", reject);
-    doc.pipe(stream);
-    builder(doc);
-    doc.end();
-  });
-}
-
 router.get("/projects/:id/reports/:reportId/pdf", async (req, res): Promise<void> => {
   const projectId = parseInt(req.params.id as string, 10);
   const reportId = parseInt(req.params.reportId as string, 10);
@@ -503,38 +477,29 @@ router.get("/projects/:id/reports/:reportId/pdf", async (req, res): Promise<void
     return;
   }
 
-  const [proj] = await db.select().from(projectsTable).where(eq(projectsTable.id, projectId));
+  const proj = req.project
+    ?? (await db.select().from(projectsTable).where(eq(projectsTable.id, projectId)))[0];
 
-  const branding = resolveReportBranding(proj);
-  const logo = branding.logoUrl ? await resolveLogoBytes(branding.logoUrl) : null;
+  const accountBranding = await getAccountBranding(proj?.ownerId ?? null);
+  const branding = resolveReportBranding(proj, accountBranding);
+  const theme = req.query.theme === "light" ? "light" : "dark";
 
-  const buffer = await buildPdfBufferC((doc) => {
+  const buffer = await buildPdfBuffer(async (doc, palette) => {
     const generated = new Date().toUTCString();
     const reportTitle = `${(report.type ?? "Campaign").charAt(0).toUpperCase() + (report.type ?? "Campaign").slice(1)} Performance Report`;
     const periodLabel = report.period ?? "Monthly";
 
-    // Header
-    doc.rect(0, 0, 595, 72).fill(PDF_DARK_C);
-    let hx = 60;
-    if (logo) { try { doc.image(logo, 60, 16, { height: 36 }); hx = 116; } catch { hx = 60; } }
-    doc.font("Helvetica-Bold").fontSize(16).fillColor(branding.primary).text(branding.companyName, hx, 18);
-    if (branding.tagline) doc.font("Helvetica").fontSize(8).fillColor(PDF_GRAY_C).text(branding.tagline, hx, 38);
-    doc.font("Helvetica-Bold").fontSize(11).fillColor(PDF_WHITE_C).text(reportTitle.toUpperCase(), 60, 54);
-
-    let y = 88;
-    doc.font("Helvetica").fontSize(9).fillColor(PDF_GRAY_C)
-      .text(`Period: ${periodLabel} · Generated ${generated}`, 60, y);
-    y += 20;
+    let y = await pdfHeader(doc, reportTitle, `Period: ${periodLabel} · Generated ${generated}`, branding, undefined, palette);
 
     const section = (label: string) => {
-      if (y > 700) { doc.addPage(); y = 60; }
-      doc.font("Helvetica-Bold").fontSize(10).fillColor(branding.primary).text(label, 60, y);
-      y += 14;
+      if (y + 40 > doc.page.height - 55) { doc.addPage(); y = 55; }
+      doc.font("Helvetica-Bold").fontSize(10).fillColor(branding.primary).text(label, 60, y, { width: PDF_W });
+      y = doc.y + 5;
       doc.moveTo(60, y).lineTo(535, y).strokeColor(branding.primary).lineWidth(0.4).stroke();
       y += 8;
     };
 
-    // KPI Trends table
+    // KPI Trends table (fixed columns, WinAnsi-safe labels only).
     let kpiTrends: Array<{ metric: string; value: number | null; change: number | null; trend: string }> = [];
     if (report.kpiTrends) {
       try {
@@ -548,31 +513,24 @@ router.get("/projects/:id/reports/:reportId/pdf", async (req, res): Promise<void
       section("KEY PERFORMANCE INDICATORS");
       const colX = [60, 220, 340, 435];
       const headers = ["Metric", "Value", "Change", "Trend"];
-      doc.font("Helvetica-Bold").fontSize(8).fillColor(PDF_GRAY_C);
+      doc.font("Helvetica-Bold").fontSize(8).fillColor(palette.muted);
       headers.forEach((h, i) => doc.text(h, colX[i]!, y, { width: (colX[i + 1] ?? 535) - colX[i]! - 4, continued: i < headers.length - 1 }));
       y = doc.y + 6;
-      doc.moveTo(60, y).lineTo(535, y).strokeColor(PDF_GRAY_C).lineWidth(0.2).stroke();
+      doc.moveTo(60, y).lineTo(535, y).strokeColor(palette.border).lineWidth(0.2).stroke();
       y += 6;
 
       kpiTrends.forEach(kpi => {
-        if (y > 720) { doc.addPage(); y = 60; }
+        if (y + 16 > doc.page.height - 55) { doc.addPage(); y = 55; }
         const trendLabel =
-          kpi.trend === "up" ? "↑ Up" :
-          kpi.trend === "down" ? "↓ Down" :
-          kpi.trend === "stable" ? "→ Stable" : "—";
+          kpi.trend === "up" ? "Up" :
+          kpi.trend === "down" ? "Down" :
+          kpi.trend === "stable" ? "Stable" : "—";
         const changeLabel = kpi.change == null ? "—" : `${kpi.change >= 0 ? "+" : ""}${kpi.change}%`;
-        const cols = [
-          kpi.metric,
-          kpi.value == null ? "—" : String(kpi.value),
-          changeLabel,
-          trendLabel,
-        ];
-        const trendColor =
-          kpi.trend === "up" ? PDF_GREEN_C :
-          kpi.trend === "down" ? "#ef4444" : PDF_GRAY_C;
+        const cols = [kpi.metric, kpi.value == null ? "—" : String(kpi.value), changeLabel, trendLabel];
+        const trendColor = kpi.trend === "up" ? branding.primary : kpi.trend === "down" ? "#ef4444" : palette.muted;
         cols.forEach((v, i) => {
-          const color = i === 3 ? trendColor : PDF_WHITE_C;
-          doc.font(i === 0 ? "Helvetica" : "Helvetica").fontSize(8.5).fillColor(color)
+          const color = i === 3 ? trendColor : palette.text;
+          doc.font("Helvetica").fontSize(8.5).fillColor(color)
             .text(v, colX[i]!, y, { width: (colX[i + 1] ?? 535) - colX[i]! - 4, continued: i < cols.length - 1, lineBreak: false });
         });
         y += 16;
@@ -580,30 +538,31 @@ router.get("/projects/:id/reports/:reportId/pdf", async (req, res): Promise<void
       y += 8;
     }
 
-    // Summary
     if (report.summary) {
       section("PERFORMANCE SUMMARY");
-      doc.font("Helvetica").fontSize(9).fillColor(PDF_WHITE_C).text(report.summary, 60, y, { width: PDF_W_C });
+      doc.font("Helvetica").fontSize(9).fillColor(palette.text).text(report.summary, 60, y, { width: PDF_W });
       y = doc.y + 12;
     }
 
-    // Recommendations
     if (report.recommendations) {
       section("RECOMMENDATIONS");
       const recs = report.recommendations.split(/\n|\d+\.\s+/).map(r => r.trim()).filter(Boolean);
       recs.forEach((rec, i) => {
-        if (y > 700) { doc.addPage(); y = 60; }
-        doc.font("Helvetica").fontSize(9).fillColor(PDF_WHITE_C)
-          .text(`${i + 1}. ${rec}`, 60, y, { width: PDF_W_C });
+        if (y + 12 > doc.page.height - 55) { doc.addPage(); y = 55; }
+        doc.font("Helvetica").fontSize(9).fillColor(palette.text).text(`${i + 1}. ${rec}`, 60, y, { width: PDF_W });
         y = doc.y + 6;
       });
     }
 
-    stampFooters(doc, branding.footer, generated);
-  });
+    stampFooters(doc, branding.footer, generated, palette);
+  }, theme);
+
+  const filename = branding.isWhiteLabel
+    ? `${branding.filenamePrefix}-campaign-report.pdf`
+    : `campaign-report-${reportId}.pdf`;
 
   res.setHeader("Content-Type", "application/pdf");
-  res.setHeader("Content-Disposition", `attachment; filename="campaign-report-${reportId}.pdf"`);
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
   res.send(buffer);
 });
 

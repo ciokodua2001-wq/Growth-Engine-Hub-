@@ -1,4 +1,5 @@
 import { spawn } from "child_process";
+import { acceptanceMockEnabled } from "./acceptanceMock.js";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -178,7 +179,7 @@ export function startVideoRender(
   // provider (no billable AI). The wallet reservation in render.ts still runs,
   // so this exercises the real second-deduction path end to end. Never enabled
   // in production (.env carries no such flag).
-  if (process.env.GROWTHFORGE_ACCEPTANCE_MOCK === "1") {
+  if (acceptanceMockEnabled()) {
     void db.update(videosTable).set({
       renderStatus: "complete",
       renderError: null,

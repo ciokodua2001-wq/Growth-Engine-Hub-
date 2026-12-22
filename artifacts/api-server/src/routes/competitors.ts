@@ -1,8 +1,6 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, and, isNull } from "drizzle-orm";
 import { db } from "@workspace/db";
-import PDFDocument from "pdfkit";
-import { PassThrough } from "stream";
 import { competitorsTable, businessAnalysisTable, projectsTable, activityTable, competitorReportTable } from "@workspace/db";
 import { projectIdentityLabel } from "../lib/projectContext.js";
 import {
@@ -16,7 +14,8 @@ import { generateJson } from "../lib/aiJson.js";
 import { consumeQuota } from "../lib/planLimits.js";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { resolveReportBranding } from "../lib/reportBranding.js";
-import { resolveLogoBytes, stampFooters } from "../lib/reportPdf.js";
+import { buildPdfBuffer, pdfHeader, stampFooters, PDF_W } from "../lib/reportPdf.js";
+import { getAccountBranding } from "../lib/accountBranding.js";
 import { recordGeneratedBatch, recordGenerated, hashContent } from "../lib/contentIntegrity.js";
 
 const router: IRouter = Router();
@@ -240,32 +239,6 @@ router.get("/projects/:id/competitor-report", async (req, res): Promise<void> =>
   res.json(serializeReport(projectId, competitors, report ?? null));
 });
 
-/* ── Competitor Report PDF ─────────────────────────────────── */
-
-const PDF_GREEN = "#00E676";
-const PDF_DARK = "#040B14";
-const PDF_GRAY = "#7a8fa6";
-const PDF_WHITE = "#ffffff";
-const PDF_W = 595 - 120;
-
-function buildPdfBuffer(builder: (doc: InstanceType<typeof PDFDocument>) => void): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    const doc = new PDFDocument({
-      size: "A4",
-      bufferPages: true,
-      margins: { top: 50, bottom: 52, left: 60, right: 60 },
-    });
-    const chunks: Buffer[] = [];
-    const stream = new PassThrough();
-    stream.on("data", (c) => chunks.push(c as Buffer));
-    stream.on("end", () => resolve(Buffer.concat(chunks)));
-    stream.on("error", reject);
-    doc.pipe(stream);
-    builder(doc);
-    doc.end();
-  });
-}
-
 router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void> => {
   const params = GetCompetitorReportParams.safeParse(req.params);
   if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
@@ -276,48 +249,39 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
     .orderBy(desc(competitorsTable.createdAt));
   const [report] = await db.select().from(competitorReportTable)
     .where(eq(competitorReportTable.projectId, projectId));
-  const [project] = await db.select().from(projectsTable).where(eq(projectsTable.id, projectId));
+  const project = req.project
+    ?? (await db.select().from(projectsTable).where(eq(projectsTable.id, projectId)))[0];
 
   if (competitors.length === 0) {
     res.status(404).json({ error: "No competitor data found" });
     return;
   }
 
-  const branding = resolveReportBranding(project);
-  const logo = branding.logoUrl ? await resolveLogoBytes(branding.logoUrl) : null;
+  const accountBranding = await getAccountBranding(project?.ownerId ?? null);
+  const branding = resolveReportBranding(project, accountBranding);
+  const theme = req.query.theme === "light" ? "light" : "dark";
   const wlFilename = branding.isWhiteLabel
     ? `${branding.filenamePrefix}-competitor-report.pdf`
     : `competitor-report-${projectId}.pdf`;
 
-  const buffer = await buildPdfBuffer((doc) => {
+  const buffer = await buildPdfBuffer(async (doc, palette) => {
     const generated = new Date().toUTCString();
-
-    // Header
-    doc.rect(0, 0, 595, 72).fill(PDF_DARK);
-    let hx = 60;
-    if (logo) { try { doc.image(logo, 60, 16, { height: 36 }); hx = 116; } catch { hx = 60; } }
-    doc.font("Helvetica-Bold").fontSize(16).fillColor(branding.primary).text(branding.companyName, hx, 18);
-    if (branding.tagline) doc.font("Helvetica").fontSize(8).fillColor(PDF_GRAY).text(branding.tagline, hx, 38);
-    doc.font("Helvetica-Bold").fontSize(11).fillColor(PDF_WHITE).text("COMPETITIVE INTELLIGENCE REPORT", 60, 54);
-
-    let y = 88;
-    doc.font("Helvetica").fontSize(9).fillColor(PDF_GRAY)
-      .text(`${project?.name ?? "Project"} · Generated ${generated}`, 60, y);
-    y += 20;
+    let y = await pdfHeader(doc, "Competitive Intelligence Report", `${project?.name ?? "Project"} · Generated ${generated}`, branding, undefined, palette);
 
     const section = (label: string) => {
-      if (y > 700) { doc.addPage(); y = 60; }
-      doc.font("Helvetica-Bold").fontSize(10).fillColor(branding.primary).text(label, 60, y);
-      y += 14;
+      if (y + 40 > doc.page.height - 55) { doc.addPage(); y = 55; }
+      doc.font("Helvetica-Bold").fontSize(10).fillColor(branding.primary).text(label, 60, y, { width: PDF_W });
+      y = doc.y + 5;
       doc.moveTo(60, y).lineTo(535, y).strokeColor(branding.primary).lineWidth(0.4).stroke();
       y += 8;
     };
 
     const field = (label: string, value: string | null | undefined) => {
       if (!value) return;
-      doc.font("Helvetica-Bold").fontSize(8).fillColor(PDF_GRAY).text(label, 60, y);
+      if (y + 12 > doc.page.height - 55) { doc.addPage(); y = 55; }
+      doc.font("Helvetica-Bold").fontSize(8).fillColor(palette.muted).text(label, 60, y);
       y += 12;
-      doc.font("Helvetica").fontSize(8.5).fillColor(PDF_WHITE).text(value, 60, y, { width: PDF_W });
+      doc.font("Helvetica").fontSize(8.5).fillColor(palette.text).text(value, 60, y, { width: PDF_W });
       y = doc.y + 8;
     };
 
@@ -325,20 +289,20 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
     if (report) {
       if (report.marketGaps) {
         section("MARKET GAPS");
-        doc.font("Helvetica").fontSize(9).fillColor(PDF_WHITE).text(report.marketGaps, 60, y, { width: PDF_W });
+        doc.font("Helvetica").fontSize(9).fillColor(palette.text).text(report.marketGaps, 60, y, { width: PDF_W });
         y = doc.y + 12;
       }
       if (report.positioningOpportunities) {
         section("POSITIONING OPPORTUNITIES");
-        doc.font("Helvetica").fontSize(9).fillColor(PDF_WHITE).text(report.positioningOpportunities, 60, y, { width: PDF_W });
+        doc.font("Helvetica").fontSize(9).fillColor(palette.text).text(report.positioningOpportunities, 60, y, { width: PDF_W });
         y = doc.y + 12;
       }
       if (report.winningHooks) {
         section("WINNING HOOKS");
         const hooks = report.winningHooks.split("|").map(h => h.trim()).filter(Boolean);
         hooks.forEach(hook => {
-          if (y > 700) { doc.addPage(); y = 60; }
-          doc.font("Helvetica").fontSize(9).fillColor(PDF_WHITE).text(`• ${hook}`, 68, y, { width: PDF_W - 8 });
+          if (y + 12 > doc.page.height - 55) { doc.addPage(); y = 55; }
+          doc.font("Helvetica").fontSize(9).fillColor(palette.text).text(`• ${hook}`, 68, y, { width: PDF_W - 8 });
           y = doc.y + 4;
         });
         y += 8;
@@ -347,10 +311,9 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
 
     // Per-competitor sections
     competitors.forEach((c, i) => {
-      if (y > 660) { doc.addPage(); y = 60; }
+      if (y + 60 > doc.page.height - 55) { doc.addPage(); y = 55; }
       section(`COMPETITOR ${i + 1}: ${c.name.toUpperCase()}`);
 
-      // Score bar
       const scores: [string, number | null][] = [
         ["Hook Strength", c.hookStrength],
         ["Conversion", c.conversionPotential],
@@ -358,7 +321,7 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
       ];
       scores.forEach(([label, val]) => {
         if (val == null) return;
-        doc.font("Helvetica").fontSize(8).fillColor(PDF_GRAY).text(`${label}: `, 60, y, { continued: true });
+        doc.font("Helvetica").fontSize(8).fillColor(palette.muted).text(`${label}: `, 60, y, { continued: true });
         doc.font("Helvetica-Bold").fillColor(branding.primary).text(`${val}/100`);
         y = doc.y + 2;
       });
@@ -374,8 +337,8 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
       y += 4;
     });
 
-    stampFooters(doc, branding.footer, generated);
-  });
+    stampFooters(doc, branding.footer, generated, palette);
+  }, theme);
 
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", `attachment; filename="${wlFilename}"`);

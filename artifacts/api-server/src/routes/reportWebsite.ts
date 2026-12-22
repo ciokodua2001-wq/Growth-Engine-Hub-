@@ -3,7 +3,8 @@ import { eq, desc } from "drizzle-orm";
 import { db, projectsTable, businessAnalysisTable } from "@workspace/db";
 import { requireProjectOwnershipParam } from "../lib/authz.js";
 import { resolveReportBranding } from "../lib/reportBranding.js";
-import { resolveLogoBytes, buildPdfBuffer, pdfHeader, pdfSection, pdfBody, pdfFooter, PDF_W } from "../lib/reportPdf.js";
+import { buildPdfBuffer, pdfHeader, pdfSection, pdfBody, pdfFooter, PDF_W } from "../lib/reportPdf.js";
+import { getAccountBranding } from "../lib/accountBranding.js";
 
 const router: IRouter = Router();
 router.param("id", requireProjectOwnershipParam());
@@ -22,8 +23,9 @@ router.get("/projects/:id/website-analysis/pdf", async (req, res): Promise<void>
     return;
   }
 
-  const branding = resolveReportBranding(req.project ?? null);
-  const logo = branding.logoUrl ? await resolveLogoBytes(branding.logoUrl) : null;
+  const accountBranding = await getAccountBranding(req.project?.ownerId ?? null);
+  const branding = resolveReportBranding(req.project ?? null, accountBranding);
+  const theme = req.query.theme === "light" ? "light" : "dark";
 
   const sections = ([
     ["BUSINESS OVERVIEW", analysis.businessSummary],
@@ -47,7 +49,7 @@ router.get("/projects/:id/website-analysis/pdf", async (req, res): Promise<void>
     return;
   }
 
-  const buffer = await buildPdfBuffer(async (doc) => {
+  const buffer = await buildPdfBuffer(async (doc, palette) => {
     const generated = new Date().toUTCString();
     let y = await pdfHeader(
       doc,
@@ -55,15 +57,16 @@ router.get("/projects/:id/website-analysis/pdf", async (req, res): Promise<void>
       `${req.project?.name ?? "Project"} · Generated ${generated}`,
       branding,
       undefined,
+      palette,
     );
 
     for (const [label, content] of sections) {
-      y = pdfSection(doc, label, y, branding.primary);
-      y = pdfBody(doc, content ?? "", y);
+      y = pdfSection(doc, label, y, branding.primary, palette);
+      y = pdfBody(doc, content ?? "", y, palette);
     }
 
-    pdfFooter(doc, branding, generated);
-  });
+    pdfFooter(doc, branding, generated, palette);
+  }, theme);
 
   const filename = branding.isWhiteLabel
     ? `${branding.filenamePrefix}-website-analysis.pdf`

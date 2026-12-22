@@ -1,8 +1,6 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, and, isNull } from "drizzle-orm";
 import { db } from "@workspace/db";
-import PDFDocument from "pdfkit";
-import { PassThrough } from "stream";
 import {
   businessAnalysisTable,
   personasTable,
@@ -26,8 +24,17 @@ import { generateJson } from "../lib/aiJson.js";
 import { consumeQuota } from "../lib/planLimits.js";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { resolveReportBranding } from "../lib/reportBranding.js";
-import { stampFooters } from "../lib/reportPdf.js";
-import { resolveLogoBytes } from "../lib/reportPdf.js";
+import {
+  buildPdfBuffer,
+  pdfHeader,
+  pdfSection,
+  pdfSubBlock,
+  pdfBody,
+  pdfParseSubsections,
+  pdfResourceLinks,
+  stampFooters,
+} from "../lib/reportPdf.js";
+import { getAccountBranding } from "../lib/accountBranding.js";
 import { recordGenerated, recordGeneratedBatch, hashContent } from "../lib/contentIntegrity.js";
 import { notifyAnalysisComplete } from "../lib/emailNotifier.js";
 import { projectIdentityLabel } from "../lib/projectContext.js";
@@ -559,145 +566,6 @@ router.get("/projects/:id/strategy", async (req, res): Promise<void> => {
   });
 });
 
-/* ── shared PDF helpers ─────────────────────────────────────── */
-
-const PDF_GREEN = "#00E676";
-const PDF_CYAN = "#00D4FF";
-const PDF_DARK = "#040B14";
-const PDF_GRAY = "#7a8fa6";
-const PDF_WHITE = "#ffffff";
-const PDF_W = 595 - 120; // usable width at 60px margins
-
-function pdfHeader(doc: InstanceType<typeof PDFDocument>, title: string, subtitle: string, accentColor = PDF_GREEN, companyName = "GrowthForge AI", tagline = "Strapli Technologies Inc. · UseGrowthForge.com", logo?: Buffer | null) {
-  doc.rect(0, 0, 595, 72).fill(PDF_DARK);
-  let hx = 60;
-  if (logo) { try { doc.image(logo, 60, 16, { height: 36 }); hx = 116; } catch { hx = 60; } }
-  doc.font("Helvetica-Bold").fontSize(16).fillColor(accentColor).text(companyName, hx, 18);
-  if (tagline) doc.font("Helvetica").fontSize(8).fillColor(PDF_GRAY).text(tagline, hx, 38);
-  doc.font("Helvetica-Bold").fontSize(11).fillColor(PDF_WHITE).text(title.toUpperCase(), 60, 54);
-  doc.moveDown(0);
-  let y = 88;
-  doc.font("Helvetica").fontSize(9).fillColor(PDF_GRAY).text(subtitle, 60, y);
-  return y + 20;
-}
-
-/**
- * Server-side mirror of the UI's parseSubsections parser.
- * Splits AI text on ALL-CAPS section labels (e.g. "PRIMARY PILLAR -", "TONE:", "TOFU (...):").
- */
-function pdfParseSubsections(text: string): Array<{ label: string; body: string }> {
-  const re = /\b([A-Z]{2,}(?:\s+[A-Z]{2,})*(?:\s+\d+)?(?:\s*\([^)]{1,100}\))?)\s*(?:-|:)\s*/g;
-  const candidates: Array<{ index: number; end: number; label: string }> = [];
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    const before = text.slice(0, m.index).trim();
-    if (m.index === 0 || /\.\s*$/.test(before)) {
-      candidates.push({ index: m.index, end: m.index + m[0].length, label: m[1].trim() });
-    }
-  }
-  if (candidates.length < 2) return [{ label: "", body: text.trim() }];
-  const results: Array<{ label: string; body: string }> = [];
-  if (candidates[0].index > 0) {
-    const pre = text.slice(0, candidates[0].index).trim();
-    if (pre) results.push({ label: "", body: pre });
-  }
-  for (let i = 0; i < candidates.length; i++) {
-    const bodyEnd = candidates[i + 1]?.index ?? text.length;
-    const body = text.slice(candidates[i].end, bodyEnd).trim();
-    if (body) results.push({ label: candidates[i].label, body });
-  }
-  return results;
-}
-
-/** Renders a section title (large, colored) with a full-width underline rule. */
-function pdfSection(doc: InstanceType<typeof PDFDocument>, label: string, y: number, accentColor = PDF_GREEN): number {
-  if (y > 110) y += 16;
-  if (y + 40 > doc.page.height - 55) { doc.addPage(); y = 55; }
-  doc.font("Helvetica-Bold").fontSize(11).fillColor(accentColor).text(label, 60, y, { width: PDF_W });
-  y = doc.y + 3;
-  doc.moveTo(60, y).lineTo(535, y).strokeColor(accentColor).lineWidth(0.7).stroke();
-  return y + 10;
-}
-
-/** Renders a labeled sub-section: left accent bar + bold label + body text. */
-function pdfSubBlock(
-  doc: InstanceType<typeof PDFDocument>,
-  label: string,
-  body: string,
-  y: number,
-  accentColor = PDF_GREEN,
-): number {
-  if (y + 50 > doc.page.height - 55) { doc.addPage(); y = 55; }
-  if (label) {
-    doc.rect(60, y + 1, 3, 10).fill(accentColor);
-    doc.font("Helvetica-Bold").fontSize(8.5).fillColor(accentColor)
-      .text(label, 68, y, { width: PDF_W - 8 });
-    y = doc.y + 3;
-    doc.font("Helvetica").fontSize(9).fillColor("#b0c4d8")
-      .text(body, 68, y, { width: PDF_W - 8 });
-  } else {
-    doc.font("Helvetica").fontSize(9).fillColor(PDF_WHITE)
-      .text(body, 60, y, { width: PDF_W });
-  }
-  return doc.y + 12;
-}
-
-/** Renders a "Tools & Resources" footer block with clickable hyperlinks. */
-function pdfResourceLinks(
-  doc: InstanceType<typeof PDFDocument>,
-  resources: Array<{ name: string; url: string; description: string }>,
-  y: number,
-): number {
-  if (y + 30 > doc.page.height - 55) { doc.addPage(); y = 55; }
-  y += 4;
-  doc.moveTo(60, y).lineTo(535, y).strokeColor("#1e2e40").lineWidth(0.5).stroke();
-  y += 6;
-  doc.font("Helvetica-Bold").fontSize(7).fillColor("#4a6070").text("TOOLS & RESOURCES", 60, y);
-  y = doc.y + 4;
-  for (const r of resources) {
-    if (y + 12 > doc.page.height - 55) { doc.addPage(); y = 55; }
-    doc.font("Helvetica-Bold").fontSize(8).fillColor("#4488bb")
-      .text(`↗ ${r.name}`, 60, y, { link: r.url, underline: true, continued: true });
-    doc.font("Helvetica").fontSize(8).fillColor("#4a6070")
-      .text(` - ${r.description}`, { underline: false, continued: false });
-    y = doc.y + 2;
-  }
-  return y + 8;
-}
-
-function pdfBody(doc: InstanceType<typeof PDFDocument>, text: string, y: number): number {
-  doc.font("Helvetica").fontSize(9).fillColor(PDF_WHITE).text(text, 60, y, { width: PDF_W });
-  return doc.y + 12;
-}
-
-function buildPdfBuffer(builder: (doc: InstanceType<typeof PDFDocument>) => void): Promise<Buffer> {
-  return new Promise<Buffer>((resolve, reject) => {
-    const doc = new PDFDocument({
-      size: "A4",
-      bufferPages: true,
-      margins: { top: 50, bottom: 52, left: 60, right: 60 },
-    });
-
-    // Draw dark background on every page so white text is visible
-    const fillBackground = () => {
-      doc.save();
-      doc.rect(0, 0, doc.page.width, doc.page.height).fill(PDF_DARK);
-      doc.restore();
-    };
-    fillBackground(); // initial page
-    doc.on("pageAdded", fillBackground);
-
-    const chunks: Buffer[] = [];
-    const stream = new PassThrough();
-    stream.on("data", (c) => chunks.push(c as Buffer));
-    stream.on("end", () => resolve(Buffer.concat(chunks)));
-    stream.on("error", reject);
-    doc.pipe(stream);
-    builder(doc);
-    doc.end();
-  });
-}
-
 /* ── Strategy PDF ──────────────────────────────────────────── */
 
 const STRATEGY_PDF_RESOURCES: Record<string, Array<{ name: string; url: string; description: string }>> = {
@@ -750,14 +618,15 @@ router.get("/projects/:id/strategy/pdf", async (req, res): Promise<void> => {
     .orderBy(desc(marketingStrategyTable.createdAt));
   if (!strategy) { res.status(404).json({ error: "No strategy found" }); return; }
 
-  const [project] = await db.select().from(projectsTable).where(eq(projectsTable.id, params.data.id));
+  const project = req.project
+    ?? (await db.select().from(projectsTable).where(eq(projectsTable.id, params.data.id)))[0];
+  const accountBranding = await getAccountBranding(project?.ownerId ?? null);
+  const branding = resolveReportBranding(project, accountBranding);
+  const theme = req.query.theme === "light" ? "light" : "dark";
 
-  const branding = resolveReportBranding(project);
-  const logo = branding.logoUrl ? await resolveLogoBytes(branding.logoUrl) : null;
-
-  const buffer = await buildPdfBuffer((doc) => {
+  const buffer = await buildPdfBuffer(async (doc, palette) => {
     const generated = new Date().toUTCString();
-    let y = pdfHeader(doc, "Marketing Strategy", `${project?.name ?? "Project"} · Generated ${generated}`, branding.primary, branding.companyName, branding.tagline, logo);
+    let y = await pdfHeader(doc, "Marketing Strategy", `${project?.name ?? "Project"} · Generated ${generated}`, branding, undefined, palette);
 
     const sections: [string, string | null][] = [
       ["POSITIONING STATEMENT", strategy.positioningStatement],
@@ -771,20 +640,24 @@ router.get("/projects/:id/strategy/pdf", async (req, res): Promise<void> => {
 
     for (const [sectionLabel, content] of sections) {
       if (!content) continue;
-      y = pdfSection(doc, sectionLabel, y, branding.primary);
+      y = pdfSection(doc, sectionLabel, y, branding.primary, palette);
       const subsections = pdfParseSubsections(content);
       for (const { label, body } of subsections) {
-        y = pdfSubBlock(doc, label, body, y, branding.primary);
+        y = pdfSubBlock(doc, label, body, y, branding.primary, palette);
       }
       const sectionResources = STRATEGY_PDF_RESOURCES[sectionLabel];
-      if (sectionResources) y = pdfResourceLinks(doc, sectionResources, y);
+      if (sectionResources) y = pdfResourceLinks(doc, sectionResources, y, branding.primary, palette);
     }
 
-    stampFooters(doc, branding.footer, generated);
-  });
+    stampFooters(doc, branding.footer, generated, palette);
+  }, theme);
+
+  const filename = branding.isWhiteLabel
+    ? `${branding.filenamePrefix}-strategy.pdf`
+    : `strategy-${params.data.id}.pdf`;
 
   res.setHeader("Content-Type", "application/pdf");
-  res.setHeader("Content-Disposition", `attachment; filename="strategy-${params.data.id}.pdf"`);
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
   res.send(buffer);
 });
 

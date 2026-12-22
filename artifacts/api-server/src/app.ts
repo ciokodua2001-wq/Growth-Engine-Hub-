@@ -13,6 +13,9 @@ import { recordRequest } from "./lib/apiMetrics.js";
 import resendWebhookHandler from "./routes/resendWebhook.js";
 import { logger } from "./lib/logger.js";
 import { WebhookHandlers } from "./webhookHandlers.js";
+import { assertAcceptanceMockNotArmedInProduction } from "./lib/acceptanceMock.js";
+
+assertAcceptanceMockNotArmedInProduction();
 
 const app: Express = express();
 
