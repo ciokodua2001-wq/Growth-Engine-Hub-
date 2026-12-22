@@ -11,9 +11,9 @@ import {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("WaveSpeed image endpoint configuration", () => {
-  it("uses FLUX 3.1 text-to-image with a WaveSpeed-specific image endpoint", () => {
-    expect(getFalImageModel()).toBe("black-forest-labs/flux-3.1-image/text-to-image");
-    expect(getFalImageQueueUrl()).toBe("https://api.wavespeed.ai/api/v3/black-forest-labs/flux-3.1-image/text-to-image");
+  it("uses the owner-approved WaveSpeed FLUX Schnell model", () => {
+    expect(getFalImageModel()).toBe("wavespeed-ai/flux-schnell");
+    expect(getFalImageQueueUrl()).toBe("https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-schnell");
   });
 
   it("keeps image configuration independent from the text endpoint", () => {
@@ -24,9 +24,9 @@ describe("WaveSpeed image endpoint configuration", () => {
     expect(getFalRequestsBaseUrl()).toContain("image.example.test");
   });
 
-  it("uses the published WaveSpeed FLUX 3.1 fast 1K $0.015 unit price", async () => {
+  it("uses the owner-approved WaveSpeed FLUX Schnell $0.003 unit price", async () => {
     const config = await import("../textProviderConfig.js");
-    expect(config.getWavespeedSocialImageCostUsd()).toBe(0.015);
+    expect(config.getWavespeedSocialImageCostUsd()).toBe(0.003);
   });
 });
 

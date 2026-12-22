@@ -12,6 +12,7 @@ export const socialImageOperationsTable = pgTable(
     contentHash: text("content_hash").notNull(),
     status: text("status").notNull().default("reserved"),
     resultUrl: text("result_url"),
+    creditRecordedAt: timestamp("credit_recorded_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

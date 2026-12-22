@@ -347,7 +347,7 @@ router.post("/projects/:id/social-posts", requireActiveSubscription, async (req,
     return;
   }
 
-  // WaveSpeed FLUX 3.1 fast 1K is the social-image provider. Trial image cost
+  // Owner-approved WaveSpeed FLUX Schnell is the social-image provider. Trial image cost
   // is reserved/reconciled against the same cumulative ledger as trial text.
   let imageUrls: string[];
   try {
@@ -356,7 +356,7 @@ router.post("/projects/:id/social-posts", requireActiveSubscription, async (req,
       return generateAndUploadSocialImage(post.imagePrompt, post.platform, req.log);
     }));
   } catch (err) {
-    req.log.error({ err, projectId, imageProvider: "wavespeed", imageModel: "black-forest-labs/flux-3.1-image/text-to-image" }, "Social post raster generation failed");
+    req.log.error({ err, projectId, imageProvider: "wavespeed", imageModel: "wavespeed-ai/flux-schnell" }, "Social post raster generation failed");
     const status = err instanceof TrialSoftRestrictedError || err instanceof TrialBudgetExceededError ? 403 : 502;
     res.status(status).json({
       error: err instanceof Error ? err.message : "Social post images could not be generated.",

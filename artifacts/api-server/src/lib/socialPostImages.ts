@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
-import { db, socialImageOperationsTable } from "@workspace/db";
+import { and, eq, isNull } from "drizzle-orm";
+import { db, platformCreditBanksTable, platformCreditTransactionsTable, socialImageOperationsTable } from "@workspace/db";
 import { objectStorageClient, signObjectURL } from "./objectStorage.js";
 import { getGenerationContext } from "./generationContext.js";
 import { buildTrialOperationKey } from "./operationKey.js";
@@ -73,8 +73,7 @@ async function generateWaveSpeedImage(imageBrief: string, platform: string, key:
   const submit = await fetch(endpoint, {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    // 1K fast is the provider-verified tier matching our $0.015 trial reserve.
-    body: JSON.stringify({ prompt: buildSocialImagePrompt(imageBrief, platform), aspect_ratio: getFalImageSize(platform), resolution: "1k", mode: "fast", output_format: "jpeg" }),
+    body: JSON.stringify({ prompt: buildSocialImagePrompt(imageBrief, platform), size: "1024*1024", num_images: 1, output_format: "jpeg" }),
     signal: AbortSignal.timeout(30_000),
   });
   const text = await submit.text();
@@ -100,8 +99,47 @@ async function storeImage(bytes: Buffer, platform: string): Promise<string> {
   return signObjectURL({ bucketName: bucketId, objectName, method: "GET", ttlSec: 2_592_000 });
 }
 
+/** Finalize the image and its WaveSpeed USD bank debit atomically and once. */
+async function finalizeImageAndRecordCredit(input: {
+  operationKey: string; url: string; amountUsd: number; projectId: number | null; userId: string;
+}): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [operation] = await tx.select().from(socialImageOperationsTable)
+      .where(and(eq(socialImageOperationsTable.operationKey, input.operationKey), isNull(socialImageOperationsTable.creditRecordedAt)))
+      .for("update");
+    if (!operation) {
+      const [existing] = await tx.select().from(socialImageOperationsTable)
+        .where(eq(socialImageOperationsTable.operationKey, input.operationKey));
+      if (existing?.status === "completed" && existing.resultUrl === input.url) return;
+      throw new Error("Social image credit is already recorded or operation cannot be finalized.");
+    }
+
+    await tx.insert(platformCreditBanksTable).values({
+      provider: "wavespeed", displayName: "WaveSpeed AI", unit: "USD", balance: 0, peakBalance: 0, totalAdded: 0,
+    }).onConflictDoNothing({ target: platformCreditBanksTable.provider });
+    const [bank] = await tx.select().from(platformCreditBanksTable)
+      .where(eq(platformCreditBanksTable.provider, "wavespeed")).for("update");
+    if (!bank) throw new Error("WaveSpeed credit bank could not be initialized.");
+    const balanceAfter = Math.max(0, bank.balance - input.amountUsd);
+    await tx.update(platformCreditBanksTable).set({
+        balance: balanceAfter,
+        totalUsdSpent: (bank.totalUsdSpent ?? 0) + input.amountUsd,
+        totalCreditsConsumed: (bank.totalCreditsConsumed ?? 0) + input.amountUsd,
+        updatedAt: new Date(),
+    }).where(eq(platformCreditBanksTable.provider, "wavespeed"));
+    await tx.insert(platformCreditTransactionsTable).values({
+      provider: "wavespeed", type: "deduction", amount: input.amountUsd, balanceAfter,
+      description: `Social image generation (${getWavespeedImageModel()})`,
+      referenceId: `social-image:${input.operationKey}`, projectId: input.projectId, userId: input.userId,
+    });
+    await tx.update(socialImageOperationsTable).set({
+      status: "completed", resultUrl: input.url, creditRecordedAt: new Date(), updatedAt: new Date(),
+    }).where(eq(socialImageOperationsTable.operationKey, input.operationKey));
+  });
+}
+
 /**
- * Social post raster generation is WaveSpeed-only (FLUX 3.1 fast 1K by default), shared-key,
+ * Social post raster generation is WaveSpeed-only (owner-approved FLUX Schnell model), shared-key,
  * independently configured from the WaveSpeed LLM endpoint. Trial requests use
  * the same cumulative $0.09/$0.11/$0.14 ledger as trial text and persist results
  * for idempotent replay. Provider submission uncertainty is never auto-retried.
@@ -154,7 +192,7 @@ export async function generateAndUploadSocialImage(
     providerStarted = true;
     const bytes = await generateWaveSpeedImage(imageBrief, platform, key);
     const url = await storeImage(bytes, platform);
-    await db.update(socialImageOperationsTable).set({ status: "completed", resultUrl: url, updatedAt: new Date() }).where(and(eq(socialImageOperationsTable.operationKey, operationKey), eq(socialImageOperationsTable.status, "reserved")));
+    await finalizeImageAndRecordCredit({ operationKey, url, amountUsd: price, projectId, userId: ctx.userId });
     if (trialReserved) await reconcileTrialTextSpend(ctx.userId, operationKey, price, price, { url, provider: "wavespeed", model: getWavespeedImageModel() });
     return url;
   } catch (err) {

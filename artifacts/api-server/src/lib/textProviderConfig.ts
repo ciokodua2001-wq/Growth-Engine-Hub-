@@ -190,7 +190,7 @@ export function getQwenAudioModel(): string {
 export const WAVESPEED_DEFAULT_BASE_URL = "https://llm.wavespeed.ai/v1";
 export const WAVESPEED_DEFAULT_MODEL = "qwen/qwen3.7-flash";
 export const WAVESPEED_IMAGE_DEFAULT_BASE_URL = "https://api.wavespeed.ai/api/v3";
-export const WAVESPEED_IMAGE_DEFAULT_MODEL = "black-forest-labs/flux-3.1-image/text-to-image";
+export const WAVESPEED_IMAGE_DEFAULT_MODEL = "wavespeed-ai/flux-schnell";
 
 export function getWavespeedApiKey(): string | null {
   const raw = (process.env.WAVESPEED_API_KEY ?? "").trim();
@@ -214,10 +214,10 @@ export function getWavespeedImageModel(): string {
   const raw = (process.env.WAVESPEED_IMAGE_MODEL ?? "").trim();
   return raw || WAVESPEED_IMAGE_DEFAULT_MODEL;
 }
-/** Published WaveSpeed FLUX 3.1 fast 1K tier; override when selecting another tier/model. */
+/** Owner-approved WaveSpeed FLUX Schnell unit cost. */
 export function getWavespeedSocialImageCostUsd(): number {
-  const raw = Number(process.env.WAVESPEED_SOCIAL_IMAGE_COST_USD ?? "0.015");
-  return Number.isFinite(raw) && raw > 0 ? raw : 0.015;
+  const raw = Number(process.env.WAVESPEED_SOCIAL_IMAGE_COST_USD ?? "0.003");
+  return Number.isFinite(raw) && raw > 0 ? raw : 0.003;
 }
 
 export function getQwenBaseUrl(): string {
