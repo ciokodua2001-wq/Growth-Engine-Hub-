@@ -1661,17 +1661,16 @@ export default function ProjectVideos() {
         </div>
       </div>
 
-      {/* ── Full-width Video Production Wallet (beneath creation controls) ── */}
-      {!isTrial && (
-        <div className="mt-4 mb-6 w-full">
-          <VideoWalletWidget
-            targetDuration={targetDuration}
-            blueprintCount={blueprintCount}
-            mode={mode}
-            projectId={projectId}
-          />
-        </div>
-      )}
+      {/* Video packs are one-time purchases and are available on Trial.
+          Generation and render stay locked via isTrial below. */}
+      <div className="mt-4 mb-6 w-full">
+        <VideoWalletWidget
+          targetDuration={targetDuration}
+          blueprintCount={blueprintCount}
+          mode={mode}
+          projectId={projectId}
+        />
+      </div>
 
       {/* ── General usage (collapsed by default within Commercial Studio) ── */}
       <UsagePanel projectId={projectId} plan={plan} defaultCollapsed />
