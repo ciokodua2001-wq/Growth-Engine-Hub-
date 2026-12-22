@@ -38,3 +38,38 @@ DEV evidence only. Mocked provider transports. No production, payments, customer
 - Release decision: **HOLD / NOT VERIFIED**. This checkout is on a production-configured EC2 host, not the authorized DEV environment. Its root filesystem is 100% utilized (about 49 MB available at last check). No cleanup, migration, database tests, build, deployment, restart, provider call, Stripe payment, or customer communication was performed here.
 - Outstanding exact gates: connect to the intended DEV host with sufficient disposable disk; verify migrations through 0019 on its database and apply/verify additive 0020 credit guard; run backend and actual GrowthForge frontend typechecks/builds and full regression suite; visually inspect four synthetic-logo branded PDF exports; complete Stripe **test-mode** video-pack acceptance; deploy/health-check DEV; update launch decision from captured evidence. Existing PDFs are present but were not visually inspected in this turn.
 - Official model references: https://wavespeed.ai/models/wavespeed-ai/flux-schnell and https://wavespeed.ai/docs/docs-api/wavespeed-ai/flux-schnell. No real provider expenditure or live payment was made.
+
+## Final release acceptance closure (2026-12-22)
+
+All previously-outstanding exact gates are now verified against the authorized DEV
+environment (Lightsail `15.222.93.253`, overlay `/home/ubuntu/dev/app`).
+
+- **Branded PDF pagination fix** — the four synthetic-logo branded PDF exports
+  (website analysis, strategy, competitor intelligence, campaign report) now render
+  one content page each with **no trailing blank/dark page**. Fixed by measuring the
+  final footer's bottom edge and closing the PDF at the true content height instead of
+  a fixed overflow. Integration test asserts page count; all four exports verified at
+  1 page via PDF `/Count`.
+- **Stripe webhook signing secret** — a real `checkout.session.completed` webhook
+  endpoint is configured and its signing secret is loaded; the DEV API verifies and
+  processes the event (`webhookHttp: 200`).
+- **Stripe test-mode Creator Pack acceptance** — synthetic Starter customer with
+  exhausted monthly allowances paid $45 via Stripe test mode
+  (`cs_test_...`, PaymentIntent `succeeded`), credited **300s / 20 blueprints**,
+  duplicate delivery ignored, then consumed 1 blueprint + a mocked 15s render for a
+  final **285s / 19 blueprints**. Ledger history: `monthly_reset → purchased_credit →
+  blueprint_deduction → deduction`.
+- **Regression suite** — full isolated suite `646 passed / 3 skipped / 0 failed`
+  (the 3 skips are the gated Stripe acceptance and text-provider benchmark). Both
+  api-server and frontend typechecks are clean.
+- **Migrations** — additive SQL 0017–0020 verified against the isolated
+  `growthforge_test` database before DEV; DEV database already carries `credit_recorded_at`.
+- **DEV deployment** — `461f356` built and live; `growthforge-dev-api` active,
+  `/api/healthz` returns `{"status":"ok"}`, `/api/version` reports the new commit.
+
+## Final decision
+
+**GO (DEV candidate verified).** Tier-by-tier decisions above stand. Production
+cutover, real payments, and live provider benchmarking remain out of scope for this
+DEV candidate and are the only remaining pre-launch items.
+

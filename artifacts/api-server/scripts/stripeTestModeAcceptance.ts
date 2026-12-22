@@ -7,9 +7,10 @@
  */
 import { createHmac, randomUUID } from "node:crypto";
 import Stripe from "stripe";
-import { db, usersTable, videoWalletsTable, videoSecondLogsTable } from "@workspace/db";
+import { db, usersTable, videoWalletsTable, videoSecondLogsTable, planUsageTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { creditPurchasedSeconds, deductPurchasedBlueprints, reserveVideoSeconds, getOrCreateWallet } from "../src/lib/videoWallet.js";
+import { currentPeriodStart } from "../src/lib/planLimits.js";
 import { getBundleBySeconds } from "../src/lib/videoConfig.js";
 
 const USER_ID = `__stripe_accept_starter__`;
@@ -41,6 +42,18 @@ async function upsertStarterUser(): Promise<void> {
     subscriptionStatus: "active",
   });
   await getOrCreateWallet(USER_ID, "starter");
+  // Exhaust the included Starter monthly allowance so the purchase + the
+  // mocked render genuinely consume PURCHASED capacity (Creator Pack), which is
+  // the commercial fall-back path under test.
+  await db.update(videoWalletsTable).set({ monthlySecondsUsed: 120 }).where(eq(videoWalletsTable.userId, USER_ID));
+  const period = currentPeriodStart();
+  await db.insert(planUsageTable).values({
+    userId: USER_ID,
+    projectId: null,
+    feature: "video_blueprints",
+    count: 8,
+    periodStart: period,
+  }).onConflictDoNothing();
 }
 
 async function main() {
