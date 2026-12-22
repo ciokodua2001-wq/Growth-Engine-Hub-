@@ -39,7 +39,11 @@ export async function resolveLogoBytes(logoRef: string, resolveSigned?: LogoReso
 
 export function buildPdfBuffer(builder: (doc: InstanceType<typeof PDFDocument>) => void | Promise<void>): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
-    const doc = new PDFDocument({ margin: PDF_MARGIN, size: "A4" });
+    const doc = new PDFDocument({
+      size: "A4",
+      bufferPages: true,
+      margins: { top: 50, bottom: 52, left: 60, right: 60 },
+    });
     const fillBackground = () => {
       doc.save();
       doc.rect(0, 0, doc.page.width, doc.page.height).fill(PDF_DARK);
@@ -59,6 +63,29 @@ export function buildPdfBuffer(builder: (doc: InstanceType<typeof PDFDocument>) 
       .then(() => doc.end())
       .catch(reject);
   });
+}
+
+/** Stamp a footer on every buffered page without creating a trailing blank page. */
+export function stampFooters(
+  doc: InstanceType<typeof PDFDocument>,
+  footer: string,
+  generated: string,
+): void {
+  const range = doc.bufferedPageRange();
+  for (let i = 0; i < range.count; i++) {
+    doc.switchToPage(range.start + i);
+    const savedBottom = doc.page.margins.bottom;
+    doc.page.margins.bottom = 0;
+    const y = doc.page.height - 22;
+    doc.save();
+    doc.strokeColor("#1e2e40").lineWidth(0.5);
+    doc.moveTo(60, y - 6).lineTo(535, y - 6).stroke();
+    doc.font("Helvetica").fontSize(7).fillColor(PDF_GRAY);
+    doc.text(`${footer} · ${generated}`, 60, y, { width: 340, lineBreak: false, ellipsis: true });
+    doc.text(`Page ${i + 1} of ${range.count}`, 400, y, { width: 135, align: "right", lineBreak: false });
+    doc.restore();
+    doc.page.margins.bottom = savedBottom;
+  }
 }
 
 /** Render the branded header bar (logo + company + contact + title). Returns the
@@ -161,12 +188,7 @@ export function pdfParseSubsections(text: string): Array<{ label: string; body: 
   return results;
 }
 
-/** Draw the footer (custom footer text + page number) on the current page. */
+/** Draw the footer on every buffered page (never at y=820 — that overflowed into a blank page). */
 export function pdfFooter(doc: InstanceType<typeof PDFDocument>, branding: ReportBranding, generated: string): void {
-  const y = doc.page.height - 28;
-  doc.moveTo(60, y - 4).lineTo(535, y - 4).strokeColor("#1e2e40").lineWidth(0.5).stroke();
-  doc.font("Helvetica").fontSize(7).fillColor(PDF_GRAY)
-    .text(`${branding.footer} · ${generated}`, 60, y, { width: PDF_W, align: "left", continued: false });
-  doc.font("Helvetica").fontSize(7).fillColor(PDF_GRAY)
-    .text(`Page ${doc.bufferedPageRange().start + 1}`, 495, y, { width: 40, align: "right" });
+  stampFooters(doc, branding.footer, generated);
 }

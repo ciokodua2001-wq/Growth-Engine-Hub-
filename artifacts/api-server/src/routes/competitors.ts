@@ -16,7 +16,7 @@ import { generateJson } from "../lib/aiJson.js";
 import { consumeQuota } from "../lib/planLimits.js";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { resolveReportBranding } from "../lib/reportBranding.js";
-import { resolveLogoBytes } from "../lib/reportPdf.js";
+import { resolveLogoBytes, stampFooters } from "../lib/reportPdf.js";
 import { recordGeneratedBatch, recordGenerated, hashContent } from "../lib/contentIntegrity.js";
 
 const router: IRouter = Router();
@@ -250,7 +250,11 @@ const PDF_W = 595 - 120;
 
 function buildPdfBuffer(builder: (doc: InstanceType<typeof PDFDocument>) => void): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
-    const doc = new PDFDocument({ margin: 60, size: "A4" });
+    const doc = new PDFDocument({
+      size: "A4",
+      bufferPages: true,
+      margins: { top: 50, bottom: 52, left: 60, right: 60 },
+    });
     const chunks: Buffer[] = [];
     const stream = new PassThrough();
     stream.on("data", (c) => chunks.push(c as Buffer));
@@ -370,8 +374,7 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
       y += 4;
     });
 
-    doc.font("Helvetica").fontSize(7).fillColor(PDF_GRAY)
-      .text(`${branding.footer} · ${generated}`, 60, 820, { width: PDF_W, align: "center" });
+    stampFooters(doc, branding.footer, generated);
   });
 
   res.setHeader("Content-Type", "application/pdf");

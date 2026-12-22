@@ -37,7 +37,7 @@ import {
 } from "@workspace/api-zod";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { resolveReportBranding } from "../lib/reportBranding.js";
-import { resolveLogoBytes } from "../lib/reportPdf.js";
+import { resolveLogoBytes, stampFooters } from "../lib/reportPdf.js";
 
 const router: IRouter = Router();
 
@@ -472,7 +472,11 @@ const PDF_W_C = 595 - 120;
 
 function buildPdfBufferC(builder: (doc: InstanceType<typeof PDFDocument>) => void): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
-    const doc = new PDFDocument({ margin: 60, size: "A4" });
+    const doc = new PDFDocument({
+      size: "A4",
+      bufferPages: true,
+      margins: { top: 50, bottom: 52, left: 60, right: 60 },
+    });
     const chunks: Buffer[] = [];
     const stream = new PassThrough();
     stream.on("data", (c) => chunks.push(c as Buffer));
@@ -595,8 +599,7 @@ router.get("/projects/:id/reports/:reportId/pdf", async (req, res): Promise<void
       });
     }
 
-    doc.font("Helvetica").fontSize(7).fillColor(PDF_GRAY_C)
-      .text(`${branding.footer} · ${generated}`, 60, 820, { width: PDF_W_C, align: "center" });
+    stampFooters(doc, branding.footer, generated);
   });
 
   res.setHeader("Content-Type", "application/pdf");

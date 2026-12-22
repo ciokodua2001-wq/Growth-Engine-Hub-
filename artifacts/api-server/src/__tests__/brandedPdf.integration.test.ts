@@ -118,9 +118,20 @@ afterAll(async () => {
   await db.delete(usersTable).where(eq(usersTable.id, USER));
 });
 
+function pdfPageCount(buf: Buffer): number {
+  const latin = buf.toString("latin1");
+  const catalog = latin.match(/\/Type\s*\/Pages\b[\s\S]{0,200}?\/Count\s+(\d+)/);
+  if (catalog) return Number(catalog[1]);
+  return (latin.match(/\/Type\s*\/Page(?!s)/g) ?? []).length;
+}
+
 function assertPdf(buf: Buffer, filename: string) {
   expect(buf.slice(0, 5).toString("utf8")).toBe("%PDF-");
   expect(buf.length).toBeGreaterThan(500);
+  const pages = pdfPageCount(buf);
+  expect(pages).toBeGreaterThanOrEqual(1);
+  // Short fixture reports must not spill a trailing blank/dark page.
+  expect(pages).toBeLessThanOrEqual(2);
   writeFileSync(resolve(OUT, filename), buf);
 }
 

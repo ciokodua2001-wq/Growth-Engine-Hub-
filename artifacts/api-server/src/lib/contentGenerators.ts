@@ -247,6 +247,24 @@ export async function generateVideoBlueprints(
   ctx: GroundingContext,
   opts: { count: number; type?: string; prompt?: string; sampleScript?: string; targetDuration?: number; locale?: string },
 ): Promise<VideoBlueprintResult[]> {
+  // DEV acceptance only: produce deterministic blueprints without a billable
+  // model call. Never enabled in production (.env carries no such flag).
+  if (process.env.GROWTHFORGE_ACCEPTANCE_MOCK === "1") {
+    return Array.from({ length: opts.count }, (_, i) => ({
+      title: `Acceptance blueprint ${i + 1}`,
+      type: opts.type ?? "promo",
+      script: "Acceptance mocked blueprint script — no billable generation.",
+      storyboard: "Single shot: product close-up with brand reveal.",
+      cinematicPlan: JSON.stringify({
+        visualStyle: "clean studio look",
+        shots: [{ shotNumber: 1, duration: opts.targetDuration ?? 15, dialogue: "" }],
+      }),
+      duration: opts.targetDuration ?? 15,
+      hookStrength: 80,
+      engagementPotential: 80,
+      viralPotential: 70,
+    }));
+  }
   // Generate one video per Claude call (fits in 4096 tokens even for verbose output).
   // Run all in parallel for speed - N concurrent Sonnet calls is fine under normal quota.
   const jobs = Array.from({ length: opts.count }, (_, i) =>

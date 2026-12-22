@@ -26,6 +26,7 @@ import { generateJson } from "../lib/aiJson.js";
 import { consumeQuota } from "../lib/planLimits.js";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { resolveReportBranding } from "../lib/reportBranding.js";
+import { stampFooters } from "../lib/reportPdf.js";
 import { resolveLogoBytes } from "../lib/reportPdf.js";
 import { recordGenerated, recordGeneratedBatch, hashContent } from "../lib/contentIntegrity.js";
 import { notifyAnalysisComplete } from "../lib/emailNotifier.js";
@@ -671,7 +672,11 @@ function pdfBody(doc: InstanceType<typeof PDFDocument>, text: string, y: number)
 
 function buildPdfBuffer(builder: (doc: InstanceType<typeof PDFDocument>) => void): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
-    const doc = new PDFDocument({ margin: 60, size: "A4" });
+    const doc = new PDFDocument({
+      size: "A4",
+      bufferPages: true,
+      margins: { top: 50, bottom: 52, left: 60, right: 60 },
+    });
 
     // Draw dark background on every page so white text is visible
     const fillBackground = () => {
@@ -775,8 +780,7 @@ router.get("/projects/:id/strategy/pdf", async (req, res): Promise<void> => {
       if (sectionResources) y = pdfResourceLinks(doc, sectionResources, y);
     }
 
-    doc.font("Helvetica").fontSize(7).fillColor(PDF_GRAY)
-      .text(`${branding.footer} · ${generated}`, 60, 820, { width: PDF_W, align: "center" });
+    stampFooters(doc, branding.footer, generated);
   });
 
   res.setHeader("Content-Type", "application/pdf");

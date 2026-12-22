@@ -174,6 +174,24 @@ export function startVideoRender(
   captionsEnabled = false,
   provider: "kling" | "grok" | "minimax" = "kling",
 ): void {
+  // DEV acceptance only: mark the render complete without calling any video
+  // provider (no billable AI). The wallet reservation in render.ts still runs,
+  // so this exercises the real second-deduction path end to end. Never enabled
+  // in production (.env carries no such flag).
+  if (process.env.GROWTHFORGE_ACCEPTANCE_MOCK === "1") {
+    void db.update(videosTable).set({
+      renderStatus: "complete",
+      renderError: null,
+      renderStartedAt: new Date(),
+      renderCompletedAt: new Date(),
+      videoUrl: `mock://acceptance-render/${videoId}`,
+    }).where(eq(videosTable.id, videoId)).then(() => {
+      logger.info({ videoId }, "Acceptance mock render marked complete (no provider, no billing)");
+    }).catch((err) => {
+      logger.error({ err, videoId }, "Acceptance mock render failed to persist");
+    });
+    return;
+  }
   const operation = provider === "minimax"
     ? runMinimaxRender(videoId, resolution, aspectRatio)
     : provider === "grok"
