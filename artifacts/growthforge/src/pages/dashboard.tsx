@@ -11,7 +11,7 @@ import {
   useGetMetaStatus,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Plus, Globe, Zap, ArrowRight, Loader2, X, Brain, ChevronRight, Crown, Target, Share2, Bot, BarChart2, AlertTriangle } from "lucide-react";
+import { Plus, Globe, Zap, ArrowRight, Loader2, X, Brain, ChevronRight, Crown, Target, Share2, Bot, BarChart2, AlertTriangle, Palette } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { Logo } from "@/components/ui/logo";
@@ -249,11 +249,10 @@ export default function DashboardPage() {
               )}
             </nav>
             <UserMenu
-              extraLinks={
-                isAdmin
-                  ? [{ label: "Admin Console", href: "/admin", icon: <Crown className="h-4 w-4" /> }]
-                  : []
-              }
+              extraLinks={[
+                { label: "My Branding", href: "/settings/branding", icon: <Palette className="h-4 w-4" /> },
+                ...(isAdmin ? [{ label: "Admin Console", href: "/admin", icon: <Crown className="h-4 w-4" /> }] : []),
+              ]}
             />
           </div>
         </div>

@@ -65,6 +65,7 @@ import ProjectSettings from "@/pages/project/settings";
 import ProjectTeam from "@/pages/project/team";
 import TeamAccept from "@/pages/team-accept";
 import ProjectSeo from "@/pages/project/seo";
+import AccountBrandingPage from "@/pages/account-branding";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -113,6 +114,7 @@ function AppRoutes() {
       <Route path="/contact" component={ContactPage} />
       <Route path="/about" component={AboutPage} />
       <Route path="/refund-policy" component={RefundPolicyPage} />
+      <Route path="/settings/branding" component={AccountBrandingPage} />
 
       <Route path="/dashboard" component={DashboardPage} />
 
