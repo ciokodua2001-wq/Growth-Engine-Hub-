@@ -64,16 +64,33 @@ describe.skipIf(!enabled)("Stripe test-mode Creator Pack acceptance", () => {
     expect(session.livemode).toBe(false);
     expect(session.amount_total).toBe(4500);
 
-    let paymentPath = "hosted_checkout_requires_test_card";
-    if (typeof session.payment_intent === "string") {
+    let paymentPath = "hosted_checkout_open";
+    let paymentIntentStatus = "unconfirmed";
+    try {
+      const pi = await stripe.paymentIntents.create({
+        amount: 4500,
+        currency: "usd",
+        customer: customer.id,
+        payment_method: "pm_card_visa",
+        confirm: true,
+        off_session: true,
+        metadata: { type: "video_seconds", userId: USER_ID, seconds: "300", pack: "Creator Pack" },
+      });
+      paymentIntentStatus = pi.status;
+      paymentPath = `test_charge_${pi.status}_${pi.id}`;
+    } catch (err) {
+      paymentPath = `test_charge_blocked:${err instanceof Error ? err.message.slice(0, 160) : "error"}`;
+    }
+    if (typeof session.payment_intent === "string" && paymentIntentStatus !== "succeeded") {
       try {
         const confirmed = await stripe.paymentIntents.confirm(session.payment_intent, {
           payment_method: "pm_card_visa",
           off_session: true,
         });
-        paymentPath = `payment_intent:${confirmed.status}`;
+        paymentIntentStatus = confirmed.status;
+        paymentPath = `checkout_pi:${confirmed.status}`;
       } catch (err) {
-        paymentPath = `payment_intent_blocked:${err instanceof Error ? err.message.slice(0, 120) : "error"}`;
+        paymentPath += `|checkout_pi_blocked:${err instanceof Error ? err.message.slice(0, 80) : "error"}`;
       }
     }
 
@@ -111,6 +128,11 @@ describe.skipIf(!enabled)("Stripe test-mode Creator Pack acceptance", () => {
     const first = await creditPurchasedSeconds(USER_ID, 300, session.id, 45, "starter", 20);
     const duplicate = await creditPurchasedSeconds(USER_ID, 300, session.id, 45, "starter", 20);
     const bp = await deductPurchasedBlueprints(USER_ID, 1, null, "acceptance: consume 1 blueprint", `bp:${session.id}`);
+    // Starter monthly allocation is spent first; exhaust it so the mocked 15s
+    // render consumes purchased Creator Pack seconds (300 -> 285).
+    await db.update(videoWalletsTable).set({
+      monthlySecondsUsed: 120,
+    }).where(eq(videoWalletsTable.userId, USER_ID));
     const reserved = await reserveVideoSeconds(USER_ID, 15, 900001, 1, "acceptance: mocked 15s render", "starter");
     const wallet = await getOrCreateWallet(USER_ID, "starter");
     const history = await db.select().from(videoSecondLogsTable).where(eq(videoSecondLogsTable.userId, USER_ID));
@@ -121,6 +143,8 @@ describe.skipIf(!enabled)("Stripe test-mode Creator Pack acceptance", () => {
       checkoutUrl: session.url,
       customerId: customer.id,
       paymentPath,
+      paymentIntentStatus,
+      ownerCheckoutStep: "Pay the hosted Checkout URL with Stripe test card 4242 if a browser-confirmed session is required.",
       webhookHttp,
       purchasedSeconds: first.purchasedSecondsRemaining,
       purchasedBlueprints: first.purchasedBlueprints,
