@@ -1,9 +1,17 @@
 /**
- * Stripe TEST-MODE Creator Pack acceptance against the live DEV API.
- * No live charges. Synthetic Starter user only. Does not touch production.
+ * SIMULATED ACCOUNTING INTEGRATION — NOT GENUINE CHECKOUT ACCEPTANCE.
+ *
+ * This script exercises the wallet ledger + idempotency path in isolation by
+ * constructing a checkout.session.completed event locally, signing it with the
+ * webhook secret, and invoking the ledger directly. Its PASS condition does NOT
+ * require a real hosted Checkout payment or a genuine Stripe-delivered webhook.
+ * For genuine hosted Checkout acceptance (real paid session + PaymentIntent +
+ * Stripe-signed webhook + automatic credit), see scripts/stripeCheckoutAcceptance.ts.
+ *
+ * Stripe TEST-MODE only. Synthetic Starter user only. Does not touch production.
  *
  * Usage (on the Lightsail DEV box, with the DEV .env loaded):
- *   npx tsx scripts/stripeTestModeAcceptance.ts
+ *   npx tsx scripts/stripeSimulatedAccountingAcceptance.ts
  */
 import { createHmac, randomUUID } from "node:crypto";
 import Stripe from "stripe";

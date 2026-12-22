@@ -23,7 +23,7 @@ key = env.get("STRIPE_SECRET_KEY", "")
 print(f"stripe_prefix={key[:7]} webhook_len={len(env.get('STRIPE_WEBHOOK_SECRET',''))} accept={env.get('STRIPE_ACCEPTANCE')}")
 raise SystemExit(
     subprocess.call(
-        ["npx", "vitest", "run", "src/__tests__/stripeTestMode.acceptance.test.ts", "--reporter=verbose"],
+        ["npx", "vitest", "run", "src/__tests__/stripeSimulatedAccounting.acceptance.test.ts", "--reporter=verbose"],
         cwd="/home/ubuntu/dev/app/artifacts/api-server",
         env=env,
     )

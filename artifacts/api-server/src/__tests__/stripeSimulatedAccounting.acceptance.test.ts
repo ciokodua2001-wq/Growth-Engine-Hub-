@@ -1,6 +1,13 @@
 /**
- * Stripe TEST-MODE Creator Pack acceptance. Gated; never hits live keys.
- * Run: STRIPE_ACCEPTANCE=1 npx vitest run src/__tests__/stripeTestMode.acceptance.test.ts
+ * SIMULATED ACCOUNTING INTEGRATION — NOT GENUINE CHECKOUT ACCEPTANCE.
+ *
+ * Gated; never hits live keys. Constructs a paid event locally, signs it and
+ * credits the ledger directly, so it validates wallet accounting + idempotency
+ * without requiring real hosted Checkout completion or a genuine Stripe
+ * webhook. Genuine hosted Checkout acceptance lives in
+ * scripts/stripeCheckoutAcceptance.ts (and its companion journey).
+ *
+ * Run: STRIPE_ACCEPTANCE=1 npx vitest run src/__tests__/stripeSimulatedAccounting.acceptance.test.ts
  */
 import { createHmac, randomUUID } from "node:crypto";
 import { describe, it, expect, beforeAll } from "vitest";
@@ -20,7 +27,7 @@ function signStripePayload(payload: string, secret: string): string {
   return `t=${timestamp},v1=${hmac}`;
 }
 
-describe.skipIf(!enabled)("Stripe test-mode Creator Pack acceptance", () => {
+describe.skipIf(!enabled)("Stripe test-mode SIMULATED accounting integration (not genuine Checkout)", () => {
   it("credits $45 / 300s / 20 blueprints once, then consumes 1 blueprint and 15s", async () => {
     const key = (process.env.STRIPE_SECRET_KEY ?? "").trim();
     expect(key.startsWith("sk_test")).toBe(true);
