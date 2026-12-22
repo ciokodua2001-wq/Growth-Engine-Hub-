@@ -22,6 +22,7 @@ export default function SignUpPage() {
   const [awaitingConfirmation, setAwaitingConfirmation] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [honeypot, setHoneypot] = useState("");
+  const [turnstileNonce, setTurnstileNonce] = useState(0);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -56,6 +57,7 @@ export default function SignUpPage() {
       }
     } finally {
       setLoading(false);
+      setTurnstileNonce((n) => n + 1);
     }
   };
 
@@ -156,7 +158,7 @@ export default function SignUpPage() {
                 onChange={(e) => setHoneypot(e.target.value)}
                 className="absolute -left-[9999px] h-0 w-0 opacity-0"
               />
-              <TurnstileField onToken={setTurnstileToken} />
+              <TurnstileField action="signup" resetNonce={turnstileNonce} onToken={setTurnstileToken} />
               {error && <p className="text-sm text-[#ff4757]">{error}</p>}
 
               <button

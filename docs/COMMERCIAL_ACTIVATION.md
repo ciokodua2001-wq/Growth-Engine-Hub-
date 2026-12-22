@@ -45,9 +45,12 @@ Protected owner (DEV): `theoctavid@gmail.com` / `FAxMVFHdJ9QFkW2MTXWezeheWoza1Ki
 
 ```
 TURNSTILE_ENABLED=true
-TURNSTILE_SECRET_KEY=0x4AAAAA...
-VITE_TURNSTILE_SITE_KEY=0x4AAAAA...
+TURNSTILE_SECRET_KEY=
+VITE_TURNSTILE_SITE_KEY=
+TURNSTILE_HOSTNAMES=usegrowthforge.com,www.usegrowthforge.com,dev.usegrowthforge.com
 ```
+
+Do not paste keys into chat or commit them. Leave `TURNSTILE_ENABLED` unset until you confirm you can still sign in and reset a password on DEV.
 
 Frontend reads `VITE_TURNSTILE_SITE_KEY` at **build** time. After setting it, rebuild the SPA.
 Server reads `TURNSTILE_ENABLED` + `TURNSTILE_SECRET_KEY` at process start; restart API.

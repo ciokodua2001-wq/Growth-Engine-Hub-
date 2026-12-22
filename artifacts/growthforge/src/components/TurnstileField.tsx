@@ -7,11 +7,13 @@ declare global {
         el: HTMLElement,
         opts: {
           sitekey: string;
+          action?: string;
           callback: (token: string) => void;
           "expired-callback"?: () => void;
           "error-callback"?: () => void;
         },
       ) => string;
+      reset: (widgetId: string) => void;
     };
   }
 }
@@ -22,8 +24,22 @@ export function isTurnstileConfigured(): boolean {
   return TURNSTILE_SITE_KEY.length > 0;
 }
 
-export function TurnstileField({ onToken }: { onToken: (token: string | null) => void }) {
+/**
+ * Explicit widget. `action` is sent to Cloudflare and must match the backend
+ * expected action (signup | login | password-reset). `resetNonce` increments
+ * after each submit so the token cannot be reused (tokens are single-use).
+ */
+export function TurnstileField({
+  action,
+  resetNonce = 0,
+  onToken,
+}: {
+  action: "signup" | "login" | "password-reset";
+  resetNonce?: number;
+  onToken: (token: string | null) => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
+  const widgetId = useRef<string | null>(null);
 
   useEffect(() => {
     if (!TURNSTILE_SITE_KEY || !ref.current) return;
@@ -31,8 +47,10 @@ export function TurnstileField({ onToken }: { onToken: (token: string | null) =>
 
     const render = () => {
       if (cancelled || !ref.current || !window.turnstile) return;
-      window.turnstile.render(ref.current, {
+      if (widgetId.current) return;
+      widgetId.current = window.turnstile.render(ref.current, {
         sitekey: TURNSTILE_SITE_KEY,
+        action,
         callback: (token) => onToken(token),
         "expired-callback": () => onToken(null),
         "error-callback": () => onToken(null),
@@ -62,8 +80,16 @@ export function TurnstileField({ onToken }: { onToken: (token: string | null) =>
     return () => {
       cancelled = true;
     };
-  }, [onToken]);
+  }, [action, onToken]);
+
+  useEffect(() => {
+    if (!resetNonce) return;
+    onToken(null);
+    if (widgetId.current && window.turnstile) {
+      window.turnstile.reset(widgetId.current);
+    }
+  }, [resetNonce, onToken]);
 
   if (!TURNSTILE_SITE_KEY) return null;
-  return <div ref={ref} className="pt-1" />;
+  return <div ref={ref} className="cf-turnstile pt-1" data-action={action} />;
 }

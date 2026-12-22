@@ -42,6 +42,7 @@ export default function SignInPage() {
   const [error, setError] = useState<string | null>(null);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [honeypot, setHoneypot] = useState("");
+  const [turnstileNonce, setTurnstileNonce] = useState(0);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -79,6 +80,7 @@ export default function SignInPage() {
       window.location.href = `${basePath}${authRedirectPath(redirectUrl)}`;
     } finally {
       setLoading(false);
+      setTurnstileNonce((n) => n + 1);
     }
   };
 
@@ -170,7 +172,7 @@ export default function SignInPage() {
             onChange={(e) => setHoneypot(e.target.value)}
             className="absolute -left-[9999px] h-0 w-0 opacity-0"
           />
-          <TurnstileField onToken={setTurnstileToken} />
+          <TurnstileField action="login" resetNonce={turnstileNonce} onToken={setTurnstileToken} />
           {error && <p className="text-sm text-[#ff4757]">{error}</p>}
 
           <button
