@@ -35,7 +35,7 @@ async function notifyPremiumActivation(user: { id: string; plan: string | null; 
   try {
     await db.insert(adminNotificationsTable).values({
       type: "subscription_activated",
-      title: `Premium activated — ${plan === "agency" ? "Agency" : "Growth"}`,
+      title: `Premium activated - ${plan === "agency" ? "Agency" : "Growth"}`,
       body: `Customer: ${user.email ?? user.id} · Plan: ${plan} · Status: active`,
       link: "/admin/users",
     });
@@ -46,7 +46,7 @@ async function notifyPremiumActivation(user: { id: string; plan: string | null; 
       await resend.emails.send({
         from: "GrowthForge <notifications@usegrowthforge.com>",
         to: ownerEmail,
-        subject: `🎉 Premium activated — ${plan}`,
+        subject: `🎉 Premium activated - ${plan}`,
         html: `<p>Customer ${user.email ?? user.id} activated ${plan} (status: active).</p>`,
       }).catch((err) => logger.warn({ err }, "Premium activation owner email failed"));
     }
@@ -108,7 +108,17 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     sql`SELECT metadata FROM stripe.products WHERE id = ${productId} LIMIT 1`,
   );
   const metadata = result.rows[0]?.metadata as Record<string, string> | null;
-  const plan     = metadata?.plan ?? "starter";
+  // NEVER silently default to a paid tier when the Stripe product metadata is
+  // missing or unrecognised. Defaulting to "starter" would grant (or overwrite
+  // to) Starter access with no basis. Leave the recorded plan untouched and
+  // surface an error so the product metadata can be fixed.
+  const plan = metadata?.plan ?? null;
+  if (!plan) {
+    logger.error(
+      { customerId, productId, eventType: event.type },
+      "Stripe: product metadata.plan missing - leaving user plan unchanged (no silent Starter fallback)",
+    );
+  }
 
   const isActive = ["active", "trialing"].includes(sub.status);
   const status   = isActive ? "active" : sub.status;
@@ -126,7 +136,6 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
   // Never let an out-of-order/older webhook overwrite a newer billing period.
   const incomingPeriod = sub.current_period_start ? new Date(sub.current_period_start * 1000) : null;
   const setFields: Record<string, unknown> = {
-    plan,
     subscriptionStatus:   status,
     stripeSubscriptionId: sub.id,
     subscriptionPastDueSince: pastDueSince,
@@ -134,6 +143,8 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     subscriptionPeriodEnd: sub.current_period_end ? new Date(sub.current_period_end * 1000) : null,
     cancelAtPeriodEnd: sub.cancel_at_period_end ?? false,
   };
+  // Only touch the recorded plan when we have an authoritative plan from Stripe.
+  if (plan) setFields.plan = plan;
   if (incomingPeriod && (!priorUser?.subscriptionPeriodStart || incomingPeriod.getTime() > priorUser.subscriptionPeriodStart.getTime())) {
     setFields.subscriptionPeriodStart = incomingPeriod;
   }
@@ -161,7 +172,7 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
   }
 
   // Reset monthly video seconds on subscription renewal/upgrade
-  if (event.type === "customer.subscription.updated" || event.type === "customer.subscription.created") {
+  if (plan && (event.type === "customer.subscription.updated" || event.type === "customer.subscription.created")) {
     try {
       const [user] = await db
         .select({ id: usersTable.id })

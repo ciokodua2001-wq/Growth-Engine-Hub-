@@ -178,7 +178,7 @@ export async function resolvePeriodStart(userId: string | null): Promise<Date> {
  * project's plan. Team members are attributed to the project owner's workspace. */
 async function resolveSubscription(
   projectId: number,
-): Promise<{ userId: string | null; plan: string } | null> {
+): Promise<{ userId: string | null; plan: string; effectivePlan: string } | null> {
   const [project] = await db
     .select({ plan: projectsTable.plan, ownerId: projectsTable.ownerId })
     .from(projectsTable)
@@ -186,14 +186,87 @@ async function resolveSubscription(
   if (!project) return null;
 
   let plan = project.plan;
+  let effectivePlan = plan;
   if (project.ownerId) {
     const [owner] = await db
-      .select({ plan: usersTable.plan })
+      .select({
+        plan: usersTable.plan,
+        subscriptionStatus: usersTable.subscriptionStatus,
+        subscriptionPeriodEnd: usersTable.subscriptionPeriodEnd,
+        cancelAtPeriodEnd: usersTable.cancelAtPeriodEnd,
+        trialEndsAt: usersTable.trialEndsAt,
+        subscriptionPastDueSince: usersTable.subscriptionPastDueSince,
+        isOwner: usersTable.isOwner,
+      })
       .from(usersTable)
       .where(eq(usersTable.id, project.ownerId));
-    if (owner?.plan) plan = owner.plan;
+    if (owner?.plan) {
+      plan = owner.plan;
+      effectivePlan = computeEffectivePlan(owner);
+    }
   }
-  return { userId: project.ownerId ?? null, plan };
+  return { userId: project.ownerId ?? null, plan, effectivePlan };
+}
+
+/** Grace window for `past_due` subscriptions before paid access is revoked. */
+export const PAYMENT_GRACE_WINDOW_MS = 72 * 60 * 60 * 1000; // 72 hours
+
+/** Sentinel effective plan meaning "no paid access right now" (cancelled, unpaid,
+ *  expired, or past-due beyond grace). Unknown to PLAN_TIER_ORDER, so
+ *  `meetsMinPlan` fails closed and quota consumers treat it as no plan. */
+export const PLAN_INELIGIBLE = "ineligible";
+
+/** Subscription fields needed to decide whether paid features are usable now. */
+export interface SubscriptionSnapshot {
+  plan: string;
+  subscriptionStatus: string | null;
+  subscriptionPeriodEnd: Date | null;
+  cancelAtPeriodEnd: boolean | null;
+  trialEndsAt: Date | null;
+  subscriptionPastDueSince: Date | null;
+  isOwner: boolean | null;
+}
+
+/**
+ * Effective plan = the plan the holder is actually entitled to use right now,
+ * accounting for subscription status, scheduled cancellation, billing-period
+ * expiration, trial expiry and the past_due grace window. The platform owner is
+ * always entitled to their recorded plan. Legacy holders with no status keep
+ * their recorded plan (unchanged historical behaviour).
+ */
+export function computeEffectivePlan(s: SubscriptionSnapshot): string {
+  if (s.isOwner) return s.plan;
+  const status = s.subscriptionStatus;
+  const now = Date.now();
+
+  if (status === "trial") {
+    if (s.trialEndsAt && s.trialEndsAt.getTime() <= now) return PLAN_INELIGIBLE;
+    return "trial";
+  }
+
+  if (
+    status === "cancelled" ||
+    status === "canceled" ||
+    status === "unpaid" ||
+    status === "incomplete_expired"
+  ) {
+    return PLAN_INELIGIBLE;
+  }
+
+  if (status === "past_due") {
+    if (s.subscriptionPastDueSince && now - s.subscriptionPastDueSince.getTime() > PAYMENT_GRACE_WINDOW_MS) {
+      return PLAN_INELIGIBLE;
+    }
+    return s.plan; // within grace - keep current plan
+  }
+
+  // active / trialing / null (legacy) - keep the plan unless a scheduled
+  // cancellation has reached its period end.
+  if (s.cancelAtPeriodEnd && s.subscriptionPeriodEnd && s.subscriptionPeriodEnd.getTime() <= now) {
+    return PLAN_INELIGIBLE;
+  }
+
+  return s.plan;
 }
 
 export type QuotaResult =
@@ -228,11 +301,19 @@ export async function consumeQuota(
     }
   }
 
-  const { plan } = sub;
+  const { effectivePlan } = sub;
 
-  if (plan === "trial") return consumeTrialQuota(projectId, feature, amount);
+  if (effectivePlan === PLAN_INELIGIBLE) {
+    return {
+      allowed: false,
+      message:
+        "Your subscription is not active. Reactivate your plan to continue generating content.",
+    };
+  }
 
-  const planLimits = PLAN_LIMITS[plan as PaidPlan];
+  if (effectivePlan === "trial") return consumeTrialQuota(projectId, feature, amount);
+
+  const planLimits = PLAN_LIMITS[effectivePlan as PaidPlan];
   // FAIL CLOSED: unknown/custom plans must not receive unrestricted generation.
   if (!planLimits) {
     return { allowed: false, message: "Your plan does not include this feature. Upgrade your plan to continue." };
@@ -263,7 +344,7 @@ export async function consumeQuota(
 
     const current = existing?.count ?? 0;
     if (current + amount > limit) {
-      const planLabel = plan.charAt(0).toUpperCase() + plan.slice(1);
+      const planLabel = effectivePlan.charAt(0).toUpperCase() + effectivePlan.slice(1);
       return {
         allowed: false,
         message: `Monthly limit reached: ${label} is limited to ${limit} per month on your ${planLabel} plan. Upgrade your plan to continue.`,
@@ -356,7 +437,11 @@ export async function getQuotaRemaining(
     }
   }
 
-  if (sub.plan === "trial") {
+  if (sub.effectivePlan === PLAN_INELIGIBLE) {
+    return 0;
+  }
+
+  if (sub.effectivePlan === "trial") {
     const limit = TRIAL_LIMITS[feature as TrialFeature];
     if (limit == null) return Infinity;
     const [row] = await db
@@ -366,7 +451,7 @@ export async function getQuotaRemaining(
     return Math.max(0, limit - (row?.count ?? 0));
   }
 
-  const planLimits = PLAN_LIMITS[sub.plan as PaidPlan];
+  const planLimits = PLAN_LIMITS[sub.effectivePlan as PaidPlan];
   if (!planLimits) return 0; // fail-closed for unknown plans
   if (!sub.userId) return 0;
 
@@ -409,8 +494,9 @@ export async function getQuotaUsage(projectId: number): Promise<{
   const sub = await resolveSubscription(projectId);
   if (!sub) return null;
 
-  const { plan, userId } = sub;
-  const isTrial = plan === "trial";
+  const { plan, userId, effectivePlan } = sub;
+  const isTrial = effectivePlan === "trial";
+  const isIneligible = effectivePlan === PLAN_INELIGIBLE;
   const periodStart = isTrial ? null : await resolvePeriodStart(userId);
 
   // Workspace project ids for cross-project video-seconds aggregation.
@@ -428,15 +514,17 @@ export async function getQuotaUsage(projectId: number): Promise<{
           .select({ feature: trialUsageTable.feature, count: trialUsageTable.count })
           .from(trialUsageTable)
           .where(eq(trialUsageTable.projectId, projectId))
-      : db
-          .select({ feature: planUsageTable.feature, count: planUsageTable.count })
-          .from(planUsageTable)
-          .where(
-            and(
-              eq(planUsageTable.userId, userId!),
-              eq(planUsageTable.periodStart, periodStart!),
+      : isIneligible
+        ? Promise.resolve([] as { feature: string; count: number }[])
+        : db
+            .select({ feature: planUsageTable.feature, count: planUsageTable.count })
+            .from(planUsageTable)
+            .where(
+              and(
+                eq(planUsageTable.userId, userId!),
+                eq(planUsageTable.periodStart, periodStart!),
+              ),
             ),
-          ),
     db
       .select({ total: sum(videosTable.duration) })
       .from(videosTable)
@@ -453,7 +541,9 @@ export async function getQuotaUsage(projectId: number): Promise<{
 
   const limits: Record<string, number | null> = isTrial
     ? TRIAL_LIMITS
-    : (PLAN_LIMITS[plan as PaidPlan] ?? {});
+    : isIneligible
+      ? {}
+      : (PLAN_LIMITS[effectivePlan as PaidPlan] ?? {});
 
   const usage: Record<string, { used: number; limit: number | null }> = {};
   for (const [feat, limit] of Object.entries(limits)) {

@@ -1661,16 +1661,20 @@ export default function ProjectVideos() {
         </div>
       </div>
 
-      {/* Video packs are one-time purchases and are available on Trial.
-          Generation and render stay locked via isTrial below. */}
-      <div className="mt-4 mb-6 w-full">
-        <VideoWalletWidget
-          targetDuration={targetDuration}
-          blueprintCount={blueprintCount}
-          mode={mode}
-          projectId={projectId}
-        />
-      </div>
+      {/* Video packs are one-time purchases for PAID subscribers only. A trial
+          account cannot render video, so the wallet/purchase surface is not
+          offered on Trial - capacity the customer cannot use must not be sold.
+          The API also enforces this server-side in POST /stripe/checkout/video-credits. */}
+      {!isTrial && (
+        <div className="mt-4 mb-6 w-full">
+          <VideoWalletWidget
+            targetDuration={targetDuration}
+            blueprintCount={blueprintCount}
+            mode={mode}
+            projectId={projectId}
+          />
+        </div>
+      )}
 
       {/* ── General usage (collapsed by default within Commercial Studio) ── */}
       <UsagePanel projectId={projectId} plan={plan} defaultCollapsed />

@@ -8,12 +8,13 @@ const videosPage = resolve(
   "../../../growthforge/src/pages/project/videos.tsx",
 );
 
-describe("trial Studio still sells video packs without unlocking generation", () => {
+describe("trial Studio does not sell video packs it cannot render", () => {
   const src = readFileSync(videosPage, "utf8");
 
-  it("mounts VideoWalletWidget even on trial", () => {
-    expect(src).toMatch(/<VideoWalletWidget[\s\S]*projectId=\{projectId\}/);
-    expect(src).not.toMatch(/\{!isTrial && \(\s*<div className="mt-4 mb-6 w-full">\s*<VideoWalletWidget/);
+  it("gates VideoWalletWidget behind a paid (non-trial) check", () => {
+    // Trial accounts cannot render video, so the wallet / purchase surface must
+    // not be offered on trial (commercial restriction restored).
+    expect(src).toMatch(/\{!isTrial && \([\s\S]*<VideoWalletWidget[\s\S]*projectId=\{projectId\}/);
   });
 
   it("keeps trial generation and render locked", () => {

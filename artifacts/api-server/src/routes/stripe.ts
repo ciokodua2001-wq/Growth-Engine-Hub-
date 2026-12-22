@@ -10,6 +10,7 @@ import { usersTable, videoSecondLogsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { getBundleBySeconds, CREDIT_BUNDLES } from "../lib/videoConfig.js";
+import { computeEffectivePlan, PLAN_INELIGIBLE } from "../lib/planLimits.js";
 
 /** Commercially launchable subscription tiers. Agency is intentionally disabled
  *  until its plan-specific features (white-label + PDFs) pass acceptance.
@@ -28,7 +29,7 @@ const router = Router();
 
 /**
  * GET /stripe/products
- * Public — returns all active subscription products with their monthly prices.
+ * Public - returns all active subscription products with their monthly prices.
  */
 router.get("/stripe/products", async (_req, res) => {
   try {
@@ -183,6 +184,26 @@ router.post("/stripe/checkout/video-credits", async (req, res) => {
       return;
     }
 
+    // Commercial restriction: video packs are only purchasable by accounts with
+    // an active paid plan. A trial (or cancelled/expired) account cannot render
+    // video, so selling it capacity it cannot use is blocked server-side
+    // (independent of whether the client hides the buy button).
+    const effectivePlan = computeEffectivePlan({
+      plan: user.plan,
+      subscriptionStatus: user.subscriptionStatus,
+      subscriptionPeriodEnd: user.subscriptionPeriodEnd,
+      cancelAtPeriodEnd: user.cancelAtPeriodEnd,
+      trialEndsAt: user.trialEndsAt,
+      subscriptionPastDueSince: user.subscriptionPastDueSince,
+      isOwner: user.isOwner,
+    });
+    if (effectivePlan === "trial" || effectivePlan === PLAN_INELIGIBLE) {
+      res.status(403).json({
+        error: "Video packs are available to paid subscribers only. Upgrade your plan to purchase additional video time.",
+      });
+      return;
+    }
+
     const claims  = getAuth(req).sessionClaims as Record<string, unknown> | null;
     const email   =
       user.email ??
@@ -213,7 +234,7 @@ router.post("/stripe/checkout/video-credits", async (req, res) => {
         currency:    "usd",
         unit_amount: Math.round(bundle.priceUsd * 100),
         product_data: {
-          name:        `GrowthForge Video Credits — ${bundle.label}`,
+          name:        `GrowthForge Video Credits - ${bundle.label}`,
           description: `${bundle.seconds} seconds of AI video generation (${Math.floor(bundle.seconds / 15)} × 15s promo videos)`,
         },
       },
@@ -254,7 +275,7 @@ router.post("/stripe/portal", async (req, res) => {
   try {
     const user = await stripeStorage.getUser(userId);
     if (!user?.stripeCustomerId) {
-      res.status(400).json({ error: "No Stripe customer on file — no subscription to manage" });
+      res.status(400).json({ error: "No Stripe customer on file - no subscription to manage" });
       return;
     }
 

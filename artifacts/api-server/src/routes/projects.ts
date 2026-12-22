@@ -25,7 +25,7 @@ import {
   GetProjectDashboardParams,
 } from "@workspace/api-zod";
 import { requireUserId, requireProjectOwnershipParam } from "../lib/authz.js";
-import { PLAN_PROJECT_LIMITS, overlayOwnerPlan, applyOwnerPlanToProjects } from "../lib/planLimits.js";
+import { PLAN_PROJECT_LIMITS, overlayOwnerPlan, applyOwnerPlanToProjects, computeEffectivePlan, PLAN_INELIGIBLE } from "../lib/planLimits.js";
 
 const router: IRouter = Router();
 
@@ -53,12 +53,28 @@ router.get("/projects", async (req, res): Promise<void> => {
     .filter((r) => !ownedIds.has(r.project.id))
     .map((r) => ({ ...r.project, isOwner: false, isShared: true }));
 
-  const [userRow] = await db.select({ plan: usersTable.plan }).from(usersTable).where(eq(usersTable.id, userId));
+  const [userRow] = await db
+    .select({
+      plan: usersTable.plan,
+      subscriptionStatus: usersTable.subscriptionStatus,
+      subscriptionPeriodEnd: usersTable.subscriptionPeriodEnd,
+      cancelAtPeriodEnd: usersTable.cancelAtPeriodEnd,
+      trialEndsAt: usersTable.trialEndsAt,
+      subscriptionPastDueSince: usersTable.subscriptionPastDueSince,
+      isOwner: usersTable.isOwner,
+    })
+    .from(usersTable)
+    .where(eq(usersTable.id, userId));
   const ownerPlan = userRow?.plan ?? null;
+  // Effective (status-aware) plan governs whether a paid plan is persisted to the
+  // projects table. A cancelled/expired subscription must not self-heal projects
+  // to a paid plan; the display overlay still shows the recorded plan.
+  const effectivePlan = userRow?.plan ? computeEffectivePlan(userRow) : null;
+  const isActivePaid = !!effectivePlan && effectivePlan !== PLAN_INELIGIBLE && effectivePlan !== "trial";
 
-  if (ownerPlan && owned.some((p) => p.plan !== ownerPlan)) {
+  if (isActivePaid && owned.some((p) => p.plan !== effectivePlan)) {
     try {
-      await applyOwnerPlanToProjects(userId, ownerPlan);
+      await applyOwnerPlanToProjects(userId, effectivePlan!);
     } catch {
       // Overlay still unlocks the workspace even if the persist write fails.
     }
@@ -85,7 +101,7 @@ router.get("/projects", async (req, res): Promise<void> => {
   ]);
 });
 
-// Plan tier ordering — higher index = higher tier
+// Plan tier ordering - higher index = higher tier
 const PLAN_TIER_ORDER = ["trial", "starter", "get-going", "growth", "agency"];
 
 router.post("/projects", async (req, res): Promise<void> => {

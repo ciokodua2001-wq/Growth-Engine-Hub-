@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { getAuth } from "./supabaseAuth.js";
-import { overlayOwnerPlan } from "./planLimits.js";
+import { overlayOwnerPlan, computeEffectivePlan, PAYMENT_GRACE_WINDOW_MS } from "./planLimits.js";
 import { getGenerationContext, runWithGenerationContext } from "./generationContext.js";
 import { eq, and } from "drizzle-orm";
 import { db } from "@workspace/db";
@@ -31,14 +31,29 @@ export function requireUserId(req: Request, res: Response): string | null {
 }
 
 
-/** Overlay the project owner's `users.plan` so paid gates don't wait on a stale `projects.plan`. */
+/**
+ * Overlay the project owner's plan so paid gates don't wait on a stale
+ * `projects.plan`. The overlaid value is the *effective* plan (status-, grace-
+ * and cancellation-aware via computeEffectivePlan), so an expired/cancelled
+ * subscription downgrades `req.project.plan` and every `meetsMinPlan(...)` gate
+ * fails closed instead of retaining paid access through a plan-only check.
+ */
 async function withOwnerPlan(project: Project): Promise<Project> {
   if (!project.ownerId) return project;
   const [owner] = await db
-    .select({ plan: usersTable.plan })
+    .select({
+      plan: usersTable.plan,
+      subscriptionStatus: usersTable.subscriptionStatus,
+      subscriptionPeriodEnd: usersTable.subscriptionPeriodEnd,
+      cancelAtPeriodEnd: usersTable.cancelAtPeriodEnd,
+      trialEndsAt: usersTable.trialEndsAt,
+      subscriptionPastDueSince: usersTable.subscriptionPastDueSince,
+      isOwner: usersTable.isOwner,
+    })
     .from(usersTable)
     .where(eq(usersTable.id, project.ownerId));
-  return overlayOwnerPlan(project, owner?.plan);
+  if (!owner?.plan) return project;
+  return overlayOwnerPlan(project, computeEffectivePlan(owner));
 }
 
 /** Loads a project only if it exists and is owned by the given user; otherwise null. */
@@ -84,7 +99,6 @@ export async function loadAccessibleProject(
  * any attempt to generate new content returns 403 with a clear message.
  * Wire onto individual POST routes that cost AI quota.
  */
-const GRACE_WINDOW_MS = 72 * 60 * 60 * 1000; // 72 hours
 
 export async function requireActiveSubscription(req: Request, res: Response, next: NextFunction): Promise<void> {
   const userId = getAuth(req)?.userId;
@@ -119,7 +133,7 @@ export async function requireActiveSubscription(req: Request, res: Response, nex
   const pastDueGraceExpired =
     status === "past_due" &&
     user?.subscriptionPastDueSince != null &&
-    Date.now() - user.subscriptionPastDueSince.getTime() > GRACE_WINDOW_MS;
+    Date.now() - user.subscriptionPastDueSince.getTime() > PAYMENT_GRACE_WINDOW_MS;
 
   if (trialExpired) {
     res.status(403).json({

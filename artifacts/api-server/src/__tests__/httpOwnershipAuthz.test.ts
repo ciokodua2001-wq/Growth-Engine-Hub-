@@ -43,6 +43,10 @@ vi.mock("../lib/planLimits.js", () => ({
   getQuotaRemaining: () => Promise.resolve(999),
   overlayOwnerPlan: (p: unknown) => p,
   applyOwnerPlanToProjects: () => Promise.resolve(0),
+  // Status-aware entitlement helpers used by authz.withOwnerPlan + plan routes.
+  computeEffectivePlan: (s: { plan: string }) => s.plan,
+  PLAN_INELIGIBLE: "ineligible",
+  PAYMENT_GRACE_WINDOW_MS: 72 * 60 * 60 * 1000,
 }));
 vi.mock("../lib/projectContext.js", () => ({
   getGroundingContext: () => Promise.resolve(null),

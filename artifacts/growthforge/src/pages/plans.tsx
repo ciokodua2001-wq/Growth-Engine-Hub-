@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useSearch } from "wouter";
 import { useAuth } from "@/contexts/auth-context";
 import { motion, AnimatePresence } from "framer-motion";
@@ -164,7 +165,7 @@ function PlanCard({
                   const isSub = item.text.startsWith("↳");
                   const text = isSub ? item.text.slice(1).trim() : item.text;
                   const detail = item.explain === "video_allowance"
-                    ? `${formatVideoBreakdown(plan.videoSeconds)} — mix lengths within your monthly allowance.`
+                    ? `${formatVideoBreakdown(plan.videoSeconds)} - mix lengths within your monthly allowance.`
                     : undefined;
                   return (
                     <li key={idx} className={`flex items-start gap-2 ${isSub ? "ml-5" : ""}`}>
@@ -223,11 +224,16 @@ export default function PlansPage() {
   const [, setLocation] = useLocation();
   const search = useSearch();
   const { user, isLoaded } = useAuth();
+  const queryClient = useQueryClient();
   const [startingTrial, setStartingTrial] = useState(false);
   const [priceMap, setPriceMap] = useState<StripePriceMap>({});
   const [checkoutLoading, setCheckoutLoading] = useState<string | null>(null);
   const [portalLoading, setPortalLoading] = useState(false);
   const [userPlan, setUserPlan] = useState<string | null>(null);
+  const [subStatus, setSubStatus] = useState<string | null>(null);
+  // Server-verified activation: true only once /api/stripe/subscription reports
+  // an active paid plan. The ?checkout=success URL param alone never shows success.
+  const [activationVerified, setActivationVerified] = useState(false);
 
   const checkoutStatus = new URLSearchParams(search).get("checkout");
 
@@ -253,16 +259,46 @@ export default function PlansPage() {
       .catch(() => {});
   }, []);
 
-  // Load current user subscription
+  // Load current user subscription from the server (source of truth).
+  // When returning from Stripe Checkout (?checkout=success) we do NOT trust the
+  // URL: poll the server until an active paid subscription is confirmed, then
+  // invalidate cached subscription/project/wallet/entitlement queries so the
+  // whole app reflects the new plan immediately.
   useEffect(() => {
     if (!isLoaded || !user) return;
-    fetch("/api/stripe/subscription")
-      .then((r) => r.json())
-      .then((data: { plan?: string }) => {
-        setUserPlan(data.plan ?? null);
-      })
-      .catch(() => {});
-  }, [isLoaded, user]);
+    let cancelled = false;
+    let attempts = 0;
+
+    const load = async (): Promise<void> => {
+      try {
+        const r = await fetch("/api/stripe/subscription");
+        const data = (await r.json()) as { plan?: string; status?: string | null };
+        if (cancelled) return;
+        const plan = data.plan ?? null;
+        const status = data.status ?? null;
+        setUserPlan(plan);
+        setSubStatus(status);
+
+        const paidAndActive = !!plan && plan !== "trial" && status === "active";
+        if (paidAndActive) {
+          setActivationVerified(true);
+          // Refresh subscription, project, wallet and entitlement queries.
+          await queryClient.invalidateQueries();
+          return;
+        }
+      } catch {
+        /* fall through to retry */
+      }
+      // Only keep polling while a checkout-success return is being verified.
+      if (!cancelled && checkoutStatus === "success" && attempts < 20) {
+        attempts += 1;
+        window.setTimeout(() => { void load(); }, 1500);
+      }
+    };
+
+    void load();
+    return () => { cancelled = true; };
+  }, [isLoaded, user, checkoutStatus, queryClient]);
 
   async function handleStartTrial() {
     setStartingTrial(true);
@@ -307,7 +343,7 @@ export default function PlansPage() {
     setPortalLoading(false);
   }
 
-  const isPaidUser = userPlan && userPlan !== "trial";
+  const isPaidUser = !!userPlan && userPlan !== "trial" && subStatus !== "cancelled";
 
   return (
     <div className="min-h-screen flex flex-col overflow-x-hidden" style={{ background: "#040B14" }}>
@@ -354,7 +390,7 @@ export default function PlansPage() {
       <main className="flex-1 flex flex-col items-center py-14 px-4">
         {/* Checkout status banners */}
         <AnimatePresence>
-          {checkoutStatus === "success" && (
+          {checkoutStatus === "success" && activationVerified && (
             <motion.div
               initial={{ opacity: 0, y: -16 }}
               animate={{ opacity: 1, y: 0 }}
@@ -370,6 +406,22 @@ export default function PlansPage() {
                     go to your dashboard
                   </Link>
                   .
+                </p>
+              </div>
+            </motion.div>
+          )}
+          {checkoutStatus === "success" && !activationVerified && (
+            <motion.div
+              initial={{ opacity: 0, y: -16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -16 }}
+              className="w-full max-w-[1600px] w-[min(95vw,1600px)] mb-6 flex items-center gap-3 px-5 py-4 rounded-2xl border border-white/10 bg-white/5"
+            >
+              <Loader2 className="w-5 h-5 text-white/50 shrink-0 animate-spin" />
+              <div>
+                <p className="text-white/70 font-semibold text-sm">Confirming your subscription...</p>
+                <p className="text-white/40 text-xs mt-0.5">
+                  We're verifying your payment with Stripe. This usually takes a few seconds.
                 </p>
               </div>
             </motion.div>
