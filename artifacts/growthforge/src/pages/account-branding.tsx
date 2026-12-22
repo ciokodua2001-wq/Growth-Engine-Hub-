@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { Loader2, Save, RotateCcw, Upload, Trash2, Check, Crown, Palette, ArrowLeft } from "lucide-react";
 import {
   getAccountBranding,
@@ -50,6 +50,13 @@ function Field({
 }
 
 export default function AccountBrandingPage() {
+  const [location] = useLocation();
+  const backHref = useMemo(() => {
+    const qs = new URLSearchParams(location.split("?")[1] ?? "");
+    const from = qs.get("from");
+    return from && from.startsWith("/") ? from : "/dashboard";
+  }, [location]);
+  const backLabel = backHref.includes("/strategy") ? "Back to Marketing Strategy" : "Back to Dashboard";
   const { data: currentUser, isLoading: loadingUser } = useCurrentUser();
   const [branding, setBranding] = useState<AccountBrandingPayload>(EMPTY);
   const [eligible, setEligible] = useState(false);
@@ -142,10 +149,10 @@ export default function AccountBrandingPage() {
     return (
       <div className="max-w-xl mx-auto px-6 py-16">
         <Link
-          href="/dashboard"
+          href={backHref}
           className="inline-flex items-center gap-1.5 text-sm text-white/60 hover:text-white transition-colors mb-6"
         >
-          <ArrowLeft className="h-4 w-4" /> Back to Dashboard
+          <ArrowLeft className="h-4 w-4" /> {backLabel}
         </Link>
         <div className="rounded-2xl border border-border bg-white/[0.03] p-8 text-center">
           <Crown className="h-10 w-10 text-[#00E676] mx-auto mb-4" />
@@ -165,10 +172,10 @@ export default function AccountBrandingPage() {
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10">
       <Link
-        href="/dashboard"
+        href={backHref}
         className="inline-flex items-center gap-1.5 text-sm text-white/60 hover:text-white transition-colors mb-6"
       >
-        <ArrowLeft className="h-4 w-4" /> Back to Dashboard
+        <ArrowLeft className="h-4 w-4" /> {backLabel}
       </Link>
       <div className="flex items-start justify-between gap-4 mb-8">
         <div>

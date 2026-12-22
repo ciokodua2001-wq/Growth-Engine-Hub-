@@ -274,7 +274,7 @@ function ReportBrandingBar({ projectId, projectName }: { projectId: number; proj
         </div>
       </div>
       <div className="flex items-center gap-2 sm:ml-auto shrink-0">
-        <Link href="/settings/branding" className="inline-flex items-center gap-1.5 border border-border text-white/70 hover:text-white font-semibold px-3 py-2 rounded-lg text-xs transition-colors">
+        <Link href={`/settings/branding?from=/projects/${projectId}/strategy`} className="inline-flex items-center gap-1.5 border border-border text-white/70 hover:text-white font-semibold px-3 py-2 rounded-lg text-xs transition-colors">
           <Palette className="h-3.5 w-3.5" /> Edit Branding
         </Link>
         <a href={`/api/projects/${projectId}/strategy/pdf`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 border border-border text-white/70 hover:text-white font-semibold px-3 py-2 rounded-lg text-xs transition-colors">
