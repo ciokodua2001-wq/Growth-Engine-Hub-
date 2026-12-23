@@ -7,6 +7,7 @@ import {
   Check, Zap, Loader2, Star, X,
   BarChart3, PenTool, Film, Bot, Megaphone, Users, Search,
   CreditCard, ExternalLink, CheckCircle, TrendingUp,
+  AlertTriangle,
 } from "lucide-react";
 import { Link } from "wouter";
 import { Logo } from "@/components/ui/logo";
@@ -254,7 +255,14 @@ export default function PlansPage() {
   const [subStatus, setSubStatus] = useState<string | null>(null);
   // Server-verified activation: true only once /api/stripe/subscription reports
   // an active paid plan. The ?checkout=success URL param alone never shows success.
-  const [activationVerified, setActivationVerified] = useState(false);
+  // Explicit verification outcome for a ?checkout=success return. Never an
+  // endless spinner: every terminal condition has its own state and message.
+  type ActivationState =
+    | "idle" | "verifying" | "activated" | "processing"
+    | "auth" | "mismatch" | "failed" | "timeout";
+  const [activationState, setActivationState] = useState<ActivationState>("idle");
+  const [activationAttempt, setActivationAttempt] = useState(0);
+  const activationVerified = activationState === "activated";
   // Server-authoritative plan change (upgrade/downgrade on the EXISTING
   // subscription). Shows a transparent proration preview before confirming.
   const [changePreview, setChangePreview] = useState<{
@@ -323,51 +331,62 @@ export default function PlansPage() {
   // whole app reflects the new plan immediately.
   useEffect(() => {
     if (!isLoaded || !user) return;
+    if (checkoutStatus !== "success") { setActivationState("idle"); return; }
+    if (!checkoutSessionId) { setActivationState("failed"); return; }
     let cancelled = false;
     let attempts = 0;
+    let failures = 0;
+    setActivationState("verifying");
 
     const load = async (): Promise<void> => {
       try {
         const r = await fetch("/api/stripe/subscription");
-        const data = (await r.json()) as { plan?: string; status?: string | null };
-        if (cancelled) return;
-        const plan = data.plan ?? null;
-        const status = data.status ?? null;
-        setUserPlan(plan);
-        setSubStatus(status);
-
-        // Server-verified activation against THIS specific checkout session and
-        // its intended plan. An already-active lower tier (e.g. Starter) must
-        // NOT confirm an in-flight higher-tier upgrade (e.g. Growth).
-        if (checkoutStatus === "success") {
-          if (checkoutSessionId) {
-            const vr = await fetch(
-              `/api/stripe/checkout/subscription/verify?session_id=${encodeURIComponent(checkoutSessionId)}`,
-            );
-            const v = (await vr.json()) as { verified?: boolean };
-            if (!cancelled && v.verified) {
-              setActivationVerified(true);
-              // Refresh subscription, project, wallet and entitlement queries.
-              await queryClient.invalidateQueries();
-              return;
-            }
-          }
-          // No session id, or the intended plan has not landed yet -> keep
-          // polling (stays in the "Confirming..." state).
+        if (r.ok) {
+          const data = (await r.json()) as { plan?: string; status?: string | null };
+          if (!cancelled) { setUserPlan(data.plan ?? null); setSubStatus(data.status ?? null); }
         }
+        const vr = await fetch(
+          `/api/stripe/checkout/subscription/verify?session_id=${encodeURIComponent(checkoutSessionId)}`,
+        );
+        if (cancelled) return;
+        // Authentication required: the session expired while confirming.
+        if (vr.status === 401) { setActivationState("auth"); return; }
+        // Ownership failures: this Checkout belongs to a different account.
+        if (vr.status === 403) { setActivationState("mismatch"); return; }
+        const v = (await vr.json().catch(() => ({}))) as {
+          verified?: boolean; error?: string; pendingConfirmation?: boolean;
+        };
+        if (vr.status === 409 && /another account|does not match the account/i.test(v.error ?? "")) {
+          setActivationState("mismatch"); return;
+        }
+        if (vr.ok && v.verified) {
+          setActivationState("activated");
+          await queryClient.invalidateQueries();
+          return;
+        }
+        if (vr.status === 400 || (vr.status === 409 && !v.pendingConfirmation)) {
+          setActivationState("failed"); return;
+        }
+        // Still settling server-side (e.g. awaiting webhook redelivery).
+        if (!cancelled) setActivationState("processing");
       } catch {
-        /* fall through to retry */
+        failures += 1;
+        if (!cancelled && failures >= 3 && attempts >= 20) { setActivationState("failed"); return; }
       }
-      // Only keep polling while a checkout-success return is being verified.
-      if (!cancelled && checkoutStatus === "success" && attempts < 20) {
-        attempts += 1;
-        window.setTimeout(() => { void load(); }, 1500);
+      if (!cancelled) {
+        if (attempts < 20) {
+          attempts += 1;
+          window.setTimeout(() => { void load(); }, 1500);
+        } else {
+          // Polling budget exhausted: stop spinning and explain the safe path.
+          setActivationState((cur) => (cur === "activated" || cur === "mismatch" || cur === "auth" || cur === "failed" ? cur : "timeout"));
+        }
       }
     };
 
     void load();
     return () => { cancelled = true; };
-  }, [isLoaded, user, checkoutStatus, checkoutSessionId, queryClient]);
+  }, [isLoaded, user, checkoutStatus, checkoutSessionId, queryClient, activationAttempt]);
 
   async function handleStartTrial() {
     setStartingTrial(true);
@@ -634,18 +653,87 @@ export default function PlansPage() {
               </div>
             </motion.div>
           )}
-          {checkoutStatus === "success" && !activationVerified && (
+          {checkoutStatus === "success" && (activationState === "verifying" || activationState === "processing") && (
             <motion.div
               initial={{ opacity: 0, y: -16 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -16 }}
               className="w-full max-w-[1600px] w-[min(95vw,1600px)] mb-6 flex items-center gap-3 px-5 py-4 rounded-2xl border border-white/10 bg-white/5"
+              role="status"
             >
               <Loader2 className="w-5 h-5 text-white/50 shrink-0 animate-spin" />
               <div>
-                <p className="text-white/70 font-semibold text-sm">Confirming your subscription...</p>
+                <p className="text-white/70 font-semibold text-sm">
+                  {activationState === "processing" ? "Payment received — activating your plan..." : "Confirming your subscription..."}
+                </p>
                 <p className="text-white/40 text-xs mt-0.5">
-                  We're verifying your payment with Stripe. This usually takes a few seconds.
+                  We're verifying your payment with Stripe. Please do not pay again — this usually takes a few seconds.
+                </p>
+              </div>
+            </motion.div>
+          )}
+          {checkoutStatus === "success" && activationState === "timeout" && (
+            <motion.div
+              initial={{ opacity: 0, y: -16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -16 }}
+              className="w-full max-w-[1600px] w-[min(95vw,1600px)] mb-6 flex items-center gap-3 px-5 py-4 rounded-2xl border border-amber-400/30 bg-amber-400/10"
+              role="alert"
+            >
+              <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0" />
+              <div>
+                <p className="text-amber-200 font-semibold text-sm">Still confirming your payment</p>
+                <p className="text-white/60 text-xs mt-0.5">
+                  Your payment is being reconciled with Stripe — please do not pay again. Your plan will activate automatically once confirmed.
+                </p>
+                <button type="button" className="text-white/80 underline text-xs mt-1"
+                  onClick={() => setActivationAttempt((n) => n + 1)}>
+                  Check status again
+                </button>
+              </div>
+            </motion.div>
+          )}
+          {checkoutStatus === "success" && activationState === "auth" && (
+            <motion.div
+              initial={{ opacity: 0, y: -16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -16 }}
+              className="w-full max-w-[1600px] w-[min(95vw,1600px)] mb-6 flex items-center gap-3 px-5 py-4 rounded-2xl border border-white/10 bg-white/5"
+              role="alert"
+            >
+              <AlertTriangle className="w-5 h-5 text-white/60 shrink-0" />
+              <div>
+                <p className="text-white/80 font-semibold text-sm">Sign in to confirm your plan</p>
+                <p className="text-white/50 text-xs mt-0.5">
+                  Your session expired. Sign in with the account you paid with — please do not pay again.
+                  {" "}<Link href="/sign-in" className="underline hover:text-white">Sign in</Link>
+                </p>
+              </div>
+            </motion.div>
+          )}
+          {checkoutStatus === "success" && activationState === "mismatch" && (
+            <motion.div
+              initial={{ opacity: 0, y: -16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -16 }}
+              className="w-full max-w-[1600px] w-[min(95vw,1600px)] mb-6 flex items-center gap-3 px-5 py-4 rounded-2xl border border-amber-400/30 bg-amber-400/10"
+              role="alert"
+            >
+              <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0" />
+              <div>
+                <p className="text-amber-200 font-semibold text-sm">This purchase belongs to a different account</p>
+                <p className="text-white/60 text-xs mt-0.5">
+                  No changes were made to the account you are signed in as. Sign in with the account you paid with — please do not pay again.
+                </p>
+              </div>
+            </motion.div>
+          )}
+          {checkoutStatus === "success" && activationState === "failed" && (
+            <motion.div
+              initial={{ opacity: 0, y: -16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -16 }}
+              className="w-full max-w-[1600px] w-[min(95vw,1600px)] mb-6 flex items-center gap-3 px-5 py-4 rounded-2xl border border-red-400/30 bg-red-400/10"
+              role="alert"
+            >
+              <AlertTriangle className="w-5 h-5 text-red-300 shrink-0" />
+              <div>
+                <p className="text-red-200 font-semibold text-sm">We could not verify this checkout</p>
+                <p className="text-white/60 text-xs mt-0.5">
+                  No plan change was applied here. If you were charged, your payment is being reconciled — please do not pay again.
+                  {" "}<Link href="/plans" className="underline hover:text-white">Reload plans</Link>
                 </p>
               </div>
             </motion.div>

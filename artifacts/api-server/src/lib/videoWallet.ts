@@ -112,7 +112,9 @@ export async function getOrCreateWallet(userId: string, plan?: string): Promise<
     .from(videoWalletsTable)
     .where(eq(videoWalletsTable.userId, userId));
 
-  const resolvedPlan = plan ?? existing?.plan ?? "trial";
+  // A pack is one-time capacity: it must never overwrite the wallet's plan
+  // from stale Checkout metadata (e.g. an upgrade that landed after purchase).
+  const resolvedPlan = existing?.plan ?? plan ?? "trial";
   // Effective allowance honours any prorated in-period override.
   const effective = await resolveEffectiveMonthlySeconds(userId, resolvedPlan, existing?.billingPeriodStart ?? null);
   const monthlyAlloc = effective.seconds;

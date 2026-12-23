@@ -470,6 +470,7 @@ async function handleInvoicePaymentProblem(event: StripeEvent): Promise<void> {
     );
   } catch (err) {
     logger.error({ err, invoiceId: inv.id }, "Stripe: failed to record unpaid renewal state");
+    throw err;
   }
 }
 
@@ -606,27 +607,35 @@ export class WebhookHandlers {
       }
 
       if (event.type === "checkout.session.completed") {
+        // Pack credit failure must never be swallowed: propagate (503) so the
+        // genuine event is redelivered. Crediting is idempotent per session.
         await handleCheckoutCompleted(event);
         // Recurring subscription checkout: activate immediately from the
         // authoritative Stripe subscription instead of waiting for (or
-        // depending on) customer.subscription.created.
-        try {
-          const stripe = await getUncachableStripeClient();
-          await activateFromSubscriptionCheckout(
-            stripe,
-            event.data.object as unknown as Parameters<typeof activateFromSubscriptionCheckout>[1],
-          );
-        } catch (err) {
-          logger.error({ err }, "Activation from subscription checkout failed (webhook)");
+        // depending on) customer.subscription.created. A subscription session
+        // that is still unactivated is NOT acknowledged - the customer would
+        // otherwise be shown "Confirming..." forever with no redelivery due.
+        const stripe = await getUncachableStripeClient();
+        const activation = await activateFromSubscriptionCheckout(
+          stripe,
+          event.data.object as unknown as Parameters<typeof activateFromSubscriptionCheckout>[1],
+        );
+        if (!activation.activated && activation.reason !== "not_subscription_mode") {
+          throw new RetryableWebhookError("subscription_checkout_not_activated", {
+            sessionId: event.data.object.id,
+            reason: activation.reason,
+          });
         }
       }
     } catch (err) {
       // A verified financial event that could NEITHER be applied NOR durably
-      // recorded must NOT be acknowledged: propagate so the HTTP layer returns
-      // a retryable 503 and Stripe redelivers. Stripe schema sync succeeding
-      // must never suppress application-level recovery.
+      // recorded must NOT be acknowledged: the HTTP layer answers 503 so Stripe
+      // redelivers. Signature failures are raised earlier and stay HTTP 400.
       if (err instanceof RetryableWebhookError) throw err;
-      logger.warn({ err }, "Stripe webhook: user-sync parse failed (stripe schema sync succeeded)");
+      logger.error({ err }, "Stripe webhook: verified event not applied - requesting redelivery");
+      throw new RetryableWebhookError("financial_event_not_applied", {
+        cause: err instanceof Error ? err.message.slice(0, 200) : "unknown",
+      });
     }
   }
 }

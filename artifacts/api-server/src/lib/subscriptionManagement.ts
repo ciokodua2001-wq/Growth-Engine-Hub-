@@ -585,17 +585,14 @@ export async function syncUserEntitlementFromSubscription(
       // granted. Generic sync may only create the wallet for a FIRST activation;
       // renewals are replenished exclusively by invoice.paid once a durable
       // renewal-fulfillment marker is claimed.
-      let walletExists = false;
-      try {
-        const [w] = await db
-          .select({ id: videoWalletsTable.userId })
-          .from(videoWalletsTable)
-          .where(eq(videoWalletsTable.userId, userId))
-          .limit(1);
-        walletExists = !!w;
-      } catch {
-        walletExists = false;
-      }
+      // A failed wallet lookup must NOT be read as "no wallet": that would
+      // re-run first-activation allocation and could grant capacity twice.
+      const [w] = await db
+        .select({ id: videoWalletsTable.userId })
+        .from(videoWalletsTable)
+        .where(eq(videoWalletsTable.userId, userId))
+        .limit(1);
+      const walletExists = !!w;
       if (!walletExists) {
         await resetMonthlySecondsForUser(userId, planSlug, pStart ?? undefined);
       } else {
@@ -606,6 +603,9 @@ export async function syncUserEntitlementFromSubscription(
       }
     }
   } catch (err) {
-    logger.warn({ err, userId, planSlug }, "Monthly allowance reconcile failed after plan change");
+    // Do not swallow: a paid activation whose wallet allocation failed must be
+    // retried (webhook -> 503) instead of looking activated with no capacity.
+    logger.error({ err, userId, planSlug }, "Monthly allowance reconcile failed after plan change");
+    throw err;
   }
 }

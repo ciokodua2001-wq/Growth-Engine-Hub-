@@ -13,49 +13,46 @@ const PLANS = [
   {
     name: "Starter",
     description:
-      "1 project · 3 re-analyses/mo · 50 social posts · 10 email campaigns · 5 promo videos (80s included) · 200 Forge AI chats",
+      "1 project · 3 re-analyses/mo · 50 social posts · 10 email campaigns · 8 promo videos (120s included) · 200 Forge AI chats",
     price: 3900, // $39/mo
     metadata: { plan: "starter" },
   },
   {
     name: "Get-Going",
     description:
-      "3 projects · 8 re-analyses/mo · 100 social posts · 30 email campaigns · 13 promo videos (200s included) · 600 Forge AI chats",
+      "3 projects · 8 re-analyses/mo · 100 social posts · 30 email campaigns · 20 promo videos (300s included) · 600 Forge AI chats",
     price: 9900, // $99/mo
     metadata: { plan: "get-going" },
   },
   {
     name: "Growth",
     description:
-      "6 projects · 15 re-analyses/mo · 200 social posts · 60 email campaigns · 35 promo videos (560s included) · 1,000 Forge AI chats",
+      "6 projects · 15 re-analyses/mo · 200 social posts · 60 email campaigns · 50 promo videos (750s included) · 1,000 Forge AI chats",
     price: 24900, // $249/mo
     metadata: { plan: "growth" },
   },
   {
     name: "Agency",
     description:
-      "20 projects · 30 re-analyses/mo · 400 social posts · 120 email campaigns · 70 promo videos (1,120s included) · 4,000 Forge AI chats · Dedicated success manager",
+      "20 projects · 30 re-analyses/mo · 400 social posts · 120 email campaigns · 120 promo videos (1,800s included) · 4,000 Forge AI chats · Dedicated success manager",
     price: 59900, // $599/mo
     metadata: { plan: "agency" },
   },
 ];
 
+// Must match CREDIT_BUNDLES in artifacts/api-server/src/lib/videoConfig.ts —
+// metadata.type/seconds drive Checkout product lookup and credit amounts.
 const CREDIT_PACKS = [
-  {
-    name: "Video Credits — 45 seconds",
-    description:
-      "45 seconds of AI video generation (3 × 15s promo videos). Purchased seconds never expire.",
-    unitAmount: 1000, // $10
-    seconds: 45,
-  },
-  {
-    name: "Video Credits — 90 seconds",
-    description:
-      "90 seconds of AI video generation (6 × 15s promo videos). Purchased seconds never expire.",
-    unitAmount: 2000, // $20
-    seconds: 90,
-  },
-];
+  { name: "GrowthForge Video Credits - Quick Boost", seconds: 60, unitAmount: 1000 },
+  { name: "GrowthForge Video Credits - Starter Boost", seconds: 120, unitAmount: 1900 },
+  { name: "GrowthForge Video Credits - Creator Pack", seconds: 300, unitAmount: 4500 },
+  { name: "GrowthForge Video Credits - Business Pack", seconds: 600, unitAmount: 8500 },
+  { name: "GrowthForge Video Credits - Agency Pack", seconds: 1200, unitAmount: 16000 },
+].map((p) => ({
+  ...p,
+  description: `${p.seconds} seconds of AI video generation (${Math.floor(p.seconds / 15)} × 15s promo videos). Purchased seconds never expire.`,
+  metadata: { type: "video_seconds", seconds: String(p.seconds) },
+}));
 
 function findExistingPlan(products: Stripe.Product[], plan: (typeof PLANS)[number]) {
   return (
