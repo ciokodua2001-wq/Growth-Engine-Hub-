@@ -80,12 +80,14 @@ function PlanCard({
   priceId,
   loading,
   onCheckout,
+  isCurrent = false,
 }: {
   plan: Plan;
   index: number;
   priceId?: string;
   loading: boolean;
   onCheckout: (priceId: string, planName: string) => void;
+  isCurrent?: boolean;
 }) {
   const isHighlighted = !!plan.highlight;
 
@@ -194,16 +196,23 @@ function PlanCard({
         <div className="flex flex-col gap-2 pt-1">
           <button
             onClick={() => priceId && onCheckout(priceId, plan.name)}
-            disabled={loading || !priceId}
+            disabled={loading || !priceId || isCurrent}
             className="w-full py-3 rounded-xl font-semibold text-sm transition-all flex items-center justify-center gap-2 hover:scale-[1.02] active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
             style={
-              isHighlighted
-                ? { background: plan.color, color: "#040B14", boxShadow: `0 4px 24px ${plan.color}44` }
-                : { background: "transparent", color: plan.color, border: `1.5px solid ${plan.color}55` }
+              isCurrent
+                ? { background: "rgba(255,255,255,0.08)", color: "#ffffff", border: "1.5px solid rgba(255,255,255,0.2)" }
+                : isHighlighted
+                  ? { background: plan.color, color: "#040B14", boxShadow: `0 4px 24px ${plan.color}44` }
+                  : { background: "transparent", color: plan.color, border: `1.5px solid ${plan.color}55` }
             }
           >
             {loading ? (
               <Loader2 className="w-4 h-4 animate-spin" />
+            ) : isCurrent ? (
+              <>
+                <Check className="w-4 h-4" />
+                Current plan
+              </>
             ) : (
               <>
                 <CreditCard className="w-3.5 h-3.5" />
@@ -595,7 +604,8 @@ export default function PlansPage() {
           <p className="text-white/50 text-lg">Try free for 7 days, then upgrade to keep going.</p>
         </motion.div>
 
-        {/* Free Trial Hero Card */}
+        {/* Free Trial Hero Card (never shown to an existing paid customer) */}
+        {!isPaidUser && (
         <motion.div
           initial={{ opacity: 0, y: 24 }}
           animate={{ opacity: 1, y: 0 }}
@@ -646,6 +656,7 @@ export default function PlansPage() {
             </div>
           </div>
         </motion.div>
+        )}
 
         {/* Plan cards */}
         <div className="w-full max-w-[1600px] w-[min(95vw,1600px)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
@@ -657,6 +668,7 @@ export default function PlansPage() {
               priceId={priceMap[plan.slug]}
               loading={checkoutLoading === plan.name}
               onCheckout={handleCheckout}
+              isCurrent={isPaidUser && userPlan === plan.slug}
             />
           ))}
         </div>
