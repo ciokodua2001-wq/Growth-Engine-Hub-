@@ -75,3 +75,39 @@ export async function clearStalePeriodEntitlements(
     .returning({ periodStart: subscriptionPeriodEntitlementsTable.periodStart });
   return deleted.length;
 }
+
+/**
+ * Upsert an in-period allowance override. Accepts a transaction handle so the
+ * override can be written atomically with the rest of a paid upgrade.
+ */
+export async function upsertPeriodEntitlement(
+  params: {
+    userId: string;
+    periodStart: Date;
+    periodEnd: Date | null;
+    plan: string;
+    allowances: AllowanceMap;
+  },
+  tx?: typeof db,
+): Promise<void> {
+  const runner = tx ?? db;
+  await runner
+    .insert(subscriptionPeriodEntitlementsTable)
+    .values({
+      userId: params.userId,
+      periodStart: params.periodStart,
+      periodEnd: params.periodEnd,
+      plan: params.plan,
+      allowances: params.allowances,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: [subscriptionPeriodEntitlementsTable.userId, subscriptionPeriodEntitlementsTable.periodStart],
+      set: {
+        plan: params.plan,
+        periodEnd: params.periodEnd,
+        allowances: params.allowances,
+        updatedAt: new Date(),
+      },
+    });
+}

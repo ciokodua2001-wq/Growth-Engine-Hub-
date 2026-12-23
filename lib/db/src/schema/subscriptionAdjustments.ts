@@ -48,6 +48,13 @@ export const subscriptionAdjustmentsTable = pgTable(
     consumedAtUpgrade: jsonb("consumed_at_upgrade"),
     purchasedAtUpgrade: jsonb("purchased_at_upgrade"),
 
+    // Server-generated quotation this adjustment was confirmed against.
+    quotationId: text("quotation_id"),
+    // Durable snapshot of the planned entitlement maths, written BEFORE the
+    // Stripe call so recovery never needs to re-derive (or re-charge) anything.
+    intent: jsonb("intent"),
+    hostedInvoiceUrl: text("hosted_invoice_url"),
+
     stripeInvoiceId: text("stripe_invoice_id"),
     stripePaymentIntentId: text("stripe_payment_intent_id"),
     amountPreviewed: integer("amount_previewed"),
@@ -60,12 +67,21 @@ export const subscriptionAdjustmentsTable = pgTable(
     reconciliationStatus: text("reconciliation_status").notNull().default("pending"),
     failureReason: text("failure_reason"),
 
+    // Bounded recovery state (worker): attempts, backoff and completion stamps.
+    attempts: integer("attempts").notNull().default(0),
+    lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+    paymentConfirmedAt: timestamp("payment_confirmed_at", { withTimezone: true }),
+    entitlementAppliedAt: timestamp("entitlement_applied_at", { withTimezone: true }),
+
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     uniqueIndex("subscription_adjustments_operation_id_key").on(t.operationId),
     index("subscription_adjustments_user_idx").on(t.userId),
+    index("subscription_adjustments_status_idx").on(t.status, t.nextAttemptAt),
+    index("subscription_adjustments_invoice_idx").on(t.stripeInvoiceId),
     index("subscription_adjustments_sub_idx").on(t.stripeSubscriptionId),
   ],
 );
@@ -96,3 +112,46 @@ export const subscriptionPeriodEntitlementsTable = pgTable(
 
 export type SubscriptionAdjustment = typeof subscriptionAdjustmentsTable.$inferSelect;
 export type SubscriptionPeriodEntitlement = typeof subscriptionPeriodEntitlementsTable.$inferSelect;
+
+/**
+ * Server-generated upgrade quotations. A quotation binds the authenticated
+ * account, the authoritative Stripe proration preview, the money and the
+ * allowance maths for a short validity window (5 minutes) so confirmation can
+ * never rely on a client-supplied timestamp or amount.
+ */
+export const subscriptionQuotationsTable = pgTable(
+  "subscription_quotations",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull().references(() => usersTable.id, { onDelete: "cascade" }),
+    stripeCustomerId: text("stripe_customer_id").notNull(),
+    stripeSubscriptionId: text("stripe_subscription_id").notNull(),
+    stripeSubscriptionItemId: text("stripe_subscription_item_id").notNull(),
+
+    fromPlan: text("from_plan").notNull(),
+    toPlan: text("to_plan").notNull(),
+    fromPriceId: text("from_price_id").notNull(),
+    toPriceId: text("to_price_id").notNull(),
+    direction: text("direction").notNull(),
+
+    periodStart: timestamp("period_start", { withTimezone: true }),
+    periodEnd: timestamp("period_end", { withTimezone: true }),
+    prorationTimestamp: bigint("proration_timestamp", { mode: "number" }).notNull(),
+
+    preview: jsonb("preview").notNull(),
+    amountDueCents: integer("amount_due_cents").notNull(),
+    currency: text("currency").notNull(),
+    usageSnapshot: jsonb("usage_snapshot"),
+    allowanceCalc: jsonb("allowance_calc"),
+
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    consumedByOperationId: text("consumed_by_operation_id"),
+    supersededBy: text("superseded_by"),
+  },
+  (t) => [
+    index("subscription_quotations_user_idx").on(t.userId),
+    index("subscription_quotations_expiry_idx").on(t.expiresAt),
+  ],
+);

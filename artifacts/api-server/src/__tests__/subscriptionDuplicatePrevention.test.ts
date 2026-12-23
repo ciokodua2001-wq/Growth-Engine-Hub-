@@ -68,6 +68,15 @@ const prices: Record<string, any> = {
   },
 };
 
+/** Server-generated quotation for an existing subscriber (the ONLY thing a client may confirm). */
+async function getQuotationFor(userId: string, priceId: string): Promise<string> {
+  const res = await request(app).post("/api/stripe/checkout").set("x-test-user", userId).send({ priceId });
+  if (res.status !== 200 || res.body.action !== "change_plan" || !res.body.quotationId) {
+    throw new Error(`quotation failed: ${res.status} ${JSON.stringify(res.body)}`);
+  }
+  return res.body.quotationId as string;
+}
+
 function makeSub(id: string, status: string, priceId: string) {
   const price = prices[priceId];
   return {
@@ -147,6 +156,7 @@ const fakeStripe: any = {
     }),
   },
   invoices: {
+    list: vi.fn(async () => ({ data: [] })),
     createPreview: vi.fn(async () => ({
       total: 12345,
       amount_due: 10500,
@@ -328,10 +338,11 @@ describe("duplicate subscription prevention", () => {
     await db.update(usersTable).set({ plan: "starter", subscriptionStatus: "active", stripeSubscriptionId: SUB_KEEP }).where(eq(usersTable.id, USER_EXIST));
     state.liveSubs = [makeSub(SUB_KEEP, "active", "price_starter")];
 
+    const quotationId = await getQuotationFor(USER_EXIST, "price_growth");
     const N = 6;
     const responses = await Promise.all(
       Array.from({ length: N }, () =>
-        request(app).post("/api/stripe/subscription/change").set("x-test-user", USER_EXIST).send({ priceId: "price_growth" }),
+        request(app).post("/api/stripe/subscription/change").set("x-test-user", USER_EXIST).send({ quotationId }),
       ),
     );
 
@@ -344,14 +355,21 @@ describe("duplicate subscription prevention", () => {
   });
 
   it("upgrade modifies the EXISTING subscription in place, preserves identity, prorates, and preserves purchased credit", async () => {
+    // A previous test in this file may have applied an adjustment with the SAME
+    // deterministic operation id (same user/subscription/prices/second). The
+    // service correctly treats that as a replay and does not charge again, so
+    // this test starts from a clean ledger.
+    await db.execute(sql`DELETE FROM subscription_adjustments WHERE user_id = ${USER_EXIST}`);
+    await db.execute(sql`DELETE FROM subscription_period_entitlements WHERE user_id = ${USER_EXIST}`);
     await db.update(usersTable).set({ plan: "starter", subscriptionStatus: "active", stripeSubscriptionId: SUB_KEEP }).where(eq(usersTable.id, USER_EXIST));
     await db.update(videoWalletsTable).set({ purchasedVideoSeconds: 120 }).where(eq(videoWalletsTable.userId, USER_EXIST));
     state.liveSubs = [makeSub(SUB_KEEP, "active", "price_starter")];
 
+    const quotationId = await getQuotationFor(USER_EXIST, "price_growth");
     const res = await request(app)
       .post("/api/stripe/subscription/change")
       .set("x-test-user", USER_EXIST)
-      .send({ priceId: "price_growth" });
+      .send({ quotationId });
 
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);

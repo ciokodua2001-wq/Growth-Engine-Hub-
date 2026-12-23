@@ -260,6 +260,8 @@ export default function PlansPage() {
   const [changePreview, setChangePreview] = useState<{
     planName: string;
     priceId: string;
+    quotationId: string;
+    expiresAt: string | null;
     direction: "upgrade" | "downgrade";
     currentPlan: string | null;
     targetPlan: string;
@@ -280,6 +282,12 @@ export default function PlansPage() {
   } | null>(null);
   const [changeConfirming, setChangeConfirming] = useState(false);
   const [changePending, setChangePending] = useState<string | null>(null);
+  const [pendingPayment, setPendingPayment] = useState<{
+    targetPlan: string;
+    hostedInvoiceUrl: string | null;
+    operationId: string | null;
+    message: string;
+  } | null>(null);
   const [planChangeMsg, setPlanChangeMsg] = useState<string | null>(null);
 
   const checkoutParams = new URLSearchParams(search);
@@ -388,6 +396,8 @@ export default function PlansPage() {
         currentPlan?: string | null;
         targetPlan?: string;
         direction?: string;
+        quotationId?: string;
+        quotationExpiresAt?: string | null;
         effectiveAt?: string | null;
         capacity?: CapacityRow[];
         preview?: {
@@ -411,6 +421,8 @@ export default function PlansPage() {
         setChangePreview({
           planName,
           priceId,
+          quotationId: data.quotationId ?? "",
+          expiresAt: (data.quotationExpiresAt as string | null) ?? null,
           direction: (data.direction as "upgrade" | "downgrade") ?? "upgrade",
           currentPlan: data.currentPlan ?? null,
           targetPlan: data.targetPlan ?? planName,
@@ -451,12 +463,9 @@ export default function PlansPage() {
       const res = await fetch("/api/stripe/subscription/change", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          priceId: changePreview.priceId,
-          prorationDate: changePreview.prorationDate,
-          expectedAmountCents:
-            changePreview.direction === "upgrade" ? changePreview.dueTodayCents : undefined,
-        }),
+        // Confirmation references the SERVER-GENERATED quotation only: the
+        // client never supplies an amount, a proration timestamp or a plan.
+        body: JSON.stringify({ quotationId: changePreview.quotationId }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
@@ -468,6 +477,8 @@ export default function PlansPage() {
         pending?: boolean;
         requiresAction?: boolean;
         scheduled?: boolean;
+        hostedInvoiceUrl?: string | null;
+        operationId?: string | null;
         effectiveAt?: string | null;
         dueTodayCents?: number;
         preview?: { dueTodayCents?: number; prorationDate?: number };
@@ -498,29 +509,38 @@ export default function PlansPage() {
         // every screen (Studio, white-label, wallet, usage) agrees immediately.
         await queryClient.invalidateQueries();
       } else if (data.code === "payment_required" || data.pending) {
-        setChangePending(
-          data.message ??
-            "We're confirming your subscription. Your new features will unlock automatically once payment is confirmed.",
-        );
         setChangePreview(null);
-        // Bounded polling: the server reconciles from Stripe on each poll.
+        setPendingPayment({
+          targetPlan: changePreview.targetPlan,
+          hostedInvoiceUrl: (data.hostedInvoiceUrl as string | null) ?? null,
+          operationId: (data.operationId as string | null) ?? null,
+          message:
+            data.message ??
+            "Your bank needs to confirm this payment. Complete it on the secure Stripe page and your new features unlock automatically.",
+        });
+        // Bounded polling ONLY: a payment that needs customer action is never
+        // polled indefinitely. The customer is given a hosted Stripe link, and
+        // the webhook/worker applies the adjustment even if they close the tab.
         let attempts = 0;
         const poll = async () => {
           attempts += 1;
           try {
-            const me = await fetch("/api/stripe/subscription?reconcile=1").then((r) => r.json()) as {
-              plan?: string;
+            const rec = (await fetch("/api/stripe/reconciliation").then((r) => r.json())) as {
+              unresolved?: Array<{ operationId?: string }>;
             };
-            if (me.plan === changePreview.targetPlan) {
+            const stillOpen = (rec.unresolved ?? []).some(
+              (r) => r.operationId && r.operationId === (data.operationId ?? r.operationId),
+            );
+            if (!stillOpen) {
               setPlanChangeMsg(`Payment confirmed - your ${changePreview.targetPlan} features are now active.`);
-              setChangePending(null);
+              setPendingPayment(null);
               await queryClient.invalidateQueries();
               return;
             }
-          } catch { /* keep polling */ }
-          if (attempts < 10) window.setTimeout(() => { void poll(); }, 3000);
+          } catch { /* keep polling within the bound */ }
+          if (attempts < 10) window.setTimeout(() => { void poll(); }, 4000);
         };
-        window.setTimeout(() => { void poll(); }, 3000);
+        window.setTimeout(() => { void poll(); }, 4000);
       } else {
         setChangePending(data.error ?? "Could not change plan. Please try again.");
         if (data.code === "payment_failed") {
@@ -642,6 +662,31 @@ export default function PlansPage() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {pendingPayment && (
+          <div className="w-full max-w-[1600px] w-[min(95vw,1600px)] mb-6 flex flex-col gap-3 px-5 py-4 rounded-2xl border border-amber-400/30 bg-amber-500/10">
+            <p className="text-amber-200 text-sm font-semibold">Confirm your payment to unlock {pendingPayment.targetPlan}</p>
+            <p className="text-white/60 text-xs">{pendingPayment.message}</p>
+            <div className="flex gap-2">
+              {pendingPayment.hostedInvoiceUrl && (
+                <a
+                  href={pendingPayment.hostedInvoiceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-[#040B14] bg-[#00E676] hover:scale-[1.02]"
+                >
+                  Complete payment on Stripe
+                </a>
+              )}
+              <button
+                onClick={() => { setPendingPayment(null); void queryClient.invalidateQueries(); }}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white/70 border border-white/15 hover:bg-white/5"
+              >
+                I've completed it
+              </button>
+            </div>
+          </div>
+        )}
 
         {planChangeMsg && (
           <div className="w-full max-w-[1600px] w-[min(95vw,1600px)] mb-6 flex items-center gap-3 px-5 py-4 rounded-2xl border border-[#00E676]/30 bg-[#00E676]/10">

@@ -564,7 +564,25 @@ export async function syncUserEntitlementFromSubscription(
   }
   // Reconcile monthly allowance for the new plan while PRESERVING purchased credit.
   try {
-    await resetMonthlySecondsForUser(userId, planSlug, pStart ?? undefined);
+    // Guard: while a paid upgrade adjustment is unresolved, generic
+    // synchronisation must NOT hand out the FULL new monthly allowance - that
+    // would grant disproportionate generation capacity before the prorated
+    // adjustment is applied. Existing access (and the current wallet) is kept.
+    let hasUnresolved = false;
+    try {
+      const mod = await import("./subscriptionUpgrade.js");
+      hasUnresolved = (await mod.unresolvedAdjustmentForUser(userId)) !== null;
+    } catch {
+      hasUnresolved = false;
+    }
+    if (hasUnresolved) {
+      logger.info(
+        { userId, plan: planSlug },
+        "Generic subscription sync skipped wallet replenishment: a paid adjustment is awaiting reconciliation",
+      );
+    } else {
+      await resetMonthlySecondsForUser(userId, planSlug, pStart ?? undefined);
+    }
   } catch (err) {
     logger.warn({ err, userId, planSlug }, "Monthly allowance reconcile failed after plan change");
   }

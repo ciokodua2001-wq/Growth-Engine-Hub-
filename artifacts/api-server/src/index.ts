@@ -420,6 +420,12 @@ async function recoverStuckAssemblies(): Promise<void> {
   }
 }
 
+// Start the automatic subscription reconciliation worker (advisory-locked, so
+// it is safe if more than one process boots).
+import("./lib/reconciliationWorker.js")
+  .then((m) => m.startReconciliationWorker())
+  .catch((err) => logger.warn({ err }, "Reconciliation worker failed to start"));
+
 app.listen(port, (err) => {
   if (err) {
     logger.error({ err }, "Error listening on port");

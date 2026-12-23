@@ -1,12 +1,13 @@
 import { getStripeSync, getUncachableStripeClient } from "./stripeClient.js";
 import { db } from "@workspace/db";
-import { usersTable, adminNotificationsTable } from "@workspace/db";
-import { eq, sql } from "drizzle-orm";
+import { usersTable, adminNotificationsTable, subscriptionAdjustmentsTable } from "@workspace/db";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { logger } from "./lib/logger.js";
 import { creditPurchasedSeconds, resetMonthlySecondsForUser } from "./lib/videoWallet.js";
 import { getBundleBySeconds } from "./lib/videoConfig.js";
 import { applyOwnerPlanToProjects } from "./lib/planLimits.js";
 import { clearStalePeriodEntitlements } from "./lib/periodEntitlements.js";
+import { settlePaidAdjustment } from "./lib/subscriptionUpgrade.js";
 import {
   activateFromSubscriptionCheckout,
   resolveAccountForStripeIdentity,
@@ -209,43 +210,185 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     await notifyPremiumActivation(priorUser, plan);
   }
 
-  // Reset monthly video seconds on subscription renewal/upgrade.
-  // Renewal = the incoming billing period start is NEWER than the recorded one.
-  // On renewal we also drop any prorated in-period allowance overrides so the
-  // full plan allowance applies again. Exactly-once protection: the incoming
-  // event must pass the ordering guard above, and the wallet reset itself is
-  // period-keyed (shouldResetForPeriod) and row-locked.
-  if (plan && (event.type === "customer.subscription.updated" || event.type === "customer.subscription.created")) {
-    try {
-      const account = priorUser ?? (await resolveAccountForStripeIdentity({ customerId }));
-      if (account?.id) {
-        const incomingStart = periodStartSec ? new Date(periodStartSec * 1000) : null;
-        const isNewPeriod =
-          !!incomingStart &&
-          (!account.subscriptionPeriodStart ||
-            incomingStart.getTime() > account.subscriptionPeriodStart.getTime());
+  // NOTE: renewal replenishment deliberately does NOT happen here.
+  //
+  // A newer billing-period timestamp on a subscription event is NOT proof that
+  // the renewal invoice was paid. Replenishing here would hand out a free month
+  // of generation capacity on an unpaid renewal. Replenishment now happens ONLY
+  // in `handleInvoicePaid` after Stripe confirms settlement of the renewal
+  // invoice (see below). The generic sync still updates the plan status.
 
-        if (isNewPeriod && incomingStart) {
-          try {
-            const cleared = await clearStalePeriodEntitlements(account.id, incomingStart);
-            logger.info(
-              { userId: account.id, newPeriodStart: incomingStart, cleared },
-              "Stripe: renewal - cleared prior-period prorated allowances (full plan allowance restored)",
-            );
-          } catch (err) {
-            logger.warn({ err, userId: account.id }, "Failed to clear stale period entitlements on renewal");
-          }
-        }
+  logger.info(
+    { customerId, plan, stripeStatus: status },
+    "Stripe: subscription event synced (replenishment deferred to invoice settlement)",
+  );
+}
 
-        await resetMonthlySecondsForUser(account.id, plan, incomingStart ?? undefined);
-        logger.info(
-          { userId: account.id, plan, isNewPeriod },
-          "Monthly video seconds synced on subscription event",
-        );
-      }
-    } catch (err) {
-      logger.warn({ err, customerId }, "Failed to reset video wallet on subscription event - non-fatal");
+/**
+ * invoice.paid - the ONLY place renewal capacity is replenished.
+ *
+ * Two jobs:
+ *  1. settle a paid upgrade adjustment (proration invoice) exactly once;
+ *  2. replenish a confirmed RENEWAL (billing_reason = subscription_cycle) once
+ *     the invoice is genuinely paid and the subscription is in a payable state.
+ */
+async function handleInvoicePaid(event: StripeEvent): Promise<void> {
+  const inv = event.data.object as unknown as {
+    id?: string;
+    customer?: string | null;
+    subscription?: string | { id: string } | null;
+    billing_reason?: string | null;
+    status?: string | null;
+    amount_paid?: number | null;
+    payment_intent?: string | { id?: string } | null;
+    lines?: { data?: Array<{ period?: { start?: number | null; end?: number | null } | null }> } | null;
+    parent?: {
+      subscription_details?: {
+        subscription?: string | null;
+        metadata?: Record<string, string> | null;
+      } | null;
+    } | null;
+  };
+
+  const invoiceId = inv.id ?? null;
+  const customerId = inv.customer ?? null;
+  const subId =
+    typeof inv.subscription === "string"
+      ? inv.subscription
+      : inv.subscription?.id ??
+        inv.parent?.subscription_details?.subscription ??
+        null;
+
+  if (inv.status && inv.status !== "paid") {
+    logger.info({ invoiceId, status: inv.status }, "Stripe: invoice.paid received but invoice not settled - ignoring replenishment");
+    return;
+  }
+
+  // 1. paid upgrade adjustment (proration invoice) -> apply stored intent once
+  try {
+    const settled = await settlePaidAdjustment({
+      invoiceId,
+      subscriptionId: subId,
+      paymentIntentId: typeof inv.payment_intent === "string" ? inv.payment_intent : inv.payment_intent?.id ?? null,
+      amountPaid: inv.amount_paid ?? null,
+    });
+    if (settled.found) {
+      logger.info(
+        { invoiceId, applied: settled.applied, alreadyApplied: settled.alreadyApplied },
+        "Stripe: paid upgrade adjustment settled from invoice.paid",
+      );
+      return;
     }
+  } catch (err) {
+    logger.error({ err, invoiceId }, "Stripe: settling paid adjustment from invoice.paid failed (worker will retry)");
+  }
+
+  // 2. confirmed renewal -> replenish full monthly allowances exactly once
+  const reason = inv.billing_reason ?? null;
+  if (reason !== "subscription_cycle" && reason !== "subscription_update") return;
+  if (!customerId) return;
+
+  try {
+    const stripe = await getUncachableStripeClient();
+    const sub = subId ? await stripe.subscriptions.retrieve(subId) : null;
+    if (!sub) return;
+    if (!["active", "trialing"].includes(sub.status)) {
+      logger.info(
+        { invoiceId, subscriptionId: subId, status: sub.status },
+        "Stripe: renewal invoice paid but subscription not in a payable state - replenishment withheld",
+      );
+      return;
+    }
+
+    const account = await resolveAccountForStripeIdentity({ customerId, subscriptionId: subId });
+    if (!account?.id) {
+      logger.warn({ invoiceId, customerId }, "Stripe: paid renewal for an unknown account");
+      return;
+    }
+
+    const resolved = await resolvePlanForSubscription(stripe, sub);
+    const plan = resolved.plan;
+    if (!plan) {
+      logger.warn({ invoiceId, subscriptionId: subId }, "Stripe: paid renewal but plan could not be resolved");
+      return;
+    }
+
+    const linePeriod = inv.lines?.data?.[0]?.period ?? null;
+    const periodStartSec = linePeriod?.start ?? sub.items?.data?.[0]?.current_period_start ?? null;
+    const periodEndSec = linePeriod?.end ?? sub.items?.data?.[0]?.current_period_end ?? null;
+    if (!periodStartSec || !periodEndSec) return;
+    const periodStart = new Date(periodStartSec * 1000);
+    const periodEnd = new Date(periodEndSec * 1000);
+
+    // Replenish only for a period NEWER than the one already credited. The
+    // wallet reset is additionally period-keyed + row-locked, so a duplicate
+    // delivery of the same invoice cannot replenish twice.
+    const recordedStart = account.subscriptionPeriodStart ? new Date(account.subscriptionPeriodStart) : null;
+    const isNewerPeriod = !recordedStart || periodStart.getTime() > recordedStart.getTime();
+    if (!isNewerPeriod) {
+      logger.info(
+        { invoiceId, userId: account.id, periodStart },
+        "Stripe: renewal already credited for this period - skipping duplicate replenishment",
+      );
+      return;
+    }
+
+    await clearStalePeriodEntitlements(account.id, periodStart);
+    await db
+      .update(usersTable)
+      .set({
+        plan,
+        subscriptionStatus: sub.status === "trialing" ? "trial" : "active",
+        subscriptionPeriodStart: periodStart,
+        subscriptionPeriodEnd: periodEnd,
+        updatedAt: new Date(),
+      })
+      .where(eq(usersTable.id, account.id));
+    await resetMonthlySecondsForUser(account.id, plan, periodStart);
+    await applyOwnerPlanToProjects(account.id, plan).catch(() => 0);
+
+    logger.info(
+      { invoiceId, userId: account.id, plan, periodStart, periodEnd },
+      "Stripe: renewal invoice settled - full monthly allowances replenished",
+    );
+  } catch (err) {
+    logger.error({ err, invoiceId }, "Stripe: renewal replenishment failed (worker will recover)");
+  }
+}
+
+/** invoice.payment_failed / invoice.payment_action_required - never replenish. */
+async function handleInvoicePaymentProblem(event: StripeEvent): Promise<void> {
+  const inv = event.data.object as unknown as {
+    id?: string;
+    customer?: string | null;
+    subscription?: string | { id: string } | null;
+    attempt_count?: number | null;
+    next_payment_attempt?: number | null;
+  };
+  const subId = typeof inv.subscription === "string" ? inv.subscription : inv.subscription?.id ?? null;
+  const customerId = inv.customer ?? null;
+  try {
+    const account = await resolveAccountForStripeIdentity({ customerId, subscriptionId: subId });
+    if (!account?.id) return;
+    await db
+      .update(usersTable)
+      .set({
+        subscriptionStatus: event.type === "invoice.payment_failed" ? "past_due" : "payment_action_required",
+        updatedAt: new Date(),
+      })
+      .where(eq(usersTable.id, account.id));
+    logger.warn(
+      {
+        eventType: event.type,
+        invoiceId: inv.id,
+        userId: account.id,
+        attemptCount: inv.attempt_count ?? null,
+        nextPaymentAttempt: inv.next_payment_attempt ?? null,
+      },
+      "Stripe: renewal payment not settled - included capacity NOT replenished, existing access preserved",
+    );
+  } catch (err) {
+    logger.error({ err, invoiceId: inv.id }, "Stripe: failed to record unpaid renewal state");
   }
 }
 
@@ -342,6 +485,43 @@ export class WebhookHandlers {
         event.type === "customer.subscription.deleted"
       ) {
         await updateUserFromSubscriptionEvent(event);
+      }
+
+      if (event.type === "invoice.paid") {
+        await handleInvoicePaid(event);
+      }
+
+      if (event.type === "invoice.payment_failed" || event.type === "invoice.payment_action_required") {
+        await handleInvoicePaymentProblem(event);
+      }
+
+      if (
+        event.type === "customer.subscription.pending_update_applied" ||
+        event.type === "customer.subscription.pending_update_expired"
+      ) {
+        try {
+          const stripe = await getUncachableStripeClient();
+          const sub = event.data.object as unknown as { id?: string };
+          if (sub?.id) {
+            const full = await stripe.subscriptions.retrieve(sub.id, { expand: ["latest_invoice"] });
+            if (event.type === "customer.subscription.pending_update_applied") {
+              const inv = (full as unknown as { latest_invoice?: { id?: string } }).latest_invoice ?? null;
+              await settlePaidAdjustment({ invoiceId: inv?.id ?? null, subscriptionId: full.id });
+            } else {
+              await db
+                .update(subscriptionAdjustmentsTable)
+                .set({ status: "failed", failureReason: "pending_update_expired", nextAttemptAt: null, updatedAt: new Date() })
+                .where(
+                  and(
+                    eq(subscriptionAdjustmentsTable.stripeSubscriptionId, full.id),
+                    isNull(subscriptionAdjustmentsTable.entitlementAppliedAt),
+                  ),
+                );
+            }
+          }
+        } catch (err) {
+          logger.warn({ err, eventType: event.type }, "Stripe: pending-update event handling failed (worker will retry)");
+        }
       }
 
       if (event.type === "checkout.session.completed") {
