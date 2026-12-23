@@ -283,9 +283,9 @@ export async function clearPendingCheckout(userId: string): Promise<void> {
     .where(eq(subscriptionPendingCheckoutsTable.userId, userId));
 }
 
-// ── Proration preview ───────────────────────────────────────────────────────
+// ── Proration preview (approved mid-cycle upgrade policy) ───────────────────
 export interface ProrationPreview {
-  prorationBehavior: "create_prorations";
+  prorationBehavior: "always_invoice";
   prorationDate: number;
   currency: string;
   currentPlan: string | null;
@@ -295,30 +295,58 @@ export interface ProrationPreview {
   unusedCreditCents: number;
   additionalChargeCents: number;
   netProrationCents: number;
+  /** Amount Stripe will attempt to collect immediately for this change. */
+  dueTodayCents: number;
+  /** Total of the next regular renewal invoice at the new price. */
   nextInvoiceTotalCents: number;
   effectiveImmediately: true;
+  /** Actual Stripe period timestamps (28/29/30/31-day periods, never assumed). */
+  periodStart: number | null;
+  periodEnd: number | null;
+  /** (periodEnd - prorationDate) / (periodEnd - periodStart) */
+  remainingFraction: number;
+  remainingDays: number;
   prorationLines: Array<{ description: string; amountCents: number }>;
+}
+
+export const PLAN_TIER_SEQUENCE = ["trial", "starter", "get-going", "growth", "agency"] as const;
+
+export function planTierIndex(plan: string | null | undefined): number {
+  if (!plan) return -1;
+  return (PLAN_TIER_SEQUENCE as readonly string[]).indexOf(plan);
+}
+
+export function isUpgrade(fromPlan: string | null, toPlan: string): boolean {
+  return planTierIndex(toPlan) > planTierIndex(fromPlan);
 }
 
 /**
  * Compute a transparent proration preview for changing an existing subscription
- * to `newPriceId`, using Stripe's own invoice preview (authoritative).
+ * to `newPrice.priceId`, using Stripe's own invoice preview (authoritative).
+ *
+ * The preview uses `always_invoice` (charge the proration now) and a single
+ * server-generated `proration_date` that the caller MUST pass to the final
+ * subscription update so both calculations are identical.
  */
 export async function previewPlanChange(
   stripe: Stripe,
   customerId: string,
   subscription: Stripe.Subscription,
   newPrice: ApprovedPrice,
+  prorationDateOverride?: number,
 ): Promise<ProrationPreview> {
   const item = subscription.items.data[0];
-  const prorationDate = Math.floor(Date.now() / 1000);
+  const prorationDate =
+    typeof prorationDateOverride === "number" && Number.isFinite(prorationDateOverride)
+      ? prorationDateOverride
+      : Math.floor(Date.now() / 1000);
 
   const preview = await stripe.invoices.createPreview({
     customer: customerId,
     subscription: subscription.id,
     subscription_details: {
       items: [{ id: item.id, price: newPrice.priceId }],
-      proration_behavior: "create_prorations",
+      proration_behavior: "always_invoice",
       proration_date: prorationDate,
     },
   });
@@ -335,13 +363,22 @@ export async function previewPlanChange(
   }));
   const unusedCreditCents = prorationLines
     .filter((l) => l.amountCents < 0)
-    .reduce((s, l) => s + Math.abs(l.amountCents), 0);
+    .reduce((sum, l) => sum + Math.abs(l.amountCents), 0);
   const additionalChargeCents = prorationLines
     .filter((l) => l.amountCents > 0)
-    .reduce((s, l) => s + l.amountCents, 0);
+    .reduce((sum, l) => sum + l.amountCents, 0);
+
+  const sp = subscriptionPeriod(subscription);
+  let remainingFraction = 0;
+  let remainingDays = 0;
+  if (sp.start && sp.end && sp.end > sp.start) {
+    const remaining = Math.max(0, sp.end - prorationDate);
+    remainingFraction = Math.min(1, remaining / (sp.end - sp.start));
+    remainingDays = Math.ceil(remaining / 86400);
+  }
 
   return {
-    prorationBehavior: "create_prorations",
+    prorationBehavior: "always_invoice",
     prorationDate,
     currency: newPrice.currency,
     currentPlan: planSlugFromSubscription(subscription),
@@ -351,35 +388,136 @@ export async function previewPlanChange(
     unusedCreditCents,
     additionalChargeCents,
     netProrationCents: additionalChargeCents - unusedCreditCents,
-    nextInvoiceTotalCents: preview.total ?? 0,
+    dueTodayCents: Math.max(0, preview.amount_due ?? 0),
+    nextInvoiceTotalCents: newPrice.unitAmount,
     effectiveImmediately: true,
+    periodStart: sp.start,
+    periodEnd: sp.end,
+    remainingFraction: Math.round(remainingFraction * 1e6) / 1e6,
+    remainingDays,
     prorationLines,
   };
 }
 
 /**
- * Apply a plan change to the EXISTING subscription (identity preserved) using
- * Stripe's proration flow. `create_prorations` records the prorated difference
- * on the next invoice - no immediate charge is taken here.
+ * Apply an UPGRADE to the EXISTING subscription (identity preserved) using the
+ * approved mid-cycle policy:
+ *  - `proration_behavior: "always_invoice"` -> unused-time credit + remaining
+ *    period charge are invoiced and collected now
+ *  - `payment_behavior: "pending_if_incomplete"` -> the change is NOT activated
+ *    until payment succeeds (declined / 3DS-required stays pending)
+ *  - the same `proration_date` as the preview, so the charged amount matches
+ *  - deterministic idempotency key (logical operation id) so retries/duplicate
+ *    confirmations cannot apply the change twice
+ *  - `billing_cycle_anchor` untouched -> the current period end is preserved
  */
-export async function applySubscriptionPlanChange(
+export async function applySubscriptionUpgrade(
   stripe: Stripe,
   subscription: Stripe.Subscription,
   newPriceId: string,
   prorationDate: number,
+  idempotencyKey: string,
 ): Promise<Stripe.Subscription> {
   const item = subscription.items.data[0];
   return stripe.subscriptions.update(
     subscription.id,
     {
       items: [{ id: item.id, price: newPriceId }],
-      proration_behavior: "create_prorations",
+      proration_behavior: "always_invoice",
+      payment_behavior: "pending_if_incomplete",
       proration_date: prorationDate,
       cancel_at_period_end: false,
-      expand: ["items.data.price.product"],
+      expand: ["items.data.price.product", "latest_invoice"],
     },
-    { idempotencyKey: `plan-change:${subscription.id}:${newPriceId}:${prorationDate}` },
+    { idempotencyKey },
   );
+}
+
+/** Kept for backwards compatibility with existing callers/tests. */
+export async function applySubscriptionPlanChange(
+  stripe: Stripe,
+  subscription: Stripe.Subscription,
+  newPriceId: string,
+  prorationDate: number,
+): Promise<Stripe.Subscription> {
+  return applySubscriptionUpgrade(
+    stripe,
+    subscription,
+    newPriceId,
+    prorationDate,
+    `plan-change:${subscription.id}:${newPriceId}:${prorationDate}`,
+  );
+}
+
+/**
+ * Schedule a DOWNGRADE for the end of the current paid period via a Stripe
+ * subscription schedule: phase 1 keeps the current price until period end,
+ * phase 2 starts on the new price at that boundary. No refund is issued and
+ * current-period entitlements are untouched.
+ */
+export async function schedulePlanDowngrade(
+  stripe: Stripe,
+  subscription: Stripe.Subscription,
+  newPriceId: string,
+): Promise<Stripe.SubscriptionSchedule> {
+  const item = subscription.items.data[0];
+  const sp = subscriptionPeriod(subscription);
+
+  // Reuse an existing schedule for this subscription (prevents duplicates).
+  const existingScheduleId = (subscription as unknown as { schedule?: string | null }).schedule ?? null;
+  let schedule: Stripe.SubscriptionSchedule;
+  if (existingScheduleId) {
+    const current = await stripe.subscriptionSchedules.retrieve(existingScheduleId);
+    if (current.status === "active" || current.status === "not_started") {
+      schedule = current;
+    } else {
+      schedule = await stripe.subscriptionSchedules.create({ from_subscription: subscription.id });
+    }
+  } else {
+    schedule = await stripe.subscriptionSchedules.create({ from_subscription: subscription.id });
+  }
+
+  const currentPhase = schedule.phases[0];
+  const phaseStart = currentPhase?.start_date ?? sp.start ?? Math.floor(Date.now() / 1000);
+  const phaseEnd = currentPhase?.end_date ?? sp.end ?? null;
+  if (!phaseEnd) {
+    throw new Error("Subscription has no current period end - cannot schedule a downgrade");
+  }
+
+  return stripe.subscriptionSchedules.update(schedule.id, {
+    end_behavior: "release",
+    phases: [
+      {
+        start_date: phaseStart,
+        end_date: phaseEnd,
+        items: [{ price: item.price.id, quantity: item.quantity ?? 1 }],
+        proration_behavior: "none",
+      },
+      {
+        start_date: phaseEnd,
+        items: [{ price: newPriceId, quantity: 1 }],
+        proration_behavior: "none",
+      },
+    ],
+  });
+}
+
+/** Withdraw a pending downgrade schedule (customer keeps their current plan). */
+export async function withdrawScheduledChange(stripe: Stripe, subscriptionId: string): Promise<void> {
+  const sub = await stripe.subscriptions.retrieve(subscriptionId);
+  const scheduleId = (sub as unknown as { schedule?: string | null }).schedule ?? null;
+  if (scheduleId) {
+    await stripe.subscriptionSchedules.release(scheduleId);
+  } else if (sub.cancel_at_period_end) {
+    await stripe.subscriptions.update(subscriptionId, { cancel_at_period_end: false });
+  } else {
+    throw new Error("No pending downgrade or cancellation to withdraw");
+  }
+}
+
+/** Cancel at period end: retain paid access through the current paid period. */
+export async function cancelAtPeriodEnd(stripe: Stripe, subscription: Stripe.Subscription): Promise<Stripe.Subscription> {
+  return stripe.subscriptions.update(subscription.id, { cancel_at_period_end: true });
 }
 
 /**

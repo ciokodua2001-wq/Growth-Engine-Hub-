@@ -2,6 +2,7 @@ import { eq, and, sum, inArray, isNull } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { projectsTable, planUsageTable, trialUsageTable, videosTable, usersTable } from "@workspace/db";
 import { consumeTrialQuota, TRIAL_LIMITS, type TrialFeature } from "./trialLimits.js";
+import { getPeriodEntitlement, resolveEffectiveLimit } from "./periodEntitlements.js";
 
 export type PlanFeature = TrialFeature;
 export type PaidPlan = "starter" | "get-going" | "growth" | "agency";
@@ -326,10 +327,17 @@ export async function consumeQuota(
     return { allowed: false, message: "This project has no subscription owner." };
   }
 
-  const limit = planLimits[feature];
-  if (limit === null) return { allowed: true };
-
   const periodStart = await resolvePeriodStart(ownerUserId);
+  // A mid-cycle upgrade prorates the current period's allowance. Every quota
+  // resolver must honour that override so a later plan sync or page refresh can
+  // never overwrite it with the full monthly limit.
+  const limit = await resolveEffectiveLimit({
+    userId: ownerUserId,
+    feature,
+    periodStart,
+    fallback: planLimits[feature],
+  });
+  if (limit === null) return { allowed: true };
   const label = FEATURE_LABELS[feature];
 
   return db.transaction(async (tx) => {
@@ -458,10 +466,15 @@ export async function getQuotaRemaining(
   if (!planLimits) return 0; // fail-closed for unknown plans
   if (!sub.userId) return 0;
 
-  const limit = planLimits[feature];
+  const periodStart = await resolvePeriodStart(sub.userId);
+  const limit = await resolveEffectiveLimit({
+    userId: sub.userId,
+    feature,
+    periodStart,
+    fallback: planLimits[feature],
+  });
   if (limit === null) return Infinity;
 
-  const periodStart = await resolvePeriodStart(sub.userId);
   const [row] = await db
     .select({ count: planUsageTable.count })
     .from(planUsageTable)
@@ -548,9 +561,20 @@ export async function getQuotaUsage(projectId: number): Promise<{
       ? {}
       : (PLAN_LIMITS[effectivePlan as PaidPlan] ?? {});
 
+  // Prorated in-period override (from a confirmed mid-cycle upgrade), if any.
+  const override =
+    !isTrial && !isIneligible && userId && periodStart
+      ? await getPeriodEntitlement(userId, periodStart)
+      : null;
+
   const usage: Record<string, { used: number; limit: number | null }> = {};
   for (const [feat, limit] of Object.entries(limits)) {
-    usage[feat] = { used: usageMap[feat] ?? 0, limit: limit as number | null };
+    let effectiveLimit = limit as number | null;
+    const entry = override?.allowances?.[feat];
+    if (entry) {
+      effectiveLimit = entry.adjusted === null ? null : Math.floor(entry.adjusted as number);
+    }
+    usage[feat] = { used: usageMap[feat] ?? 0, limit: effectiveLimit };
   }
 
   const renderedVideoSeconds = parseInt(videoSecRow[0]?.total ?? "0", 10) || 0;
@@ -578,10 +602,15 @@ export async function getUserFeatureQuota(
   const planLimits = PLAN_LIMITS[plan as PaidPlan];
   if (!planLimits) return { used: 0, limit: null, remaining: 0 }; // fail-closed
 
-  const limit = planLimits[feature];
+  const periodStart = await resolvePeriodStart(userId);
+  const limit = await resolveEffectiveLimit({
+    userId,
+    feature,
+    periodStart,
+    fallback: planLimits[feature],
+  });
   if (limit === null) return { used: 0, limit: null, remaining: Infinity };
 
-  const periodStart = await resolvePeriodStart(userId);
   const [row] = await db
     .select({ count: planUsageTable.count })
     .from(planUsageTable)

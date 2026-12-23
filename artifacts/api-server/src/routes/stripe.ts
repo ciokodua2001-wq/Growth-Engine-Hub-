@@ -13,22 +13,35 @@ import { getBundleBySeconds, CREDIT_BUNDLES } from "../lib/videoConfig.js";
 import { computeEffectivePlan, PLAN_INELIGIBLE } from "../lib/planLimits.js";
 import { randomUUID } from "node:crypto";
 import {
-  resolveApprovedPrice,
-  validateApprovedPrice,
+  acquireSubscriptionLock,
+  applySubscriptionUpgrade,
+  cancelAtPeriodEnd,
+  clearPendingCheckout,
+  enabledTiers,
+  expireOpenCheckoutSessions,
+  getPendingCheckout,
+  hydrateSubscription,
+  isTierEnabled,
+  isUpgrade,
   listLiveSubscriptions,
   pickCanonicalSubscription,
   planSlugFromSubscription,
-  expireOpenCheckoutSessions,
-  acquireSubscriptionLock,
-  releaseSubscriptionLock,
   previewPlanChange,
-  applySubscriptionPlanChange,
-  syncUserEntitlementFromSubscription,
-  hydrateSubscription,
-  getPendingCheckout,
+  releaseSubscriptionLock,
+  resolveApprovedPrice,
   savePendingCheckout,
-  clearPendingCheckout,
+  schedulePlanDowngrade,
+  subscriptionPeriod,
+  syncUserEntitlementFromSubscription,
+  validateApprovedPrice,
+  withdrawScheduledChange,
 } from "../lib/subscriptionManagement.js";
+import {
+  applyUpgradeEntitlementReconciliation,
+  buildAdjustmentOperationId,
+  findAppliedAdjustment,
+  recordAdjustmentLedger,
+} from "../lib/entitlementReconciliation.js";
 
 const router = Router();
 
@@ -447,17 +460,34 @@ router.get("/stripe/checkout/video-credits/verify", async (req, res) => {
 
 /**
  * POST /stripe/subscription/change
- * Auth required. Applies an upgrade/downgrade to the customer's EXISTING
- * subscription (identity preserved), recording the proration on the next
- * invoice (`create_prorations` - no immediate charge), then immediately
- * reconciles the account entitlement + monthly allowance while preserving
- * purchased video credit. Refuses to create a new subscription.
+ * Auth required. Applies a plan change to the customer's EXISTING subscription
+ * (subscription identity preserved - never a second subscription).
+ *
+ *  - UPGRADE: Stripe calculates the unused-time credit + remaining-period charge
+ *    (`proration_behavior: "always_invoice"`) and collects it immediately.
+ *    `payment_behavior: "pending_if_incomplete"` means the change is NOT applied
+ *    until payment succeeds (declined / 3DS-required stays pending, existing
+ *    paid plan preserved). On confirmed payment the account's current-period
+ *    allowances are reconciled (prorated incremental capacity, purchased credits
+ *    untouched) and recorded in the durable ledger.
+ *  - DOWNGRADE: scheduled for the end of the current paid period (Stripe
+ *    subscription schedule). Current-plan access and allowances are retained
+ *    until then; no refund is issued.
+ *
+ * Idempotency: the logical operation id is derived from the account,
+ * subscription, subscription item, both prices, billing period, proration
+ * timestamp and previewed amount - so a retry / double confirmation of the SAME
+ * logical change reuses one Stripe idempotency key and cannot charge twice.
  */
 router.post("/stripe/subscription/change", async (req, res) => {
   const userId = requireUserId(req, res);
   if (!userId) return;
 
-  const { priceId, prorationDate } = req.body as { priceId?: string; prorationDate?: number };
+  const { priceId, prorationDate, expectedAmountCents } = req.body as {
+    priceId?: string;
+    prorationDate?: number;
+    expectedAmountCents?: number;
+  };
   if (!priceId) {
     res.status(400).json({ error: "priceId is required" });
     return;
@@ -514,28 +544,278 @@ router.post("/stripe/subscription/change", async (req, res) => {
       return;
     }
 
+    const sp = subscriptionPeriod(existing);
+    const periodStart = sp.start ? new Date(sp.start * 1000) : null;
+    const periodEnd = sp.end ? new Date(sp.end * 1000) : null;
+
+    // ── DOWNGRADE: schedule at period end (no refund, current access kept) ────
+    if (!isUpgrade(currentPlan, approved.planSlug)) {
+      const schedule = await schedulePlanDowngrade(stripe, existing, approved.priceId);
+      const nextPhase = schedule.phases?.[1];
+      const effectiveAtSec = nextPhase?.start_date ?? sp.end ?? null;
+      const effectiveAt = effectiveAtSec ? new Date(effectiveAtSec * 1000) : null;
+      const operationId = `downgrade:${userId}:${existing.id}:${approved.priceId}:${effectiveAtSec ?? "na"}`;
+
+      await recordAdjustmentLedger({
+        operationId,
+        userId,
+        stripeCustomerId: customerId,
+        stripeSubscriptionId: existing.id,
+        stripeSubscriptionItemId: existing.items.data[0]?.id ?? null,
+        fromPlan: currentPlan ?? "unknown",
+        toPlan: approved.planSlug,
+        fromPriceId: existing.items.data[0]?.price?.id ?? null,
+        toPriceId: approved.priceId,
+        billingPeriodStart: periodStart,
+        billingPeriodEnd: periodEnd,
+        effectiveAt: effectiveAt ?? new Date(),
+        amountPreviewed: 0,
+        status: "scheduled",
+        reconciliationStatus: "pending",
+      });
+
+      logger.info(
+        { userId, subscriptionId: existing.id, from: currentPlan, to: approved.planSlug, effectiveAt },
+        "Downgrade scheduled for period end",
+      );
+
+      res.json({
+        ok: true,
+        changed: true,
+        scheduled: true,
+        direction: "downgrade",
+        plan: currentPlan,
+        targetPlan: approved.planSlug,
+        subscriptionId: existing.id,
+        effectiveAt: effectiveAt ? effectiveAt.toISOString() : null,
+        scheduleId: schedule.id,
+      });
+      return;
+    }
+
+    // ── UPGRADE: authoritative Stripe proration, charged immediately ─────────
     const prorDate =
       typeof prorationDate === "number" && Number.isFinite(prorationDate)
-        ? prorationDate
+        ? Math.floor(prorationDate)
         : Math.floor(Date.now() / 1000);
 
-    const updated = await applySubscriptionPlanChange(stripe, existing, approved.priceId, prorDate);
-    // Immediately reconcile entitlement from the server-authoritative result.
-    await syncUserEntitlementFromSubscription(userId, updated, approved.planSlug);
+    const preview = await previewPlanChange(stripe, customerId, existing, approved, prorDate);
+
+    // Client-confirmed amount must still match the authoritative preview.
+    if (
+      typeof expectedAmountCents === "number" &&
+      Number.isFinite(expectedAmountCents) &&
+      expectedAmountCents !== preview.dueTodayCents
+    ) {
+      res.status(409).json({
+        ok: false,
+        code: "preview_changed",
+        error: "The upgrade amount changed. Please review the updated amount and confirm again.",
+        preview,
+      });
+      return;
+    }
+
+    const operationId = buildAdjustmentOperationId({
+      userId,
+      subscriptionId: existing.id,
+      itemId: existing.items.data[0]?.id ?? "",
+      fromPriceId: existing.items.data[0]?.price?.id ?? "",
+      toPriceId: approved.priceId,
+      periodStart: sp.start,
+      periodEnd: sp.end,
+      prorationTimestamp: prorDate,
+      amountCents: preview.dueTodayCents,
+    });
+
+    // NOTE: a duplicate confirmation is handled by two independent guards:
+    //  1. the plan-equality check above (the subscription is already on the
+    //     destination price -> nothing to do), and
+    //  2. the deterministic idempotency key passed to Stripe with `operationId`,
+    //     so a concurrent/retried update of the SAME logical change can never
+    //     create a second invoice.
+    let updated: Stripe.Subscription;
+    try {
+      updated = await applySubscriptionUpgrade(stripe, existing, approved.priceId, prorDate, operationId);
+    } catch (err) {
+      const stripeErr = err as { code?: string; message?: string; raw?: { message?: string } };
+      const failureReason = stripeErr?.raw?.message ?? stripeErr?.message ?? "payment_failed";
+      await recordAdjustmentLedger({
+        operationId,
+        userId,
+        stripeCustomerId: customerId,
+        stripeSubscriptionId: existing.id,
+        stripeSubscriptionItemId: existing.items.data[0]?.id ?? null,
+        fromPlan: currentPlan ?? "unknown",
+        toPlan: approved.planSlug,
+        fromPriceId: existing.items.data[0]?.price?.id ?? null,
+        toPriceId: approved.priceId,
+        billingPeriodStart: periodStart,
+        billingPeriodEnd: periodEnd,
+        effectiveAt: new Date(prorDate * 1000),
+        prorationTimestamp: prorDate,
+        remainingFraction: preview.remainingFraction,
+        amountPreviewed: preview.dueTodayCents,
+        amountCharged: 0,
+        currency: approved.currency,
+        status: "failed",
+        reconciliationStatus: "failed",
+        failureReason,
+      });
+
+      logger.warn({ err, userId, subscriptionId: existing.id }, "Upgrade payment failed - existing plan preserved");
+      res.status(402).json({
+        ok: false,
+        code: "payment_failed",
+        paymentFailed: true,
+        planUnchanged: true,
+        plan: currentPlan,
+        error:
+          "Your upgrade payment could not be completed. You have not been charged and your current plan is unchanged.",
+      });
+      return;
+    }
+
+    const invoice = (updated as unknown as { latest_invoice?: unknown }).latest_invoice;
+    const invoiceObj =
+      invoice && typeof invoice === "object" ? (invoice as Stripe.Invoice) : null;
+    const pendingUpdate = (updated as unknown as { pending_update?: unknown }).pending_update ?? null;
+    const invoicePaid =
+      !!invoiceObj &&
+      (invoiceObj.status === "paid" ||
+        (invoiceObj as unknown as { paid?: boolean }).paid === true ||
+        (invoiceObj.amount_due ?? 0) === 0);
+
+    if (pendingUpdate || !invoicePaid) {
+      await recordAdjustmentLedger({
+        operationId,
+        userId,
+        stripeCustomerId: customerId,
+        stripeSubscriptionId: existing.id,
+        stripeSubscriptionItemId: existing.items.data[0]?.id ?? null,
+        fromPlan: currentPlan ?? "unknown",
+        toPlan: approved.planSlug,
+        fromPriceId: existing.items.data[0]?.price?.id ?? null,
+        toPriceId: approved.priceId,
+        billingPeriodStart: periodStart,
+        billingPeriodEnd: periodEnd,
+        effectiveAt: new Date(prorDate * 1000),
+        prorationTimestamp: prorDate,
+        remainingFraction: preview.remainingFraction,
+        amountPreviewed: preview.dueTodayCents,
+        amountCharged: 0,
+        currency: approved.currency,
+        stripeInvoiceId: invoiceObj?.id ?? null,
+        status: "payment_required",
+        reconciliationStatus: "pending",
+        failureReason: "invoice_payment_pending",
+      });
+
+      const clientSecret =
+        (invoiceObj as unknown as { payment_intent?: { client_secret?: string } } | null)
+          ?.payment_intent?.client_secret ?? null;
+
+      res.status(202).json({
+        ok: false,
+        code: "payment_required",
+        pending: true,
+        requiresAction: true,
+        planUnchanged: true,
+        plan: currentPlan,
+        targetPlan: approved.planSlug,
+        subscriptionId: existing.id,
+        clientSecret,
+        operationId,
+        message:
+          "We're confirming your subscription. Your new features will unlock automatically once payment is confirmed.",
+      });
+      return;
+    }
+
+    // ── Payment confirmed: reconcile entitlements + reconcile accounting ──────
+    const effectiveAt = new Date(prorDate * 1000);
+    let reconciliation: Awaited<ReturnType<typeof applyUpgradeEntitlementReconciliation>> | null = null;
+    if (periodStart && periodEnd) {
+      try {
+        reconciliation = await applyUpgradeEntitlementReconciliation({
+          userId,
+          fromPlan: currentPlan ?? "starter",
+          toPlan: approved.planSlug,
+          periodStart,
+          periodEnd,
+          effectiveAt,
+        });
+      } catch (err) {
+        logger.error({ err, userId }, "Upgrade entitlement reconciliation failed after payment");
+      }
+    }
+
+    // Account-level plan + period + project cascade (wallet sync honours the
+    // prorated override written above).
+    await syncUserEntitlementFromSubscription(userId, updated, approved.planSlug, periodStart ?? undefined);
+
+    await recordAdjustmentLedger({
+      operationId,
+      userId,
+      stripeCustomerId: customerId,
+      stripeSubscriptionId: existing.id,
+      stripeSubscriptionItemId: existing.items.data[0]?.id ?? null,
+      fromPlan: currentPlan ?? "unknown",
+      toPlan: approved.planSlug,
+      fromPriceId: existing.items.data[0]?.price?.id ?? null,
+      toPriceId: approved.priceId,
+      billingPeriodStart: periodStart,
+      billingPeriodEnd: periodEnd,
+      effectiveAt,
+      prorationTimestamp: prorDate,
+      remainingFraction: reconciliation?.fraction ?? preview.remainingFraction,
+      previousAllowances: reconciliation?.previous ?? null,
+      additionalAllowances: reconciliation?.additional ?? null,
+      adjustedAllowances: reconciliation?.allowances ?? null,
+      consumedAtUpgrade: reconciliation?.consumed ?? null,
+      purchasedAtUpgrade: reconciliation?.purchased ?? null,
+      stripeInvoiceId: invoiceObj?.id ?? null,
+      stripePaymentIntentId:
+        typeof (invoiceObj as unknown as { payment_intent?: string } | null)?.payment_intent === "string"
+          ? ((invoiceObj as unknown as { payment_intent?: string }).payment_intent as string)
+          : null,
+      amountPreviewed: preview.dueTodayCents,
+      amountCharged: invoiceObj?.amount_paid ?? preview.dueTodayCents,
+      currency: approved.currency,
+      status: "applied",
+      reconciliationStatus: reconciliation ? "reconciled" : "pending",
+    });
 
     logger.info(
-      { userId, subscriptionId: updated.id, from: currentPlan, to: approved.planSlug },
-      "Subscription plan changed in place (identity preserved)",
+      {
+        userId,
+        subscriptionId: updated.id,
+        from: currentPlan,
+        to: approved.planSlug,
+        dueTodayCents: preview.dueTodayCents,
+        fraction: reconciliation?.fraction,
+      },
+      "Upgrade applied in place: paid, entitled and reconciled",
     );
 
     res.json({
       ok: true,
       changed: true,
+      direction: "upgrade",
       plan: approved.planSlug,
       previousPlan: currentPlan,
       subscriptionId: updated.id,
       status: updated.status,
-      prorationBehavior: "create_prorations",
+      prorationBehavior: "always_invoice",
+      dueTodayCents: preview.dueTodayCents,
+      amountChargedCents: invoiceObj?.amount_paid ?? preview.dueTodayCents,
+      currency: approved.currency,
+      invoiceId: invoiceObj?.id ?? null,
+      remainingFraction: reconciliation?.fraction ?? preview.remainingFraction,
+      allowances: reconciliation?.allowances ?? null,
+      operationId,
+      renewalDate: periodEnd ? periodEnd.toISOString() : null,
+      nextRenewalCents: approved.unitAmount,
     });
   } catch (err) {
     logger.error({ err }, "POST /stripe/subscription/change failed");
@@ -544,6 +824,81 @@ router.post("/stripe/subscription/change", async (req, res) => {
     if (locked) {
       try { await releaseSubscriptionLock(userId, lockToken); } catch { /* ignore */ }
     }
+  }
+});
+
+/**
+ * POST /stripe/subscription/cancel
+ * Cancel at period end: paid access is retained through the current paid period.
+ */
+router.post("/stripe/subscription/cancel", async (req, res) => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+  try {
+    const stripe = getUncachableStripeClient();
+    const [user] = await db.select().from(usersTable).where(eq(usersTable.id, userId));
+    if (!user?.stripeCustomerId) {
+      res.status(409).json({ error: "No billing account found." });
+      return;
+    }
+    const live = await listLiveSubscriptions(stripe, user.stripeCustomerId);
+    const existing = pickCanonicalSubscription(live, user.stripeSubscriptionId);
+    if (!existing) {
+      res.status(409).json({ error: "There is no active subscription to cancel." });
+      return;
+    }
+    const updated = await cancelAtPeriodEnd(stripe, existing);
+    const sp = subscriptionPeriod(updated);
+    const activeUntil = sp.end ? new Date(sp.end * 1000) : null;
+    await db
+      .update(usersTable)
+      .set({ cancelAtPeriodEnd: true, updatedAt: new Date() })
+      .where(eq(usersTable.id, userId));
+    res.json({
+      ok: true,
+      cancelAtPeriodEnd: true,
+      activeUntil: activeUntil?.toISOString() ?? null,
+      message: activeUntil
+        ? `Your subscription has been cancelled and will remain active until ${activeUntil.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}.`
+        : "Your subscription has been cancelled and will remain active until the end of the current period.",
+    });
+  } catch (err) {
+    logger.error({ err, userId }, "POST /stripe/subscription/cancel failed");
+    res.status(500).json({ error: "Failed to cancel subscription" });
+  }
+});
+
+/**
+ * POST /stripe/subscription/withdraw-pending
+ * Withdraw a scheduled downgrade or a pending cancellation.
+ */
+router.post("/stripe/subscription/withdraw-pending", async (req, res) => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+  try {
+    const stripe = getUncachableStripeClient();
+    const [user] = await db.select().from(usersTable).where(eq(usersTable.id, userId));
+    if (!user?.stripeCustomerId) {
+      res.status(409).json({ error: "No billing account found." });
+      return;
+    }
+    const live = await listLiveSubscriptions(stripe, user.stripeCustomerId);
+    const existing = pickCanonicalSubscription(live, user.stripeSubscriptionId);
+    if (!existing) {
+      res.status(409).json({ error: "There is no active subscription." });
+      return;
+    }
+    await withdrawScheduledChange(stripe, existing.id);
+    const refreshed = await hydrateSubscription(stripe, existing);
+    await syncUserEntitlementFromSubscription(
+      userId,
+      refreshed,
+      planSlugFromSubscription(refreshed) ?? user.plan ?? "starter",
+    );
+    res.json({ ok: true, withdrawn: true, plan: planSlugFromSubscription(refreshed), subscriptionId: existing.id });
+  } catch (err) {
+    logger.error({ err, userId }, "POST /stripe/subscription/withdraw-pending failed");
+    res.status(500).json({ error: "Failed to withdraw the pending subscription change" });
   }
 });
 
@@ -676,12 +1031,60 @@ router.get("/stripe/checkout/subscription/verify", async (req, res) => {
 
     // ── Recorded state must reflect THIS purchase, and access must match the
     //    applicable subscription status (effective plan). ────────────────────
-    const effective = user.plan ? computeEffectivePlan(user) : PLAN_INELIGIBLE;
     const subscriptionActive = sub.status === "active" || sub.status === "trialing";
-    const recordedMatches =
-      user.plan === intendedPlan &&
-      user.subscriptionStatus === "active" &&
-      user.stripeSubscriptionId === subId;
+
+    const readUser = async () =>
+      (
+        await db
+          .select({
+            plan: usersTable.plan,
+            subscriptionStatus: usersTable.subscriptionStatus,
+            stripeCustomerId: usersTable.stripeCustomerId,
+            stripeSubscriptionId: usersTable.stripeSubscriptionId,
+            subscriptionPeriodEnd: usersTable.subscriptionPeriodEnd,
+            cancelAtPeriodEnd: usersTable.cancelAtPeriodEnd,
+            trialEndsAt: usersTable.trialEndsAt,
+            subscriptionPastDueSince: usersTable.subscriptionPastDueSince,
+            isOwner: usersTable.isOwner,
+          })
+          .from(usersTable)
+          .where(eq(usersTable.id, userId))
+      )[0];
+
+    let current = user;
+    let effective = current.plan ? computeEffectivePlan(current) : PLAN_INELIGIBLE;
+    let recordedMatches =
+      current.plan === intendedPlan &&
+      current.subscriptionStatus === "active" &&
+      current.stripeSubscriptionId === subId;
+
+    // Server-side reconciliation: if Stripe confirms an active subscription for
+    // THIS purchase but the account has not caught up (delayed/dropped webhook),
+    // reconcile now so bounded client polling always converges.
+    let reconciledNow = false;
+    if (session.status === "complete" && subscriptionActive && !recordedMatches) {
+      try {
+        const sp = subscriptionPeriod(sub);
+        await syncUserEntitlementFromSubscription(
+          userId,
+          sub,
+          validated.planSlug,
+          sp.start ? new Date(sp.start * 1000) : undefined,
+        );
+        const refreshed = await readUser();
+        if (refreshed) {
+          current = refreshed;
+          effective = current.plan ? computeEffectivePlan(current) : PLAN_INELIGIBLE;
+          recordedMatches =
+            current.plan === intendedPlan &&
+            current.subscriptionStatus === "active" &&
+            current.stripeSubscriptionId === subId;
+          reconciledNow = true;
+        }
+      } catch (err) {
+        logger.warn({ err, userId, subId }, "Verify: on-demand entitlement reconciliation failed");
+      }
+    }
 
     const verified =
       session.status === "complete" && subscriptionActive && recordedMatches && effective === intendedPlan;
@@ -693,11 +1096,14 @@ router.get("/stripe/checkout/subscription/verify", async (req, res) => {
       intendedPlan,
       purchasedPlan: validated.planSlug,
       priceMatchedCatalogue: true,
-      currentPlan: user.plan ?? null,
+      currentPlan: current.plan ?? null,
       effectivePlan: effective,
-      status: user.subscriptionStatus ?? null,
+      status: current.subscriptionStatus ?? null,
       subscriptionId: subId,
       stripeSubscriptionStatus: sub.status,
+      reconciledNow,
+      pendingConfirmation:
+        session.status === "complete" && subscriptionActive && !verified,
     });
   } catch (err) {
     logger.error({ err, sessionId }, "GET /stripe/checkout/subscription/verify failed");

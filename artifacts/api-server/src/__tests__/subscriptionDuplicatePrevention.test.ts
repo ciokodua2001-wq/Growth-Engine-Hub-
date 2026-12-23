@@ -77,8 +77,8 @@ function makeSub(id: string, status: string, priceId: string) {
     status,
     created: Math.floor(Date.now() / 1000),
     cancel_at_period_end: false,
-    current_period_start: Math.floor(Date.now() / 1000) - 3600,
-    current_period_end: Math.floor(Date.now() / 1000) + 30 * 86400,
+    current_period_start: Math.floor(Date.now() / 1000) - 15 * 86400,
+    current_period_end: Math.floor(Date.now() / 1000) + 15 * 86400,
     items: { data: [{ id: `si_${id}`, price }] },
   };
 }
@@ -118,6 +118,8 @@ const fakeStripe: any = {
       return s;
     }),
     update: vi.fn(async (id: string, params: any, opts: any) => {
+      const key = opts?.idempotencyKey;
+      if (key && seenIdempotency.has(`upd:${key}`)) return seenIdempotency.get(`upd:${key}`);
       state.subUpdateCalls.push({ id, params, opts });
       const newPrice = prices[params.items[0].price];
       const existing = state.liveSubs.find((x) => x.id === id) ?? makeSub(id, "active", params.items[0].price);
@@ -125,10 +127,21 @@ const fakeStripe: any = {
         ...existing,
         id, // identity preserved
         status: "active",
+        pending_update: null,
         items: { data: [{ id: `si_${id}`, price: newPrice }] },
+        latest_invoice: {
+          id: `in_upd_${SUITE}`,
+          object: "invoice",
+          status: "paid",
+          paid: true,
+          amount_due: 0,
+          amount_paid: 10500,
+          payment_intent: `pi_upd_${SUITE}`,
+        },
       };
       const idx = state.liveSubs.findIndex((x) => x.id === id);
       if (idx >= 0) state.liveSubs[idx] = updated;
+      if (key) seenIdempotency.set(`upd:${key}`, updated);
       // Persist for later retrieve (subscription id must stay the same).
       return updated;
     }),
@@ -136,6 +149,7 @@ const fakeStripe: any = {
   invoices: {
     createPreview: vi.fn(async () => ({
       total: 12345,
+      amount_due: 10500,
       currency: "usd",
       lines: {
         data: [
@@ -292,7 +306,7 @@ describe("duplicate subscription prevention", () => {
     expect(res.body.currentPlan).toBe("starter");
     expect(res.body.targetPlan).toBe("growth");
     // Proration preview returned BEFORE confirmation.
-    expect(res.body.preview.prorationBehavior).toBe("create_prorations");
+    expect(res.body.preview.prorationBehavior).toBe("always_invoice");
     expect(res.body.preview.unusedCreditCents).toBe(1200);
     expect(res.body.preview.additionalChargeCents).toBe(8900);
     expect(res.body.preview.netProrationCents).toBe(7700);
@@ -345,13 +359,16 @@ describe("duplicate subscription prevention", () => {
     expect(res.body.subscriptionId).toBe(SUB_KEEP); // identity preserved
     expect(res.body.previousPlan).toBe("starter");
     expect(res.body.plan).toBe("growth");
-    expect(res.body.prorationBehavior).toBe("create_prorations");
+    expect(res.body.prorationBehavior).toBe("always_invoice");
 
-    // Stripe update targeted the SAME subscription id, with create_prorations.
+    // Stripe update targeted the SAME subscription id, charging the proration
+    // immediately and keeping the change payment-dependent.
     const call = state.subUpdateCalls[0];
     expect(call.id).toBe(SUB_KEEP);
     expect(call.params.items[0].price).toBe("price_growth");
-    expect(call.params.proration_behavior).toBe("create_prorations");
+    expect(call.params.proration_behavior).toBe("always_invoice");
+    expect(call.params.payment_behavior).toBe("pending_if_incomplete");
+    expect(call.params.billing_cycle_anchor).toBeUndefined();
 
     // Account reconciled immediately.
     const [u] = await db.select().from(usersTable).where(eq(usersTable.id, USER_EXIST));
@@ -359,10 +376,13 @@ describe("duplicate subscription prevention", () => {
     expect(u.subscriptionStatus).toBe("active");
     expect(u.stripeSubscriptionId).toBe(SUB_KEEP);
 
-    // Purchased credit preserved; monthly allowance reconciled to growth.
+    // Purchased credit preserved; the INCLUDED seconds are the prorated
+    // mid-cycle allowance (Starter 120s + (750-120) x ~50%), not the full 750.
     const [w] = await db.select().from(videoWalletsTable).where(eq(videoWalletsTable.userId, USER_EXIST));
     expect(w.purchasedVideoSeconds).toBe(120);
-    expect(w.monthlyVideoSeconds).toBe(PLAN_GROWTH_ALLOC);
+    expect(w.monthlyVideoSeconds).toBeGreaterThanOrEqual(433);
+    expect(w.monthlyVideoSeconds).toBeLessThanOrEqual(435);
+    expect(w.monthlyVideoSeconds).toBeLessThan(PLAN_GROWTH_ALLOC);
   });
 
   it("one-time video-credit purchases remain independent of recurring subscriptions", async () => {
@@ -449,22 +469,38 @@ describe("strengthened checkout verification", () => {
   });
 
   it("does not confirm until the recorded subscription id and plan match THIS purchase", async () => {
-    // Account records a DIFFERENT subscription id -> not verified yet.
+    // Account records a DIFFERENT subscription id and Stripe's subscription is
+    // not yet active -> NOT verified (nothing is granted from a success URL).
     await db.update(usersTable).set({ plan: "starter", subscriptionStatus: "active", stripeSubscriptionId: "sub_old_something" }).where(eq(usersTable.id, USER_VERIFY));
-    const sub = {
+    const pendingSub = {
       id: `sub_verify_${SUITE}`,
       object: "subscription",
       customer: CUST_VERIFY,
-      status: "active",
+      status: "incomplete",
       items: { data: [{ id: "si_verify", price: prices.price_starter }] },
     };
-    fakeStripe.checkout.sessions.retrieve = vi.fn(async () => sessionFixture({ subscription: sub }));
+    fakeStripe.checkout.sessions.retrieve = vi.fn(async () => sessionFixture({ subscription: pendingSub }));
+    fakeStripe.subscriptions.retrieve = vi.fn(async () => pendingSub);
     const notYet = await request(app).get("/api/stripe/checkout/subscription/verify").query({ session_id: "cs_verify_x" }).set("x-test-user", USER_VERIFY);
     expect(notYet.status).toBe(200);
     expect(notYet.body.verified).toBe(false);
+    // Still on the old plan - an incomplete Stripe subscription grants nothing.
+    const [beforeActive] = await db.select().from(usersTable).where(eq(usersTable.id, USER_VERIFY));
+    expect(beforeActive.stripeSubscriptionId).toBe("sub_old_something");
 
-    // Now the webhook settles the matching subscription -> verified.
-    await db.update(usersTable).set({ plan: "starter", subscriptionStatus: "active", stripeSubscriptionId: sub.id }).where(eq(usersTable.id, USER_VERIFY));
+    // Stripe now reports the subscription active -> server-side reconciliation
+    // (bounded polling) converges without depending on the webhook.
+    const activeSub = { ...pendingSub, status: "active" };
+    fakeStripe.checkout.sessions.retrieve = vi.fn(async () => sessionFixture({ subscription: activeSub }));
+    fakeStripe.subscriptions.retrieve = vi.fn(async () => activeSub);
+    const converged = await request(app).get("/api/stripe/checkout/subscription/verify").query({ session_id: "cs_verify_x" }).set("x-test-user", USER_VERIFY);
+    expect(converged.status).toBe(200);
+    expect(converged.body.verified).toBe(true);
+    expect(converged.body.reconciledNow).toBe(true);
+    const [afterReconciled] = await db.select().from(usersTable).where(eq(usersTable.id, USER_VERIFY));
+    expect(afterReconciled.stripeSubscriptionId).toBe(activeSub.id);
+    expect(afterReconciled.plan).toBe("starter");
+
     const ok = await request(app).get("/api/stripe/checkout/subscription/verify").query({ session_id: "cs_verify_x" }).set("x-test-user", USER_VERIFY);
     expect(ok.status).toBe(200);
     expect(ok.body.verified).toBe(true);

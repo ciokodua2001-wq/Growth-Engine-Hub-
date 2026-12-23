@@ -41,6 +41,9 @@ export async function reserveCampaignQuota(opts: {
 
   const periodStart = await resolvePeriodStart(userId);
   const planLimits = PLAN_LIMITS[plan as PaidPlan];
+  // Prorated in-period override from a mid-cycle upgrade (see periodEntitlements).
+  const { getPeriodEntitlement } = await import("./periodEntitlements.js");
+  const entitlementOverride = planLimits ? await getPeriodEntitlement(userId, periodStart) : null;
   if (!planLimits) {
     return { ok: false, message: "Your plan does not include this feature. Upgrade your plan to continue." };
   }
@@ -94,7 +97,11 @@ export async function reserveCampaignQuota(opts: {
         .for("update");
 
       const current = row?.count ?? 0;
-      const limit = planLimits[item.feature];
+      let limit = planLimits[item.feature];
+      const overrideEntry = entitlementOverride?.allowances?.[item.feature];
+      if (overrideEntry) {
+        limit = overrideEntry.adjusted === null ? null : Math.floor(overrideEntry.adjusted as number);
+      }
       if (limit !== null && limit !== undefined && current + item.amount > limit) {
         return {
           ok: false,

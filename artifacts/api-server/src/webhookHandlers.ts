@@ -6,6 +6,12 @@ import { logger } from "./lib/logger.js";
 import { creditPurchasedSeconds, resetMonthlySecondsForUser } from "./lib/videoWallet.js";
 import { getBundleBySeconds } from "./lib/videoConfig.js";
 import { applyOwnerPlanToProjects } from "./lib/planLimits.js";
+import { clearStalePeriodEntitlements } from "./lib/periodEntitlements.js";
+import {
+  activateFromSubscriptionCheckout,
+  resolveAccountForStripeIdentity,
+  resolvePlanForSubscription,
+} from "./lib/subscriptionActivation.js";
 
 type StripeEvent = {
   type: string;
@@ -63,6 +69,7 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     current_period_start?: number;
     current_period_end?: number;
     cancel_at_period_end?: boolean;
+    metadata?: Record<string, string> | null;
     items?: {
       data: Array<{ price: { product: string }; current_period_start?: number; current_period_end?: number }>;
     };
@@ -80,10 +87,11 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
 
   // Read prior state + apply the ordering guard BEFORE any mutation (including
   // cancellation), so an older event can never disable a newer subscription.
-  const [priorUser] = await db
-    .select({ id: usersTable.id, plan: usersTable.plan, email: usersTable.email, subscriptionPeriodStart: usersTable.subscriptionPeriodStart, lastStripeEventAt: usersTable.lastStripeEventAt, stripeSubscriptionId: usersTable.stripeSubscriptionId })
-    .from(usersTable)
-    .where(eq(usersTable.stripeCustomerId, customerId));
+  const priorUser = await resolveAccountForStripeIdentity({
+    customerId,
+    metadataUserId: (sub.metadata as Record<string, string> | null | undefined)?.userId ?? null,
+    subscriptionId: sub.id,
+  });
 
   const eventAt = new Date(event.created * 1000);
   if (!shouldApplyStripeEvent(priorUser?.lastStripeEventAt ?? null, eventAt)) {
@@ -113,15 +121,36 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     return;
   }
 
-  const result = await db.execute(
-    sql`SELECT metadata FROM stripe.products WHERE id = ${productId} LIMIT 1`,
-  );
-  const metadata = result.rows[0]?.metadata as Record<string, string> | null;
+  // Authoritative plan: fetch the product from Stripe (the local stripe.products
+  // mirror can be empty/stale when a webhook lands before the schema sync, which
+  // previously left paid customers on Trial). Fall back to the mirror only if
+  // the Stripe API call itself fails.
+  let plan: string | null = null;
+  try {
+    const stripe = await getUncachableStripeClient();
+    const resolved = await resolvePlanForSubscription(
+      stripe,
+      sub as unknown as Record<string, unknown>,
+    );
+    plan = resolved.plan;
+  } catch (err) {
+    logger.warn({ err, customerId, productId }, "Stripe: authoritative product lookup failed - trying mirror");
+  }
+  if (!plan) {
+    try {
+      const result = await db.execute(
+        sql`SELECT metadata FROM stripe.products WHERE id = ${productId} LIMIT 1`,
+      );
+      const metadata = result.rows[0]?.metadata as Record<string, string> | null;
+      plan = metadata?.plan ?? null;
+    } catch {
+      plan = null;
+    }
+  }
   // NEVER silently default to a paid tier when the Stripe product metadata is
   // missing or unrecognised. Defaulting to "starter" would grant (or overwrite
   // to) Starter access with no basis. Leave the recorded plan untouched and
   // surface an error so the product metadata can be fixed.
-  const plan = metadata?.plan ?? null;
   if (!plan) {
     logger.error(
       { customerId, productId, eventType: event.type },
@@ -180,16 +209,39 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     await notifyPremiumActivation(priorUser, plan);
   }
 
-  // Reset monthly video seconds on subscription renewal/upgrade
+  // Reset monthly video seconds on subscription renewal/upgrade.
+  // Renewal = the incoming billing period start is NEWER than the recorded one.
+  // On renewal we also drop any prorated in-period allowance overrides so the
+  // full plan allowance applies again. Exactly-once protection: the incoming
+  // event must pass the ordering guard above, and the wallet reset itself is
+  // period-keyed (shouldResetForPeriod) and row-locked.
   if (plan && (event.type === "customer.subscription.updated" || event.type === "customer.subscription.created")) {
     try {
-      const [user] = await db
-        .select({ id: usersTable.id })
-        .from(usersTable)
-        .where(eq(usersTable.stripeCustomerId, customerId));
-      if (user?.id) {
-        await resetMonthlySecondsForUser(user.id, plan, periodStartSec ? new Date(periodStartSec * 1000) : undefined);
-        logger.info({ userId: user.id, plan }, "Monthly video seconds reset on subscription event");
+      const account = priorUser ?? (await resolveAccountForStripeIdentity({ customerId }));
+      if (account?.id) {
+        const incomingStart = periodStartSec ? new Date(periodStartSec * 1000) : null;
+        const isNewPeriod =
+          !!incomingStart &&
+          (!account.subscriptionPeriodStart ||
+            incomingStart.getTime() > account.subscriptionPeriodStart.getTime());
+
+        if (isNewPeriod && incomingStart) {
+          try {
+            const cleared = await clearStalePeriodEntitlements(account.id, incomingStart);
+            logger.info(
+              { userId: account.id, newPeriodStart: incomingStart, cleared },
+              "Stripe: renewal - cleared prior-period prorated allowances (full plan allowance restored)",
+            );
+          } catch (err) {
+            logger.warn({ err, userId: account.id }, "Failed to clear stale period entitlements on renewal");
+          }
+        }
+
+        await resetMonthlySecondsForUser(account.id, plan, incomingStart ?? undefined);
+        logger.info(
+          { userId: account.id, plan, isNewPeriod },
+          "Monthly video seconds synced on subscription event",
+        );
       }
     } catch (err) {
       logger.warn({ err, customerId }, "Failed to reset video wallet on subscription event - non-fatal");
@@ -294,6 +346,18 @@ export class WebhookHandlers {
 
       if (event.type === "checkout.session.completed") {
         await handleCheckoutCompleted(event);
+        // Recurring subscription checkout: activate immediately from the
+        // authoritative Stripe subscription instead of waiting for (or
+        // depending on) customer.subscription.created.
+        try {
+          const stripe = await getUncachableStripeClient();
+          await activateFromSubscriptionCheckout(
+            stripe,
+            event.data.object as unknown as Parameters<typeof activateFromSubscriptionCheckout>[1],
+          );
+        } catch (err) {
+          logger.error({ err }, "Activation from subscription checkout failed (webhook)");
+        }
       }
     } catch (err) {
       logger.warn({ err }, "Stripe webhook: user-sync parse failed (stripe schema sync succeeded)");

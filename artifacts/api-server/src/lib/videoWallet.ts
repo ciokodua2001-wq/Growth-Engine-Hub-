@@ -484,8 +484,25 @@ export async function giftVideoSeconds(
 }
 
 export async function resetMonthlySecondsForUser(userId: string, plan: string, periodStart?: Date): Promise<void> {
-  const monthlyAlloc  = await getMonthlySecondsByPlan(plan);
+  let monthlyAlloc  = await getMonthlySecondsByPlan(plan);
   const now           = new Date();
+
+  // A confirmed mid-cycle upgrade prorates this period's video-seconds
+  // allowance. Never overwrite that adjusted allowance with the full plan
+  // allocation during a later plan sync / page refresh — only a NEW billing
+  // period (handled below via shouldResetForPeriod) restores the full amount.
+  if (periodStart) {
+    try {
+      const { getPeriodEntitlement } = await import("./periodEntitlements.js");
+      const override = await getPeriodEntitlement(userId, periodStart);
+      const entry = override?.allowances?.["video_seconds"];
+      if (entry && typeof entry.adjusted === "number") {
+        monthlyAlloc = Math.max(0, Math.floor(entry.adjusted));
+      }
+    } catch (err) {
+      logger.warn({ err, userId, plan }, "Unable to read prorated video-seconds override - using full plan allocation");
+    }
+  }
 
   // Row-lock the wallet so concurrent/duplicate webhook deliveries serialize and
   // cannot double-allocate the monthly allowance.
