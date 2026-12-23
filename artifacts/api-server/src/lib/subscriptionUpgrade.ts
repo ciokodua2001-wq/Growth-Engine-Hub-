@@ -676,16 +676,38 @@ export async function settlePaidAdjustment(params: {
     lines?: {
       data?: Array<{
         period?: { start?: number | null; end?: number | null } | null;
-        price?: { id?: string } | null;
+        price?: { id?: string } | string | null;
         pricing?: { price_details?: { price?: string | null } | null } | null;
+        parent?: { subscription_item_details?: { price?: string | { id?: string } | null } | null } | null;
+        amount?: number | null;
+        proration?: boolean | null;
       }>;
+      has_more?: boolean;
     } | null;
   };
   // Prices referenced by this invoice's lines - independent Stripe evidence of
   // WHAT was actually charged for.
+  // Price identity must be read from every shape Stripe uses: flat price,
+  // pricing.price_details, and the nested parent.subscription_item_details
+  // shape returned by newer API versions for proration lines.
+  const priceOfLine = (line: {
+    price?: { id?: string } | string | null;
+    pricing?: { price_details?: { price?: string | null } | null } | null;
+    parent?: { subscription_item_details?: { price?: string | { id?: string } | null } | null } | null;
+  } | null | undefined): string | null => {
+    const p = line?.price;
+    if (typeof p === "string") return p;
+    if (p && typeof p === "object" && p.id) return p.id;
+    const nested = line?.pricing?.price_details?.price;
+    if (typeof nested === "string" && nested) return nested;
+    const parentPrice = line?.parent?.subscription_item_details?.price;
+    if (typeof parentPrice === "string" && parentPrice) return parentPrice;
+    if (parentPrice && typeof parentPrice === "object" && parentPrice.id) return parentPrice.id;
+    return null;
+  };
   const invPriceIds = new Set<string>();
   for (const line of inv.lines?.data ?? []) {
-    const pid = line?.price?.id ?? line?.pricing?.price_details?.price ?? null;
+    const pid = priceOfLine(line);
     if (pid) invPriceIds.add(pid);
   }
   const customerId = inv.customer ?? null;
@@ -697,7 +719,17 @@ export async function settlePaidAdjustment(params: {
   if (params.subscriptionId && params.subscriptionId !== subId) {
     return { found: false, applied: false, alreadyApplied: false, reason: "subscription_mismatch" };
   }
-  const invPeriodStart = inv.lines?.data?.[0]?.period?.start ?? null;
+  // NOTE: a proration line's period starts at the PRORATION timestamp and ends
+  // at the subscription billing-period end. It is NOT the billing-period start.
+  // Comparing lines[0].period.start against the period start rejected every
+  // genuine mid-cycle upgrade, so the two concepts are validated separately:
+  //   - billing period  -> against the authoritative subscription + persisted row
+  //   - proration start -> against the approved proration timestamp on the row
+  const idOf = (v: unknown): string | null => {
+    if (typeof v === "string") return v;
+    if (v && typeof v === "object" && typeof (v as { id?: string }).id === "string") return (v as { id: string }).id;
+    return null;
+  };
 
   // 2. candidate adjustments: an exact invoice binding, otherwise rows created
   //    before the invoice id could be persisted (interrupted write).
@@ -751,14 +783,54 @@ export async function settlePaidAdjustment(params: {
     ) {
       continue;
     }
-    // billing period must be the period the adjustment was calculated for
-    if (invPeriodStart !== null && row.billingPeriodStart) {
-      if (Math.floor(new Date(row.billingPeriodStart).getTime() / 1000) !== invPeriodStart) continue;
-    }
     // Stripe must have actually applied the intended change (and not still be
     // waiting on a pending update) before payment can entitle it
     if (pendingUpdate) continue;
     if (!subscriptionNowOnPrice(sub, row.toPriceId)) continue;
+
+    // ---- billing period vs proration period (validated separately) ----
+    const subItem = (sub as unknown as {
+      items?: { data?: Array<{ current_period_start?: number | null; current_period_end?: number | null }> };
+    }).items?.data?.[0];
+    const subPeriodStart = subItem?.current_period_start ?? null;
+    const subPeriodEnd = subItem?.current_period_end ?? null;
+    const rowPeriodStart =
+      row.billingPeriodStart ? Math.floor(new Date(row.billingPeriodStart).getTime() / 1000) : null;
+
+    // (a) the persisted adjustment's billing period must be the subscription's
+    //     current authoritative billing period
+    if (subPeriodStart !== null && rowPeriodStart !== null && subPeriodStart !== rowPeriodStart) continue;
+
+    // (b) the DESTINATION-price line must exist and prove the proration window
+    // The persisted intent records the approved proration timestamp as epoch
+    // milliseconds under effectiveAtMs (older rows: effectiveAt ISO/seconds).
+    const intent = (row as unknown as {
+      intent?: { effectiveAtMs?: number | null; effectiveAt?: string | number | null; periodStartMs?: number | null };
+    }).intent ?? null;
+    const toSeconds = (v: string | number | null | undefined): number | null => {
+      if (v == null) return null;
+      if (typeof v === "number") return v > 1e11 ? Math.floor(v / 1000) : Math.floor(v);
+      const t = new Date(v).getTime();
+      return Number.isFinite(t) ? Math.floor(t / 1000) : null;
+    };
+    const approvedProration =
+      toSeconds(intent?.effectiveAtMs) ?? toSeconds(intent?.effectiveAt) ?? null;
+    const destLines = (inv.lines?.data ?? []).filter((l) => priceOfLine(l) === row.toPriceId);
+    if (invPriceIds.size > 0 && destLines.length === 0) continue;
+
+    if (destLines.length > 0) {
+      const dest = destLines[destLines.length - 1]!;
+      const dStart = dest.period?.start ?? null;
+      const dEnd = dest.period?.end ?? null;
+      // end must be the subscription billing-period end
+      if (dEnd !== null && subPeriodEnd !== null && dEnd !== subPeriodEnd) continue;
+      // start must be the approved proration timestamp, or the period start for
+      // a non-prorated (full-period) charge
+      const acceptable = new Set<number>();
+      if (approvedProration !== null) acceptable.add(approvedProration);
+      if (rowPeriodStart !== null) acceptable.add(rowPeriodStart);
+      if (dStart !== null && acceptable.size > 0 && !acceptable.has(dStart)) continue;
+    }
 
     if (!boundByExactId) {
       // Interrupted write before the invoice id was persisted: the invoice must
@@ -766,8 +838,8 @@ export async function settlePaidAdjustment(params: {
       // mid-cycle update invoice, it must be the subscription's latest invoice,
       // and it must charge for the destination price. Subscription identity and
       // matching numbers alone are NOT enough.
-      const latestId =
-        ((sub as unknown as { latest_invoice?: unknown }).latest_invoice as { id?: string } | null)?.id ?? null;
+      // latest_invoice may be an expanded object OR a bare id string
+      const latestId = idOf((sub as unknown as { latest_invoice?: unknown }).latest_invoice);
       if (inv.billing_reason !== "subscription_update") continue;
       if (latestId !== invoiceId) continue;
       if (!invPriceIds.has(row.toPriceId)) continue;
