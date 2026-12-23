@@ -1,0 +1,71 @@
+# GrowthForge - Pre-launch sign-off (candidate 68c2602, DEV only)
+
+No production change, no merge to main, no live payment, no Agency commerce enabled.
+
+## 1. Engineering status: COMPLETE
+
+| Item | Result | Evidence |
+|---|---|---|
+| Strict pack validation | Done | `packCheckoutValidation.ts` requires integer-only bundle metadata (`^[1-9][0-9]*$`), `mode=payment`, explicit `status=complete`, `payment_status=paid`, USD commercial currency and exact catalogue amount; missing/malformed mode/status/payment_status/currency/amount_total returns `malformed_session` and is never credited (webhook 503). |
+| Regression tests | Done | `webhookFulfillmentRecovery.test.ts` 4/4 (exactly-once credit; 503 then one activation; price/currency/ownership rejection; 10 malformed-field variants rejected + unpaid/open sessions acknowledged without credit). `withdrawPendingState.test.ts` 1/1. |
+| Billing boundary defect | Found and fixed | `POST /stripe/subscription/withdraw-pending` synced the pre-withdrawal subscription object, writing `cancelAtPeriodEnd=true` back and advancing `lastStripeEventAt` past the corrective webhook. Now re-retrieves after withdrawal. Regression test fails on the old code, passes on the fix. |
+| Final regression | Pass | 80 test files passed / 7 skipped (87); 780 tests passed / 8 skipped / 0 failed. |
+| Typechecks | Pass | API `tsc --noEmit` and GrowthForge web `tsc --noEmit` clean. |
+| Build + deploy | Pass | DEV rebuilt and restarted: `/api/version` = `68c2602`, `/api/healthz` = ok. |
+
+## 2. Application-linked billing-boundary acceptance (Growth fixture, project 140)
+
+Performed live against DEV after the fix, without any new payment:
+
+- Downgrade boundary: `POST /api/stripe/checkout` with the Starter price returned `direction: downgrade`, `effectiveAt: 2027-01-23T22:39:24Z` (current period end), server quotation + 6 capacity-preview rows, no subscription change and no Checkout payment session.
+- Cancellation boundary: `POST /api/stripe/subscription/cancel` → `cancelAtPeriodEnd: true`, `activeUntil: 2027-01-23T22:39:24Z`; plan stayed `growth/active` with 750s still available through the paid period.
+- Withdraw boundary: `POST /api/stripe/subscription/withdraw-pending` → `withdrawn: true`; `/api/stripe/subscription` now returns `cancelAtPeriodEnd: false`, `plan: growth`, `status: active`, same `periodEnd`, capacity 750s / 0 purchased unchanged.
+- The earlier stale `cancelAtPeriodEnd=true` (caused by the defect above while Stripe already had `false`) was repaired through `GET /api/stripe/subscription?reconcile=1` and verified `false`.
+- Renewal boundary: accepted genuine $249 renewal evidence preserved; renewal/downgrade/proration suites pass unchanged.
+
+## 3. Branded PDF inspection (all four report types)
+
+Automatic geometry + pixel inspection of the six rendered documents (no defects found; nothing to correct):
+
+| Document | Pages | Findings |
+|---|---|---|
+| `website-analysis.pdf` | 1 | No text overlap/clipping; footer band y=819.9-826.4, right edge 535; "Page 1 of 1"; logo pixels present at x=60-200 header; content/footer gap 456pt |
+| `strategy.pdf` | 1 | Same checks clean; gap 300pt |
+| `competitor-report.pdf` | 1 | Same checks clean; gap 562pt |
+| `campaign-report.pdf` | 1 | Same checks clean; gap 549pt |
+| `acceptance/dense-strategy-light.pdf` | 3 | Sequential "Page 1/2/3 of 3", footer band consistent on every page, gaps 69/89/643pt, no overlaps |
+| `acceptance/dense-strategy-dark.pdf` | 3 | Same checks clean |
+
+Method: `pdftotext -bbox-layout` word-box analysis (overlap, safe-area clipping, footer position, pagination) plus `pdftoppm` render and pixel-diff of the logo region; rendered page images written to `artifacts/api-server/tmp-pdfs/visual/` (`website-analysis-1.png`, `strategy-1.png`, `competitor-report-1.png`, `campaign-report-1.png`, dense strategy pages). Human eyeballing of those PNGs remains an optional final confirmation, not an open defect.
+
+## 4. Protected DEV account inventory
+
+See `docs/release/DEV_ACCOUNT_INVENTORY.md` - all 24 accounts classified (Owner 1, Owner-adjacent gmail 4, Credit-bearing acceptance 5, Billing-associated 8, Disposable trial 6) with billing associations and proposed dispositions. No deletions were performed in this turn; ambiguous records preserved.
+
+## 5. Turnstile - activation plan (owner-provisioned keys; currently OFF)
+
+Current state: middleware (`src/middlewares/turnstile.ts`), client widget (`components/TurnstileField.tsx`, loads `challenges.cloudflare.com/turnstile/v0/api.js` only when a site key is present) and `turnstile.test.ts` exist. DEV has **no** `TURNSTILE_SECRET_KEY` and the web bundle has **no** `VITE_TURNSTILE_SITE_KEY`, so enforcement is intentionally disabled.
+
+Exact secure configuration:
+1. Cloudflare dashboard → Turnstile → add widget with hostname `dev.usegrowthforge.com` (and separately `usegrowthforge.com` / `www.usegrowthforge.com` for production) → obtain Site Key and Secret Key.
+2. DEV API service environment (systemd env file, never committed, never logged): `TURNSTILE_SECRET_KEY=<secret>`, `TURNSTILE_HOSTNAMES=dev.usegrowthforge.com`, and keep `TURNSTILE_ENABLED` unset/false at first.
+3. Rebuild the web artifact with `VITE_TURNSTILE_SITE_KEY=<site key>` baked in (it is a build-time value), redeploy, and confirm the widget renders on `/sign-in`, `/sign-up`, `/forgot-password` with actions `login`, `signup`, `password-reset`.
+4. Only then set `TURNSTILE_ENABLED=true` and restart the DEV API; verify signup/login/reset succeed with a token and that a missing, wrong-action, wrong-hostname, expired or reused token is rejected; verify Google OAuth is unaffected.
+5. Rollback: set `TURNSTILE_ENABLED=false` and restart (existing accounts are never locked out by the flag itself).
+
+## 6. Interactive 3DS - exact browser interaction required from the owner
+
+3DS cannot be completed autonomously (cardholder challenge in a browser). In Stripe **Sandbox** only:
+1. Sign in at https://dev.usegrowthforge.com with the account to test (do not use the owner's Agency account).
+2. Open `/plans`, choose Starter or Get-Going, click the plan's checkout button (hosted Stripe Checkout opens).
+3. Enter test card `4000 0025 0000 3155` (3DS required, succeeds), any future expiry, any 3-digit CVC, any cardholder name.
+4. Click **Pay**. The 3DS challenge dialog appears - click **Complete** (if a code is requested, enter `123456`).
+5. You are returned to `/plans?checkout=success&session_id=...`. Expected: "Confirming your subscription" → "Subscription activated!", or "Payment received - activating your plan..." followed by activation once the webhook settles. Never "do not pay again" loop or a mismatch banner.
+6. Negative check (optional): card `4000 0000 0000 3063` (3DS required, authentication fails) should leave the account on its previous plan and show a failure/timeout message, with no credit or activation.
+7. Tell me when done and I will verify webhook delivery, ledger/activation state and that the plan/pack landed exactly once.
+
+## 7. Outstanding items
+
+- Engineering defects: **none known** on candidate `68c2602`.
+- Owner-controlled activation: run the 3DS browser step above; provision Turnstile keys; decide disposition of the 4 owner-adjacent gmail accounts; approve removal of the 6 disposable + 8 billing-associated fixtures; open the draft PR (`docs/release/PR_CANDIDATE_TO_MAIN.md`); explicitly authorise production activation (main merge, prod webhook destination/secret, prod deploy).
+- Non-blocking: page-level human eyeball of the rendered PDF PNGs; production Stripe product descriptions still carry older marketing copy.

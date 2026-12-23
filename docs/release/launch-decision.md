@@ -95,3 +95,7 @@ Owner-controlled activation requirements (not executable autonomously):
 - Turnstile enforcement: DEV has no `TURNSTILE_SECRET_KEY` and no `VITE_TURNSTILE_SITE_KEY` build value; middleware and tests exist, enforcement intentionally off.
 - Page-level visual sign-off of the four branded PDF reports with uploaded logos still requires human/visual review (suite-generated artifacts pass layout/pagination assertions).
 - Production activation (main merge, prod Stripe live destination/secret, prod deploy) requires separate explicit owner authorization. Non-blocking improvements: set Turnstile keys, add Agency commerce when approved.
+
+## Pre-launch sign-off update — candidate 68c2602
+
+Pack validation hardened (strict integer bundle metadata, explicit `status=complete`, malformed financial fields never credit) and a withdraw-pending sync defect fixed (post-withdrawal subscription re-retrieved so `cancelAtPeriodEnd` clears). Full regression 780 passed / 8 skipped / 0 failed; API and web typechecks clean; DEV deployed and verified at `68c2602`. Details, PDF geometry inspection, 24-account protected inventory, Turnstile configuration and the exact owner 3DS browser steps: `docs/release/PRELAUNCH_SIGNOFF.md` and `docs/release/DEV_ACCOUNT_INVENTORY.md`.
