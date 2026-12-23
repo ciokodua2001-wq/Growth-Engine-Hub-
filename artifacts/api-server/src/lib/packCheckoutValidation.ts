@@ -29,6 +29,7 @@ export type PackCheckoutShape = {
 export type PackCheckoutReason =
   | "not_pack"
   | "missing_metadata"
+  | "malformed_session"
   | "unknown_bundle"
   | "payment_not_confirmed"
   | "currency_mismatch"
@@ -46,9 +47,15 @@ export async function validatePackCheckout(session: PackCheckoutShape): Promise<
   const meta = session.metadata ?? {};
   if (meta.type !== "video_seconds") return { ok: false, reason: "not_pack", retryable: false };
 
-  const userId = meta.userId ?? null;
-  const seconds = parseInt(meta.seconds ?? "", 10);
-  if (!userId || !Number.isFinite(seconds) || seconds <= 0) {
+  const userId = typeof meta.userId === "string" ? meta.userId.trim() : "";
+  // STRICT integer bundle metadata: "300abc", "300.5", "", " 300" or a
+  // non-string value must never be coerced into a catalogue bundle.
+  const secondsRaw = typeof meta.seconds === "string" ? meta.seconds.trim() : "";
+  if (!userId || !/^[1-9][0-9]*$/.test(secondsRaw)) {
+    return { ok: false, reason: "missing_metadata", retryable: false };
+  }
+  const seconds = Number(secondsRaw);
+  if (!Number.isSafeInteger(seconds) || seconds <= 0) {
     return { ok: false, reason: "missing_metadata", retryable: false };
   }
 
@@ -56,17 +63,38 @@ export async function validatePackCheckout(session: PackCheckoutShape): Promise<
   const bundle = getBundleBySeconds(seconds);
   if (!bundle) return { ok: false, reason: "unknown_bundle", retryable: false };
 
-  // Paid, completed session. Unpaid async-payment sessions are settled later
-  // by checkout.session.async_payment_succeeded.
-  const paid = session.payment_status === "paid" && (session.status ?? "complete") === "complete";
-  if (!paid) return { ok: false, reason: "payment_not_confirmed", retryable: true };
+  // Explicitly require well-formed financial fields. A missing/malformed
+  // status, payment_status, currency, amount_total or mode is NOT a "pending"
+  // session: it must never be acknowledged as success and must never credit.
+  const mode = typeof session.mode === "string" ? session.mode : "";
+  const status = typeof session.status === "string" ? session.status : "";
+  const paymentStatus = typeof session.payment_status === "string" ? session.payment_status : "";
+  const currency = typeof session.currency === "string" ? session.currency.trim() : "";
+  const amountTotal = typeof session.amount_total === "number" ? session.amount_total : NaN;
+  const malformed =
+    mode === "" ||
+    status === "" ||
+    paymentStatus === "" ||
+    currency === "" ||
+    !Number.isInteger(amountTotal) ||
+    amountTotal < 0;
+  if (malformed) return { ok: false, reason: "malformed_session", retryable: false };
+
+  // A pack is a one-time payment-mode Checkout only.
+  if (mode !== "payment") return { ok: false, reason: "not_pack", retryable: false };
+
+  // Explicitly confirmed completion + paid. Unpaid async-payment sessions are
+  // settled later by checkout.session.async_payment_succeeded.
+  if (paymentStatus !== "paid" || status !== "complete") {
+    return { ok: false, reason: "payment_not_confirmed", retryable: true };
+  }
 
   // Commercial currency + price must match the approved catalogue exactly.
   // (Presentment currency under Adaptive Pricing is intentionally ignored.)
-  if ((session.currency ?? "").toLowerCase() !== COMMERCIAL_CURRENCY) {
+  if (currency.toLowerCase() !== COMMERCIAL_CURRENCY) {
     return { ok: false, reason: "currency_mismatch", retryable: false };
   }
-  if (session.amount_total !== Math.round(bundle.priceUsd * 100)) {
+  if (amountTotal !== Math.round(bundle.priceUsd * 100)) {
     return { ok: false, reason: "price_mismatch", retryable: false };
   }
 

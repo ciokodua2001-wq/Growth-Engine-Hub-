@@ -958,7 +958,11 @@ router.post("/stripe/subscription/withdraw-pending", async (req, res) => {
       return;
     }
     await withdrawScheduledChange(stripe, existing.id);
-    const refreshed = await hydrateSubscription(stripe, existing);
+    // Re-retrieve AFTER the withdrawal: `existing` still carries the pre-withdraw
+    // cancel_at_period_end/schedule flags. Syncing it wrote cancelAtPeriodEnd
+    // back to true and advanced lastStripeEventAt past the corrective webhook.
+    const postWithdraw = await stripe.subscriptions.retrieve(existing.id);
+    const refreshed = await hydrateSubscription(stripe, postWithdraw);
     await syncUserEntitlementFromSubscription(
       userId,
       refreshed,

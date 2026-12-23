@@ -141,6 +141,54 @@ describe("webhook fulfillment recovery (database-backed HTTP)", () => {
     expect(after).toHaveLength(before.length);
   });
 
+  it("never credits malformed bundle metadata or unconfirmed Checkout completion", async () => {
+    const countCredits = async () =>
+      (await db.select().from(videoSecondLogsTable).where(eq(videoSecondLogsTable.userId, PACK_USER)))
+        .filter((l) => l.type === "purchased_credit").length;
+    const before = await countCredits();
+    const base = () => JSON.parse(packEvent());
+    const freshSession = (e: ReturnType<typeof base>) => {
+      e.data.object.id = `cs_test_wfr_mal_${crypto.randomUUID().slice(0, 8)}`;
+      return e;
+    };
+    const malformed: Array<[string, (e: ReturnType<typeof base>) => void]> = [
+      ["non-integer seconds metadata", (e) => { e.data.object.metadata.seconds = "300abc"; }],
+      ["fractional seconds metadata", (e) => { e.data.object.metadata.seconds = "300.5"; }],
+      ["missing seconds metadata", (e) => { delete e.data.object.metadata.seconds; }],
+      ["missing userId metadata", (e) => { delete e.data.object.metadata.userId; }],
+      ["missing session status", (e) => { delete e.data.object.status; }],
+      ["missing payment_status", (e) => { delete e.data.object.payment_status; }],
+      ["missing amount_total", (e) => { delete e.data.object.amount_total; }],
+      ["non-integer amount_total", (e) => { e.data.object.amount_total = 4500.5; }],
+      ["missing currency", (e) => { delete e.data.object.currency; }],
+      ["missing mode", (e) => { delete e.data.object.mode; }],
+    ];
+    for (const [label, mutate] of malformed) {
+      const event = freshSession(base());
+      mutate(event);
+      const payload = JSON.stringify(event);
+      const res = await request(app).post("/api/stripe/webhook").set("Content-Type", "application/json")
+        .set("Stripe-Signature", sign(payload)).send(payload);
+      expect(res.status, label).toBe(503);
+    }
+    // Unpaid async Checkout is acknowledged as pending (no credit) until
+    // checkout.session.async_payment_succeeded arrives.
+    const pending = JSON.parse(packEvent());
+    pending.data.object.id = `cs_test_wfr_pend_${crypto.randomUUID().slice(0, 8)}`;
+    pending.data.object.payment_status = "unpaid";
+    const pendingPayload = JSON.stringify(pending);
+    await request(app).post("/api/stripe/webhook").set("Content-Type", "application/json")
+      .set("Stripe-Signature", sign(pendingPayload)).send(pendingPayload).expect(200);
+    // Not-yet-complete session with paid flag must also not credit.
+    const open = JSON.parse(packEvent());
+    open.data.object.id = `cs_test_wfr_open_${crypto.randomUUID().slice(0, 8)}`;
+    open.data.object.status = "open";
+    const openPayload = JSON.stringify(open);
+    await request(app).post("/api/stripe/webhook").set("Content-Type", "application/json")
+      .set("Stripe-Signature", sign(openPayload)).send(openPayload).expect(200);
+    expect(await countCredits()).toBe(before);
+  });
+
   it("returns 503 when activation cannot complete, then activates exactly once on redelivery", async () => {
     const payload = subEvent();
     retrieve.mockRejectedValueOnce(new Error("simulated Stripe outage"));
