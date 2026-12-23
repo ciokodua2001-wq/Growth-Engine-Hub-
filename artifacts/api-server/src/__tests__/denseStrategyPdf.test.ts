@@ -2,7 +2,7 @@
  * Dense multi-page strategy PDF regression: 24 Tools & Resources entries with
  * long descriptions across both themes. Verifies the measured two-column layout
  * produces valid multi-page PDFs and writes files for visual inspection under
- * pdf/acceptance/. Page-count assertions are intentionally NOT the acceptance
+ * tmp-pdfs/acceptance/. Page-count assertions are intentionally NOT the acceptance
  * criterion - visual inspection of the written files is.
  */
 import { describe, it, expect } from "vitest";
@@ -84,7 +84,7 @@ const resourceCount = Object.values(RESOURCES).reduce((n, arr) => n + arr.length
 describe("dense marketing strategy PDF (measured resource columns)", () => {
   it("renders all 24 resources without overlap across dark and light themes", async () => {
     expect(resourceCount).toBe(24);
-    const out = resolve(process.cwd(), "pdf", "acceptance");
+    const out = resolve(process.cwd(), "tmp-pdfs", "acceptance");
     mkdirSync(out, { recursive: true });
 
     for (const theme of ["dark", "light"] as PdfTheme[]) {
