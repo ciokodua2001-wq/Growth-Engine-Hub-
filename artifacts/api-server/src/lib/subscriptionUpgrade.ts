@@ -554,14 +554,15 @@ export async function recoverAdjustment(
         stripe,
         invoiceId: invoiceObj.id,
         subscriptionId: row.stripeSubscriptionId,
+        expectedOperationId: row.operationId,
       });
       // Identity binding: the adjustment resolved must be THIS operation. A
       // different valid adjustment on the same subscription must never make the
       // worker report this outstanding operation as applied.
-      if (settled.found && settled.operationId && settled.operationId !== row.operationId) {
+      if (settled.reason === "operation_identity_mismatch") {
         logger.warn(
-          { recovering: row.operationId, resolved: settled.operationId, invoiceId: invoiceObj.id },
-          "Recovery: invoice correlated to a DIFFERENT adjustment - not closing this operation",
+          { recovering: row.operationId, invoiceId: invoiceObj.id },
+          "Recovery: invoice belongs to a different adjustment - this operation stays open",
         );
         return { outcome: "still_pending", nextAttemptAt: new Date(Date.now() + backoffMs(attempts)) };
       }
@@ -647,6 +648,8 @@ export async function settlePaidAdjustment(params: {
   subscriptionId?: string | null;
   paymentIntentId?: string | null;
   amountPaid?: number | null;
+  /** Recovery calls bind to the exact operation they are resolving. */
+  expectedOperationId?: string | null;
 }): Promise<{ found: boolean; applied: boolean; alreadyApplied: boolean; operationId?: string; reason?: string }> {
   const { stripe, invoiceId } = params;
   if (!invoiceId) return { found: false, applied: false, alreadyApplied: false, reason: "no_invoice_id" };
@@ -780,6 +783,16 @@ export async function settlePaidAdjustment(params: {
       "settlePaidAdjustment: invoice does not correlate with any adjustment - refused",
     );
     return { found: false, applied: false, alreadyApplied: false, reason: "no_correlated_adjustment" };
+  }
+
+  // Identity gate BEFORE any mutation: a recovery attempt bound to operation A
+  // must never apply, reverse or close operation B.
+  if (params.expectedOperationId && matched.operationId !== params.expectedOperationId) {
+    logger.warn(
+      { expected: params.expectedOperationId, matched: matched.operationId, invoiceId },
+      "settlePaidAdjustment: invoice correlates to a different operation than the one being recovered - refusing",
+    );
+    return { found: false, applied: false, alreadyApplied: false, reason: "operation_identity_mismatch" };
   }
 
   if (matched.entitlementAppliedAt) {

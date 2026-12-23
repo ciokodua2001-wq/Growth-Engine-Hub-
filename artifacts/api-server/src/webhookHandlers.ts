@@ -9,7 +9,19 @@ import { getMonthlySecondsByPlan } from "./lib/videoConfig.js";
 import { applyOwnerPlanToProjects } from "./lib/planLimits.js";
 import { clearStalePeriodEntitlements } from "./lib/periodEntitlements.js";
 import { settlePaidAdjustment } from "./lib/subscriptionUpgrade.js";
-import { fulfilRenewal, isFullRenewalBillingReason } from "./lib/renewalFulfillments.js";
+import { fulfilRenewal, isFullRenewalBillingReason, renewalIntentExists } from "./lib/renewalFulfillments.js";
+
+/**
+ * Thrown when a verified Stripe financial event could NEITHER be applied NOR
+ * durably recorded. The HTTP webhook handler must answer with a retryable
+ * failure so Stripe redelivers - never a 200.
+ */
+export class RetryableWebhookError extends Error {
+  constructor(message: string, readonly context: Record<string, unknown> = {}) {
+    super(message);
+    this.name = "RetryableWebhookError";
+  }
+}
 import {
   activateFromSubscriptionCheckout,
   resolveAccountForStripeIdentity,
@@ -345,12 +357,20 @@ async function handleInvoicePaid(event: StripeEvent): Promise<void> {
       amountPaid: inv.amount_paid ?? null,
     });
     if (!fulfilled.fulfilled) {
-      // The transaction rolled back: the marker is left recovery_required for
-      // the worker. The customer is NOT asked to pay again.
+      // The obligation could not be applied. If the durable intent exists the
+      // worker will finish it; if it does not (database unavailable before
+      // intent creation) we must NOT acknowledge: propagate a retryable failure
+      // so Stripe redelivers. The customer is never asked to pay again.
+      const durable = await renewalIntentExists(subId!, periodStart).catch(() => false);
       logger.error(
-        { invoiceId, userId: account.id, error: fulfilled.error },
-        "Stripe: renewal fulfilment failed - queued for automatic recovery",
+        { invoiceId, userId: account.id, error: fulfilled.error, durableIntent: durable },
+        durable
+          ? "Stripe: renewal fulfilment deferred to the recovery worker (durable intent present)"
+          : "Stripe: renewal could NOT be durably recorded - returning retryable failure for redelivery",
       );
+      if (!durable) {
+        throw new RetryableWebhookError("renewal_obligation_not_persisted", { invoiceId, userId: account.id });
+      }
       return;
     }
     if (fulfilled.alreadyFulfilled) {
@@ -366,6 +386,7 @@ async function handleInvoicePaid(event: StripeEvent): Promise<void> {
       "Stripe: renewal invoice settled - full monthly allowances replenished",
     );
   } catch (err) {
+    if (err instanceof RetryableWebhookError) throw err;
     logger.error({ err, invoiceId }, "Stripe: renewal replenishment failed (worker will recover)");
   }
 }

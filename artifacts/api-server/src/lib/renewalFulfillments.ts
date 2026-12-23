@@ -87,7 +87,30 @@ export function isFullRenewalBillingReason(reason: string | null | undefined): b
  * marker, falling back to the recorded subscription period only when no
  * fulfillment record exists yet (first activation / trial).
  */
+/** Does a durable renewal obligation exist for this subscription+period? */
+export async function renewalIntentExists(stripeSubscriptionId: string, periodStart: Date): Promise<boolean> {
+  const rows = await db
+    .select({ id: subscriptionRenewalFulfillmentsTable.id })
+    .from(subscriptionRenewalFulfillmentsTable)
+    .where(
+      and(
+        eq(subscriptionRenewalFulfillmentsTable.stripeSubscriptionId, stripeSubscriptionId),
+        eq(subscriptionRenewalFulfillmentsTable.periodStart, periodStart),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
 export async function resolveFulfilledPeriodStart(userId: string): Promise<Date> {
+  // Scope to the CURRENT subscription identity: an older subscription's
+  // fulfilled marker must never supply this subscriber's period (cancelled
+  // customers who later buy a new subscription start a fresh history).
+  const [current] = await db
+    .select({ sub: usersTable.stripeSubscriptionId })
+    .from(usersTable)
+    .where(eq(usersTable.id, userId));
+  const currentSub = current?.sub ?? null;
   const [marker] = await db
     .select({ periodStart: subscriptionRenewalFulfillmentsTable.periodStart })
     .from(subscriptionRenewalFulfillmentsTable)
@@ -95,6 +118,7 @@ export async function resolveFulfilledPeriodStart(userId: string): Promise<Date>
       and(
         eq(subscriptionRenewalFulfillmentsTable.userId, userId),
         eq(subscriptionRenewalFulfillmentsTable.status, "fulfilled"),
+        currentSub ? eq(subscriptionRenewalFulfillmentsTable.stripeSubscriptionId, currentSub) : sql`true`,
       ),
     )
     .orderBy(desc(subscriptionRenewalFulfillmentsTable.periodStart))
