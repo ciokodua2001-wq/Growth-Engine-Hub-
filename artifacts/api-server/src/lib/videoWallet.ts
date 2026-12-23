@@ -118,7 +118,11 @@ export async function getOrCreateWallet(userId: string, plan?: string): Promise<
   const monthlyAlloc = effective.seconds;
 
   if (!existing) {
-    const [created] = await db
+    // Concurrency-safe initialisation: two simultaneous purchase deliveries can
+    // both observe a missing wallet. Insert-or-nothing on the unique user_id
+    // index, then re-read authoritatively; only the winning insert writes the
+    // single initial allocation log.
+    const inserted = await db
       .insert(videoWalletsTable)
       .values({
         userId,
@@ -128,23 +132,34 @@ export async function getOrCreateWallet(userId: string, plan?: string): Promise<
         purchasedVideoSeconds: 0,
         totalPurchasedSeconds: 0,
         totalRenderedSeconds:  0,
+        billingPeriodStart:    effective.periodStart,
         lastResetAt:           new Date(),
       })
+      .onConflictDoNothing({ target: videoWalletsTable.userId })
       .returning();
 
-    if (monthlyAlloc > 0) {
-      await db.insert(videoSecondLogsTable).values({
-        userId,
-        type:               "monthly_reset",
-        secondsChanged:     monthlyAlloc,
-        fromMonthly:        0,
-        fromPurchased:      0,
-        newMonthlyBalance:  monthlyAlloc,
-        newPurchasedBalance: 0,
-        description:        `Initial monthly allocation (${resolvedPlan} plan)`,
-      });
+    if (inserted[0]) {
+      if (monthlyAlloc > 0) {
+        await db.insert(videoSecondLogsTable).values({
+          userId,
+          type:               "monthly_reset",
+          secondsChanged:     monthlyAlloc,
+          fromMonthly:        0,
+          fromPurchased:      0,
+          newMonthlyBalance:  monthlyAlloc,
+          newPurchasedBalance: 0,
+          description:        `Initial monthly allocation (${resolvedPlan} plan)`,
+        });
+      }
+      return toBalance(inserted[0]);
     }
-    return toBalance(created!);
+
+    const [raced] = await db
+      .select()
+      .from(videoWalletsTable)
+      .where(eq(videoWalletsTable.userId, userId));
+    if (raced) return toBalance(raced);
+    throw new Error(`Wallet initialisation failed for user ${userId}: row neither inserted nor readable`);
   }
 
   // NEVER auto-replenish on calendar month. A paid wallet is reset ONLY by

@@ -555,6 +555,16 @@ export async function recoverAdjustment(
         invoiceId: invoiceObj.id,
         subscriptionId: row.stripeSubscriptionId,
       });
+      // Identity binding: the adjustment resolved must be THIS operation. A
+      // different valid adjustment on the same subscription must never make the
+      // worker report this outstanding operation as applied.
+      if (settled.found && settled.operationId && settled.operationId !== row.operationId) {
+        logger.warn(
+          { recovering: row.operationId, resolved: settled.operationId, invoiceId: invoiceObj.id },
+          "Recovery: invoice correlated to a DIFFERENT adjustment - not closing this operation",
+        );
+        return { outcome: "still_pending", nextAttemptAt: new Date(Date.now() + backoffMs(attempts)) };
+      }
       if (settled.found && settled.applied) {
         logger.info({ operationId: row.operationId, userId: row.userId }, "Recovery: paid adjustment applied via strict correlation");
         return { outcome: "applied", alreadyApplied: settled.alreadyApplied };
@@ -637,7 +647,7 @@ export async function settlePaidAdjustment(params: {
   subscriptionId?: string | null;
   paymentIntentId?: string | null;
   amountPaid?: number | null;
-}): Promise<{ found: boolean; applied: boolean; alreadyApplied: boolean; reason?: string }> {
+}): Promise<{ found: boolean; applied: boolean; alreadyApplied: boolean; operationId?: string; reason?: string }> {
   const { stripe, invoiceId } = params;
   if (!invoiceId) return { found: false, applied: false, alreadyApplied: false, reason: "no_invoice_id" };
 
@@ -773,7 +783,7 @@ export async function settlePaidAdjustment(params: {
   }
 
   if (matched.entitlementAppliedAt) {
-    return { found: true, applied: true, alreadyApplied: true };
+    return { found: true, applied: true, alreadyApplied: true, operationId: matched.operationId };
   }
 
   await db
@@ -791,7 +801,7 @@ export async function settlePaidAdjustment(params: {
     .where(eq(subscriptionAdjustmentsTable.id, matched.id));
 
   const res = await applyAdjustmentEntitlements(matched.operationId);
-  return { found: true, applied: res.applied, alreadyApplied: res.alreadyApplied };
+  return { found: true, applied: res.applied, alreadyApplied: res.alreadyApplied, operationId: matched.operationId };
 }
 
 // ── quote → execute (customer-confirmed upgrade) ──────────────────────────────

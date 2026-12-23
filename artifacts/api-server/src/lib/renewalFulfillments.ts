@@ -101,6 +101,15 @@ export async function resolveFulfilledPeriodStart(userId: string): Promise<Date>
     .limit(1);
   if (marker?.periodStart) return new Date(marker.periodStart);
 
+  // No fulfilled renewal yet: the first paid period is the one recorded on the
+  // wallet when entitlement was actually applied. Stripe's reported period is
+  // NOT authoritative - it can advance before payment settles.
+  const [walletFallback] = await db
+    .select({ p: videoWalletsTable.billingPeriodStart })
+    .from(videoWalletsTable)
+    .where(eq(videoWalletsTable.userId, userId));
+  if (walletFallback?.p) return new Date(walletFallback.p);
+
   const [u] = await db
     .select({ p: usersTable.subscriptionPeriodStart })
     .from(usersTable)
@@ -137,49 +146,82 @@ export async function fulfilRenewal(params: {
   monthlySecondsAlloc: number;
   amountPaid: number | null;
 }): Promise<FulfilRenewalResult> {
+  // PHASE 1 — persist the verified obligation DURABLY, in its own statement,
+  // BEFORE any entitlement write. A rollback of the entitlement transaction can
+  // therefore never destroy the only recovery record.
+  let markerId: number | undefined;
   try {
-    return await db.transaction(async (tx) => {
-      const inserted = await tx
-        .insert(subscriptionRenewalFulfillmentsTable)
-        .values({
-          userId: params.userId,
-          stripeSubscriptionId: params.stripeSubscriptionId,
-          stripeInvoiceId: params.stripeInvoiceId,
-          billingReason: params.billingReason,
-          periodStart: params.periodStart,
-          periodEnd: params.periodEnd,
-          plan: params.plan,
-          amountPaid: params.amountPaid,
+    const inserted = await db
+      .insert(subscriptionRenewalFulfillmentsTable)
+      .values({
+        userId: params.userId,
+        stripeSubscriptionId: params.stripeSubscriptionId,
+        stripeInvoiceId: params.stripeInvoiceId,
+        billingReason: params.billingReason,
+        periodStart: params.periodStart,
+        periodEnd: params.periodEnd,
+        plan: params.plan,
+        amountPaid: params.amountPaid,
+        status: "pending",
+        intentPersistedAt: new Date(),
+      })
+      .onConflictDoNothing({
+        target: [subscriptionRenewalFulfillmentsTable.stripeSubscriptionId, subscriptionRenewalFulfillmentsTable.periodStart],
+      })
+      .returning({ id: subscriptionRenewalFulfillmentsTable.id });
+    markerId = inserted[0]?.id;
+
+    if (!markerId) {
+      const [existing] = await db
+        .select()
+        .from(subscriptionRenewalFulfillmentsTable)
+        .where(
+          and(
+            eq(subscriptionRenewalFulfillmentsTable.stripeSubscriptionId, params.stripeSubscriptionId),
+            eq(subscriptionRenewalFulfillmentsTable.periodStart, params.periodStart),
+          ),
+        );
+      if (existing?.status === "fulfilled") return { fulfilled: true, alreadyFulfilled: true };
+      markerId = existing?.id;
+      if (!markerId) throw new Error("renewal_marker_unreadable_after_conflict");
+      // Claim for processing WITHOUT ever regressing a fulfilled marker.
+      await db
+        .update(subscriptionRenewalFulfillmentsTable)
+        .set({
           status: "processing",
+          attempts: sql`${subscriptionRenewalFulfillmentsTable.attempts} + 1`,
+          updatedAt: new Date(),
+          intentPersistedAt: sql`coalesce(${subscriptionRenewalFulfillmentsTable.intentPersistedAt}, now())`,
         })
-        .onConflictDoNothing({
-          target: [subscriptionRenewalFulfillmentsTable.stripeSubscriptionId, subscriptionRenewalFulfillmentsTable.periodStart],
-        })
-        .returning({ id: subscriptionRenewalFulfillmentsTable.id });
+        .where(
+          and(
+            eq(subscriptionRenewalFulfillmentsTable.id, markerId),
+            sql`${subscriptionRenewalFulfillmentsTable.status} <> 'fulfilled'`,
+          ),
+        );
+    }
+  } catch (err) {
+    logger.error(
+      { err, userId: params.userId, invoiceId: params.stripeInvoiceId },
+      "Renewal intent could not be persisted - Stripe will redeliver invoice.paid and the worker will retry",
+    );
+    return { fulfilled: false, error: (err as Error)?.message ?? "intent_persist_failed" };
+  }
 
-      let markerId = inserted[0]?.id;
-      if (!markerId) {
-        const [existing] = await tx
-          .select()
-          .from(subscriptionRenewalFulfillmentsTable)
-          .where(
-            and(
-              eq(subscriptionRenewalFulfillmentsTable.stripeSubscriptionId, params.stripeSubscriptionId),
-              eq(subscriptionRenewalFulfillmentsTable.periodStart, params.periodStart),
-            ),
-          )
-          .for("update");
-        if (existing?.status === "fulfilled") return { fulfilled: true, alreadyFulfilled: true };
-        markerId = existing?.id;
-        if (markerId) {
-          await tx
-            .update(subscriptionRenewalFulfillmentsTable)
-            .set({ status: "processing", attempts: sql`${subscriptionRenewalFulfillmentsTable.attempts} + 1`, updatedAt: new Date() })
-            .where(eq(subscriptionRenewalFulfillmentsTable.id, markerId));
-        }
-      }
+  // PHASE 2 — entitlement writes in ONE transaction; the marker is marked
+  // fulfilled only inside it, so "claimed" never means "fulfilled".
+  try {
+    await db.transaction(async (tx) => {
+      await tx
+        .update(subscriptionRenewalFulfillmentsTable)
+        .set({ status: "processing", updatedAt: new Date() })
+        .where(
+          and(
+            eq(subscriptionRenewalFulfillmentsTable.id, markerId!),
+            sql`${subscriptionRenewalFulfillmentsTable.status} <> 'fulfilled'`,
+          ),
+        );
 
-      // 1. account: financially fulfilled plan + period
       await tx
         .update(usersTable)
         .set({
@@ -191,7 +233,6 @@ export async function fulfilRenewal(params: {
         })
         .where(eq(usersTable.id, params.userId));
 
-      // 2. drop overrides from earlier fulfilled periods
       await tx
         .delete(subscriptionPeriodEntitlementsTable)
         .where(
@@ -201,7 +242,6 @@ export async function fulfilRenewal(params: {
           ),
         );
 
-      // 3. wallet: full monthly allowance for the newly fulfilled period
       const [wallet] = await tx
         .select()
         .from(videoWalletsTable)
@@ -231,53 +271,60 @@ export async function fulfilRenewal(params: {
           description: `Renewal fulfilled (${params.plan} plan) - invoice ${params.stripeInvoiceId}`,
         });
       } else if (!wallet) {
-        await tx.insert(videoWalletsTable).values({
-          userId: params.userId,
-          plan: params.plan,
-          monthlyVideoSeconds: params.monthlySecondsAlloc,
-          monthlySecondsUsed: 0,
-          purchasedVideoSeconds: 0,
-          totalPurchasedSeconds: 0,
-          totalRenderedSeconds: 0,
-          billingPeriodStart: params.periodStart,
-          lastResetAt: new Date(),
-        });
+        await tx
+          .insert(videoWalletsTable)
+          .values({
+            userId: params.userId,
+            plan: params.plan,
+            monthlyVideoSeconds: params.monthlySecondsAlloc,
+            monthlySecondsUsed: 0,
+            purchasedVideoSeconds: 0,
+            totalPurchasedSeconds: 0,
+            totalRenderedSeconds: 0,
+            billingPeriodStart: params.periodStart,
+            lastResetAt: new Date(),
+          })
+          .onConflictDoNothing({ target: videoWalletsTable.userId });
       }
 
-      // 4. project-level inheritance
       await tx
         .update(projectsTable)
         .set({ plan: params.plan })
         .where(eq(projectsTable.ownerId, params.userId));
 
-      // 5. the marker is only now fulfilled
-      if (markerId) {
-        await tx
-          .update(subscriptionRenewalFulfillmentsTable)
-          .set({ status: "fulfilled", lastError: null, updatedAt: new Date() })
-          .where(eq(subscriptionRenewalFulfillmentsTable.id, markerId));
-      }
-
-      return { fulfilled: true };
+      await tx
+        .update(subscriptionRenewalFulfillmentsTable)
+        .set({ status: "fulfilled", lastError: null, updatedAt: new Date() })
+        .where(eq(subscriptionRenewalFulfillmentsTable.id, markerId!));
     });
+    logger.info({ userId: params.userId, invoiceId: params.stripeInvoiceId }, "Renewal fulfilled atomically");
+    return { fulfilled: true };
   } catch (err) {
     const message = (err as Error)?.message ?? "unknown_error";
-    logger.error({ err, userId: params.userId, invoiceId: params.stripeInvoiceId }, "Renewal fulfilment failed - leaving recoverable state");
-    await db
-      .update(subscriptionRenewalFulfillmentsTable)
-      .set({
-        status: "recovery_required",
-        attempts: sql`${subscriptionRenewalFulfillmentsTable.attempts} + 1`,
-        lastError: message,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(subscriptionRenewalFulfillmentsTable.stripeSubscriptionId, params.stripeSubscriptionId),
-          eq(subscriptionRenewalFulfillmentsTable.periodStart, params.periodStart),
-        ),
-      )
-      .catch(() => undefined);
+    logger.error({ err, userId: params.userId, invoiceId: params.stripeInvoiceId }, "Renewal entitlement writes failed - obligation retained for recovery");
+    // PHASE 3 — the marker still exists (phase 1 committed it); mark it
+    // recoverable. A failure here is logged loudly, never swallowed.
+    try {
+      await db
+        .update(subscriptionRenewalFulfillmentsTable)
+        .set({
+          status: "recovery_required",
+          attempts: sql`${subscriptionRenewalFulfillmentsTable.attempts} + 1`,
+          lastError: message,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(subscriptionRenewalFulfillmentsTable.id, markerId!),
+            sql`${subscriptionRenewalFulfillmentsTable.status} <> 'fulfilled'`,
+          ),
+        );
+    } catch (persistErr) {
+      logger.error(
+        { err: persistErr, markerId, invoiceId: params.stripeInvoiceId },
+        "CRITICAL: recovery state could not be persisted for a paid renewal - marker remains pending/processing and will be picked up by the worker",
+      );
+    }
     return { fulfilled: false, error: message };
   }
 }
