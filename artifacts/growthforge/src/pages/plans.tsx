@@ -235,7 +235,9 @@ export default function PlansPage() {
   // an active paid plan. The ?checkout=success URL param alone never shows success.
   const [activationVerified, setActivationVerified] = useState(false);
 
-  const checkoutStatus = new URLSearchParams(search).get("checkout");
+  const checkoutParams = new URLSearchParams(search);
+  const checkoutStatus = checkoutParams.get("checkout");
+  const checkoutSessionId = checkoutParams.get("session_id");
 
   useEffect(() => {
     if (!isLoaded) return;
@@ -279,12 +281,24 @@ export default function PlansPage() {
         setUserPlan(plan);
         setSubStatus(status);
 
-        const paidAndActive = !!plan && plan !== "trial" && status === "active";
-        if (paidAndActive) {
-          setActivationVerified(true);
-          // Refresh subscription, project, wallet and entitlement queries.
-          await queryClient.invalidateQueries();
-          return;
+        // Server-verified activation against THIS specific checkout session and
+        // its intended plan. An already-active lower tier (e.g. Starter) must
+        // NOT confirm an in-flight higher-tier upgrade (e.g. Growth).
+        if (checkoutStatus === "success") {
+          if (checkoutSessionId) {
+            const vr = await fetch(
+              `/api/stripe/checkout/subscription/verify?session_id=${encodeURIComponent(checkoutSessionId)}`,
+            );
+            const v = (await vr.json()) as { verified?: boolean };
+            if (!cancelled && v.verified) {
+              setActivationVerified(true);
+              // Refresh subscription, project, wallet and entitlement queries.
+              await queryClient.invalidateQueries();
+              return;
+            }
+          }
+          // No session id, or the intended plan has not landed yet -> keep
+          // polling (stays in the "Confirming..." state).
         }
       } catch {
         /* fall through to retry */
@@ -298,7 +312,7 @@ export default function PlansPage() {
 
     void load();
     return () => { cancelled = true; };
-  }, [isLoaded, user, checkoutStatus, queryClient]);
+  }, [isLoaded, user, checkoutStatus, checkoutSessionId, queryClient]);
 
   async function handleStartTrial() {
     setStartingTrial(true);

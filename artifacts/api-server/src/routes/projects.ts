@@ -65,10 +65,9 @@ router.get("/projects", async (req, res): Promise<void> => {
     })
     .from(usersTable)
     .where(eq(usersTable.id, userId));
-  const ownerPlan = userRow?.plan ?? null;
   // Effective (status-aware) plan governs whether a paid plan is persisted to the
   // projects table. A cancelled/expired subscription must not self-heal projects
-  // to a paid plan; the display overlay still shows the recorded plan.
+  // to a paid plan; the listing/overlay below reflects the effective plan.
   const effectivePlan = userRow?.plan ? computeEffectivePlan(userRow) : null;
   const isActivePaid = !!effectivePlan && effectivePlan !== PLAN_INELIGIBLE && effectivePlan !== "trial";
 
@@ -86,16 +85,29 @@ router.get("/projects", async (req, res): Promise<void> => {
   const extraPlans = new Map<string, string>();
   if (extraOwnerIds.length) {
     const extraRows = await db
-      .select({ id: usersTable.id, plan: usersTable.plan })
+      .select({
+        id: usersTable.id,
+        plan: usersTable.plan,
+        subscriptionStatus: usersTable.subscriptionStatus,
+        subscriptionPeriodEnd: usersTable.subscriptionPeriodEnd,
+        cancelAtPeriodEnd: usersTable.cancelAtPeriodEnd,
+        trialEndsAt: usersTable.trialEndsAt,
+        subscriptionPastDueSince: usersTable.subscriptionPastDueSince,
+        isOwner: usersTable.isOwner,
+      })
       .from(usersTable)
       .where(inArray(usersTable.id, extraOwnerIds));
-    for (const row of extraRows) extraPlans.set(row.id, row.plan);
+    // Shared-project access uses the OWNER's effective (status-aware) entitlement,
+    // never a stale/raw paid plan.
+    for (const row of extraRows) extraPlans.set(row.id, computeEffectivePlan(row));
   }
 
   res.json([
-    ...owned.map((p) => ({ ...overlayOwnerPlan(p, ownerPlan), isOwner: true, isShared: false })),
+    // Listing reflects the authoritative effective entitlement (so cancelled /
+    // expired / trial-expired accounts no longer see a paid plan).
+    ...owned.map((p) => ({ ...overlayOwnerPlan(p, effectivePlan), isOwner: true, isShared: false })),
     ...shared.map((p) => {
-      const plan = p.ownerId === userId ? ownerPlan : extraPlans.get(p.ownerId ?? "") ?? null;
+      const plan = p.ownerId === userId ? effectivePlan : extraPlans.get(p.ownerId ?? "") ?? null;
       return { ...overlayOwnerPlan(p, plan), isOwner: false, isShared: true };
     }),
   ]);
@@ -108,7 +120,18 @@ router.post("/projects", async (req, res): Promise<void> => {
   const userId = requireUserId(req, res);
   if (!userId) return;
 
-  const [userRow] = await db.select({ plan: usersTable.plan }).from(usersTable).where(eq(usersTable.id, userId));
+  const [userRow] = await db
+    .select({
+      plan: usersTable.plan,
+      subscriptionStatus: usersTable.subscriptionStatus,
+      subscriptionPeriodEnd: usersTable.subscriptionPeriodEnd,
+      cancelAtPeriodEnd: usersTable.cancelAtPeriodEnd,
+      trialEndsAt: usersTable.trialEndsAt,
+      subscriptionPastDueSince: usersTable.subscriptionPastDueSince,
+      isOwner: usersTable.isOwner,
+    })
+    .from(usersTable)
+    .where(eq(usersTable.id, userId));
 
   const parsed = CreateProjectBody.safeParse(req.body);
   if (!parsed.success) {
@@ -130,13 +153,16 @@ router.post("/projects", async (req, res): Promise<void> => {
     return thisIdx > bestIdx ? p.plan : best;
   }, "trial");
 
-  // The user record is now the authoritative plan source; fall back to the
-  // best-plan heuristic only for legacy accounts without a plan on record.
-  const effectivePlan = userRow?.plan ?? bestPlan;
+  // The user's EFFECTIVE (status-aware) entitlement is authoritative; fall back
+  // to the best-plan heuristic only for legacy accounts without a plan on record.
+  const effectivePlan = userRow?.plan ? computeEffectivePlan(userRow) : bestPlan;
 
   const projectLimit = PLAN_PROJECT_LIMITS[effectivePlan] ?? 1;
   if (existing.length >= projectLimit) {
-    const planLabel = effectivePlan.charAt(0).toUpperCase() + effectivePlan.slice(1);
+    const planLabel =
+      effectivePlan === PLAN_INELIGIBLE
+        ? "current"
+        : effectivePlan.charAt(0).toUpperCase() + effectivePlan.slice(1);
     res.status(403).json({
       error: "project_limit_reached",
       message: `Your ${planLabel} plan allows up to ${projectLimit} project${projectLimit === 1 ? "" : "s"}. Upgrade your plan to create more.`,

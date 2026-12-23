@@ -1,3 +1,4 @@
+import { isLockedPlan } from "@/lib/plan-access";
 import { useState, useEffect, useRef, useCallback, type PointerEvent as ReactPointerEvent } from "react";
 import { useParams } from "wouter";
 import {
@@ -1328,7 +1329,7 @@ function UsagePanel({ projectId, plan, defaultCollapsed = false }: { projectId: 
 
   if (isLoading || !usageData) return null;
 
-  const isTrial = plan === "trial";
+  const isTrial = isLockedPlan(plan);
   const { usage, periodStart } = usageData;
 
   const metrics: { label: string; feature: string; icon: string }[] = [
@@ -1462,7 +1463,7 @@ export default function ProjectVideos() {
   const isOwner       = currentUserData?.isOwner ?? false;
   const rawPlan       = project?.plan ?? "starter";
   const plan          = isOwner ? "pro" : rawPlan;
-  const isTrial       = plan === "trial";
+  const isTrial       = isLockedPlan(plan);
   const isStarterPlan = plan === "starter";
 
   const toggleArchive = (videoId: number) => {

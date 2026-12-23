@@ -1,3 +1,4 @@
+import { isLockedPlan } from "@/lib/plan-access";
 import { useState } from "react";
 import { useParams } from "wouter";
 import {
@@ -35,7 +36,7 @@ export default function ProjectImages() {
   const { data: currentUser } = useCurrentUser();
   const isOwner = currentUser?.isOwner ?? false;
   const plan = isOwner ? "pro" : (project?.plan ?? "starter");
-  const isTrial = plan === "trial";
+  const isTrial = isLockedPlan(plan);
 
   const generateImage = useGenerateImage();
 

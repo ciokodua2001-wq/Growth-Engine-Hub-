@@ -17,6 +17,7 @@ export class StripeService {
     priceId: string,
     successUrl: string,
     cancelUrl: string,
+    metadata?: Record<string, string>,
   ) {
     const stripe = await getUncachableStripeClient();
     return stripe.checkout.sessions.create({
@@ -24,6 +25,9 @@ export class StripeService {
       payment_method_types: ["card"],
       line_items: [{ price: priceId, quantity: 1 }],
       mode: "subscription",
+      // Carried on both the session and the resulting subscription so the
+      // post-checkout verification and webhook can identify the intended plan.
+      ...(metadata ? { metadata, subscription_data: { metadata } } : {}),
       success_url: successUrl,
       cancel_url: cancelUrl,
     });

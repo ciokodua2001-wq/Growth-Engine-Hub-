@@ -248,7 +248,10 @@ export function computeEffectivePlan(s: SubscriptionSnapshot): string {
     status === "cancelled" ||
     status === "canceled" ||
     status === "unpaid" ||
-    status === "incomplete_expired"
+    status === "incomplete_expired" ||
+    status === "incomplete" ||
+    status === "paused" ||
+    status === "expired"
   ) {
     return PLAN_INELIGIBLE;
   }

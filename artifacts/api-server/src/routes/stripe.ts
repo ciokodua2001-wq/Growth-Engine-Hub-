@@ -142,8 +142,15 @@ router.post("/stripe/checkout", async (req, res) => {
     const session = await stripeService.createCheckoutSession(
       customerId,
       priceId,
-      `${base}/plans?checkout=success`,
+      // Stripe substitutes the real session id, so post-checkout we can verify
+      // THIS specific purchase rather than trusting ?checkout=success alone.
+      `${base}/plans?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
       `${base}/plans?checkout=cancelled`,
+      {
+        userId,
+        plan: planSlug,
+        priceId,
+      },
     );
 
     res.json({ url: session.url });
@@ -356,6 +363,81 @@ router.get("/stripe/checkout/video-credits/verify", async (req, res) => {
     });
   } catch (err) {
     logger.error({ err, sessionId }, "GET /stripe/checkout/video-credits/verify failed");
+    res.status(500).json({ error: "Failed to verify checkout session" });
+  }
+});
+
+/**
+ * GET /stripe/checkout/subscription/verify?session_id=...
+ * Server-verified subscription activation for ONE specific checkout session.
+ *
+ * Confirms the session belongs to the authenticated customer, is complete, and
+ * that the plan intended by THIS session is now recorded as the active plan on
+ * the account (i.e. the webhook has settled). Because we compare the recorded
+ * plan + subscription id against the SESSION's intended plan, an already-active
+ * lower tier (e.g. Starter) can never prematurely confirm a higher-tier upgrade
+ * (e.g. Growth) - verification stays false until the intended plan lands.
+ */
+router.get("/stripe/checkout/subscription/verify", async (req, res) => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+
+  const sessionId = (req.query.session_id as string | undefined)?.trim();
+  if (!sessionId || !sessionId.startsWith("cs_")) {
+    res.status(400).json({ error: "session_id is required" });
+    return;
+  }
+
+  try {
+    const stripe = getUncachableStripeClient();
+    const session = await stripe.checkout.sessions.retrieve(sessionId, {
+      expand: ["subscription"],
+    });
+
+    // Session must belong to the caller (when owner metadata is present).
+    if (session.metadata?.userId && session.metadata.userId !== userId) {
+      res.status(403).json({ error: "This checkout session belongs to another account." });
+      return;
+    }
+
+    const intendedPlan = session.metadata?.plan ?? null;
+    const sessionComplete = session.status === "complete";
+    const subObj =
+      session.subscription && typeof session.subscription === "object"
+        ? (session.subscription as Stripe.Subscription)
+        : null;
+    const subId =
+      typeof session.subscription === "string"
+        ? session.subscription
+        : subObj?.id ?? null;
+
+    // Current recorded state is the authoritative source of entitlement.
+    const [user] = await db
+      .select({
+        plan: usersTable.plan,
+        subscriptionStatus: usersTable.subscriptionStatus,
+        stripeSubscriptionId: usersTable.stripeSubscriptionId,
+      })
+      .from(usersTable)
+      .where(eq(usersTable.id, userId));
+
+    const recordedMatches =
+      !!intendedPlan &&
+      user?.plan === intendedPlan &&
+      user?.subscriptionStatus === "active" &&
+      (!subId || user?.stripeSubscriptionId === subId);
+
+    res.json({
+      verified: sessionComplete && recordedMatches,
+      sessionComplete,
+      intendedPlan,
+      currentPlan: user?.plan ?? null,
+      status: user?.subscriptionStatus ?? null,
+      subscriptionId: subId,
+      stripeSubscriptionStatus: subObj?.status ?? null,
+    });
+  } catch (err) {
+    logger.error({ err, sessionId }, "GET /stripe/checkout/subscription/verify failed");
     res.status(500).json({ error: "Failed to verify checkout session" });
   }
 });

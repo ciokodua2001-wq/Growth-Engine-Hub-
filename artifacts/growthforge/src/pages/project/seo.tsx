@@ -30,7 +30,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { UpgradeModal } from "@/components/ui/upgrade-modal";
 import { TrialGate } from "@/components/ui/trial-gate";
 import { useCurrentUser } from "@/hooks/use-current-user";
-import { hasPlanBypass } from "@/lib/plan-access";
+import { hasPlanBypass, isLockedPlan } from "@/lib/plan-access";
 
 /* ─── Types ──────────────────────────────────────────────────── */
 
@@ -469,7 +469,7 @@ function SeoStrategyTab({ projectId, plan }: { projectId: number; plan: string }
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState("");
 
-  const isTrialOrMissing = plan === "trial";
+  const isTrialOrMissing = isLockedPlan(plan);
 
   const { data, isLoading } = useQuery<SeoStrategyRow | null>({
     queryKey: ["/api/seo-strategy", projectId],
@@ -632,7 +632,7 @@ function SeoBlogTab({ projectId, plan }: { projectId: number; plan: string }) {
     }
   };
 
-  if (plan === "trial") {
+  if (isLockedPlan(plan)) {
     return <TrialGate featureName="SEO Blog Post Generator" description="Generate complete, publication-ready SEO blog articles optimized for your exact keywords." />;
   }
 
@@ -789,7 +789,7 @@ function SeoMetaTab({ projectId, plan }: { projectId: number; plan: string }) {
     }
   });
 
-  if (plan === "trial") {
+  if (isLockedPlan(plan)) {
     return <TrialGate featureName="Meta Tags Generator" description="Generate SEO meta titles, descriptions, and Open Graph tags for all your pages. Upgrade to a paid plan." />;
   }
 
@@ -948,7 +948,7 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
     }
   });
 
-  if (plan === "trial") {
+  if (isLockedPlan(plan)) {
     return <TrialGate featureName="Schema & Sitemap Generator" description="Generate JSON-LD schema markup and XML sitemaps to help search engines understand your site." />;
   }
   
@@ -1170,7 +1170,7 @@ function SeoCoachTab({ projectId, plan }: { projectId: number; plan: string }) {
   const blogMutation = useGenerateSeoBlogPost({ mutation: {} });
 
   const handleGenerate = () => {
-    if (plan === "trial" && data) { setShowUpgrade(true); return; }
+    if (isLockedPlan(plan) && data) { setShowUpgrade(true); return; }
     generateMutation.mutate({ id: projectId });
   };
 
@@ -1355,7 +1355,7 @@ function SeoCoachTab({ projectId, plan }: { projectId: number; plan: string }) {
         </button>
       </div>
 
-      {plan === "trial" && (
+      {isLockedPlan(plan) && (
         <div className="p-4 rounded-xl bg-[#00E676]/10 border border-[#00E676]/20 flex items-start gap-3 mb-6">
           <Zap className="w-5 h-5 text-[#00E676] shrink-0" />
           <div>

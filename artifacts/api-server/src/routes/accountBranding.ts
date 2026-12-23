@@ -7,6 +7,7 @@ import { ObjectStorageService, ObjectNotFoundError } from "../lib/objectStorage.
 import { setObjectAclPolicy, getObjectAclPolicy } from "../lib/objectAcl.js";
 import { getAccountBranding, accountBrandingPayload } from "../lib/accountBranding.js";
 import { logger } from "../lib/logger.js";
+import { computeEffectivePlan } from "../lib/planLimits.js";
 
 const router: IRouter = Router();
 const objectStorageService = new ObjectStorageService();
@@ -35,11 +36,21 @@ async function loadAccount(req: Parameters<typeof getAuth>[0]): Promise<{ userId
   const userId = getAuth(req)?.userId;
   if (!userId) return null;
   const [user] = await db
-    .select({ plan: usersTable.plan, isOwner: usersTable.isOwner })
+    .select({
+      plan: usersTable.plan,
+      isOwner: usersTable.isOwner,
+      subscriptionStatus: usersTable.subscriptionStatus,
+      subscriptionPeriodEnd: usersTable.subscriptionPeriodEnd,
+      cancelAtPeriodEnd: usersTable.cancelAtPeriodEnd,
+      trialEndsAt: usersTable.trialEndsAt,
+      subscriptionPastDueSince: usersTable.subscriptionPastDueSince,
+    })
     .from(usersTable)
     .where(eq(usersTable.id, userId));
   if (!user) return null;
-  return { userId, plan: user.plan, isOwner: user.isOwner };
+  // Status-aware entitlement: a cancelled/expired Growth account must not keep
+  // white-label eligibility through its recorded plan.
+  return { userId, plan: computeEffectivePlan(user), isOwner: user.isOwner };
 }
 
 /** White-label is a premium Growth/Agency benefit; platform owner bypasses for testing. */

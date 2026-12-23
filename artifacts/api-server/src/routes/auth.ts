@@ -16,8 +16,30 @@ import {
 } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { adoptExistingUserByEmail } from "../lib/adoptUserByEmail.js";
+import { computeEffectivePlan } from "../lib/planLimits.js";
 
 const router: IRouter = Router();
+
+/**
+ * Present the authoritative EFFECTIVE plan on the user payload so dashboard /
+ * account plan display and client-side gating match server enforcement. The
+ * raw recorded plan is preserved as `recordedPlan` for reference/debugging;
+ * `subscriptionStatus` is left raw so the UI can still show e.g. "cancelled".
+ */
+function withEffectivePlan<
+  T extends {
+    plan: string;
+    subscriptionStatus: string | null;
+    subscriptionPeriodEnd: Date | null;
+    cancelAtPeriodEnd: boolean | null;
+    trialEndsAt: Date | null;
+    subscriptionPastDueSince: Date | null;
+    isOwner: boolean | null;
+  },
+>(user: T): T & { recordedPlan: string; effectivePlan: string } {
+  const effectivePlan = computeEffectivePlan(user);
+  return { ...user, recordedPlan: user.plan, plan: effectivePlan, effectivePlan };
+}
 
 
 router.post("/auth/provision", async (req, res): Promise<void> => {
@@ -56,7 +78,7 @@ router.post("/auth/provision", async (req, res): Promise<void> => {
     }
 
     const [user] = await db.select().from(usersTable).where(eq(usersTable.id, userId));
-    res.json(user);
+    res.json(withEffectivePlan(user));
   } catch (err) {
     req.log.error({ err }, "Error provisioning user");
     res.status(500).json({ error: "Internal server error" });
@@ -101,7 +123,7 @@ router.get("/auth/me", async (req, res): Promise<void> => {
       return;
     }
 
-    res.json(user);
+    res.json(withEffectivePlan(user));
   } catch (err) {
     req.log.error({ err }, "Error fetching user");
     res.status(500).json({ error: "Internal server error" });

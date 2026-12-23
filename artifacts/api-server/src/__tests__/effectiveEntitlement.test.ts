@@ -26,6 +26,9 @@ describe("computeEffectivePlan - status, cancellation, expiry and grace", () => 
     expect(computeEffectivePlan({ ...base, subscriptionStatus: "cancelled" })).toBe(PLAN_INELIGIBLE);
     expect(computeEffectivePlan({ ...base, subscriptionStatus: "unpaid" })).toBe(PLAN_INELIGIBLE);
     expect(computeEffectivePlan({ ...base, subscriptionStatus: "incomplete_expired" })).toBe(PLAN_INELIGIBLE);
+    expect(computeEffectivePlan({ ...base, subscriptionStatus: "incomplete" })).toBe(PLAN_INELIGIBLE);
+    expect(computeEffectivePlan({ ...base, subscriptionStatus: "paused" })).toBe(PLAN_INELIGIBLE);
+    expect(computeEffectivePlan({ ...base, subscriptionStatus: "expired" })).toBe(PLAN_INELIGIBLE);
   });
 
   it("honours the past_due grace window, then revokes", () => {
