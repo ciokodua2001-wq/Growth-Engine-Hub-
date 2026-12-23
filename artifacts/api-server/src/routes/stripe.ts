@@ -11,19 +11,23 @@ import { eq } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { getBundleBySeconds, CREDIT_BUNDLES } from "../lib/videoConfig.js";
 import { computeEffectivePlan, PLAN_INELIGIBLE } from "../lib/planLimits.js";
-
-/** Commercially launchable subscription tiers. Agency is intentionally disabled
- *  until its plan-specific features (white-label + PDFs) pass acceptance.
- *  Override via STRIPE_ENABLED_TIERS (comma-separated) for controlled activation. */
-const DEFAULT_ENABLED_TIERS = ["starter", "get-going", "growth"];
-function enabledTiers(): Set<string> {
-  const override = process.env.STRIPE_ENABLED_TIERS;
-  if (!override) return new Set(DEFAULT_ENABLED_TIERS);
-  return new Set(override.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
-}
-function isTierEnabled(plan: string): boolean {
-  return enabledTiers().has(plan);
-}
+import { randomUUID } from "node:crypto";
+import {
+  resolveApprovedPrice,
+  validateApprovedPrice,
+  listLiveSubscriptions,
+  pickCanonicalSubscription,
+  planSlugFromSubscription,
+  expireOpenCheckoutSessions,
+  acquireSubscriptionLock,
+  releaseSubscriptionLock,
+  previewPlanChange,
+  applySubscriptionPlanChange,
+  syncUserEntitlementFromSubscription,
+  getPendingCheckout,
+  savePendingCheckout,
+  clearPendingCheckout,
+} from "../lib/subscriptionManagement.js";
 
 const router = Router();
 
@@ -91,7 +95,13 @@ router.get("/stripe/products", async (_req, res) => {
 
 /**
  * POST /stripe/checkout
- * Auth required. Creates a Stripe Checkout session for a subscription price ID.
+ * Auth required. Server-authoritative subscription start:
+ *  - validates the price against the approved catalogue + enabled tiers;
+ *  - serialises per-account with a DB mutex (no duplicate subscriptions);
+ *  - if the customer already has a live subscription it NEVER creates a second
+ *    one - it returns a proration preview (action: "change_plan") so the client
+ *    can confirm an in-place upgrade/downgrade, or "already_subscribed";
+ *  - only when no live subscription exists does it create a Checkout Session.
  */
 router.post("/stripe/checkout", async (req, res) => {
   const userId = requireUserId(req, res);
@@ -103,6 +113,8 @@ router.post("/stripe/checkout", async (req, res) => {
     return;
   }
 
+  const lockToken = randomUUID();
+  let locked = false;
   try {
     const [user] = await db.select().from(usersTable).where(eq(usersTable.id, userId));
     if (!user) {
@@ -110,25 +122,28 @@ router.post("/stripe/checkout", async (req, res) => {
       return;
     }
 
-    // Server-authoritative activation gate: validate the supplied price against
-    // approved products/prices + commercially enabled tiers, independent of any
-    // frontend visibility (a disabled tier can stay visible but not be purchased).
+    // Server-authoritative catalogue/tier gate.
     const stripe = getUncachableStripeClient();
-    const price = await stripe.prices.retrieve(priceId, { expand: ["product"] });
-    if (!price.active) { res.status(400).json({ error: "This plan is not currently available." }); return; }
-    if (price.recurring?.interval !== "month") { res.status(400).json({ error: "Only monthly subscriptions are available." }); return; }
-    if ((price.currency ?? "").toLowerCase() !== "usd") { res.status(400).json({ error: "Unsupported currency." }); return; }
-    const product = price.product as Stripe.Product;
-    const meta = product.metadata as Record<string, string> | null;
-    const planSlug = meta?.plan;
-    if (!planSlug || meta?.type === "video_seconds") { res.status(400).json({ error: "Invalid plan." }); return; }
-    if (!isTierEnabled(planSlug)) {
-      res.status(403).json({ error: "This plan is coming soon and is not yet available for purchase." });
+    const approved = await resolveApprovedPrice(stripe, priceId);
+    if (!approved.ok) {
+      res.status(approved.status).json({ error: approved.error });
+      return;
+    }
+
+    // Serialise subscription operations per account. Concurrent requests or
+    // repeated clicks that lose the race return 409 instead of creating a
+    // duplicate subscription.
+    locked = await acquireSubscriptionLock(userId, lockToken);
+    if (!locked) {
+      res.status(409).json({
+        error: "A subscription change is already in progress. Please wait a moment and try again.",
+        code: "checkout_in_progress",
+      });
       return;
     }
 
     const claims = getAuth(req).sessionClaims as Record<string, unknown> | null;
-    const email  =
+    const email =
       user.email ??
       (claims?.email as string | undefined) ??
       (claims?.primary_email_address as string | undefined) ??
@@ -136,9 +151,63 @@ router.post("/stripe/checkout", async (req, res) => {
 
     const customerId = await stripeService.findOrCreateCustomer(userId, email);
 
-    const domain = process.env.REPLIT_DOMAINS?.split(",")[0] ?? req.get("host") ?? "localhost";
-    const base   = `https://${domain}`;
+    // Never create a SECOND subscription for the same billing account.
+    const live = await listLiveSubscriptions(stripe, customerId);
+    const existing = pickCanonicalSubscription(live, user.stripeSubscriptionId);
 
+    if (existing) {
+      await clearPendingCheckout(userId);
+      const currentPlan = planSlugFromSubscription(existing);
+      if (currentPlan === approved.planSlug) {
+        res.json({
+          action: "already_subscribed",
+          plan: approved.planSlug,
+          subscriptionId: existing.id,
+        });
+        return;
+      }
+      // Upgrade / downgrade handled by MODIFYING the existing subscription
+      // (identity preserved). Return a transparent proration preview first.
+      const preview = await previewPlanChange(stripe, customerId, existing, approved);
+      res.json({
+        action: "change_plan",
+        subscriptionId: existing.id,
+        currentPlan,
+        targetPlan: approved.planSlug,
+        priceId: approved.priceId,
+        preview,
+      });
+      return;
+    }
+
+    // No live subscription. Before creating a session, reuse a still-valid
+    // in-flight Checkout so a repeat click / retried request never spawns a
+    // second session that could complete into a duplicate subscription.
+    const pending = await getPendingCheckout(userId);
+    if (pending) {
+      if (pending.priceId === priceId) {
+        let url: string | null = null;
+        try {
+          const existingSession = await stripe.checkout.sessions.retrieve(pending.sessionId);
+          url = existingSession.url ?? null;
+        } catch {
+          /* session no longer retrievable -> recreate below */
+        }
+        if (url) {
+          res.json({ action: "resume_checkout", url, sessionId: pending.sessionId });
+          return;
+        }
+      } else {
+        // Intent changed (different tier): expire the stale open session.
+        try { await stripe.checkout.sessions.expire(pending.sessionId); } catch { /* ignore */ }
+      }
+    }
+
+    // Expire any other abandoned open sessions before creating a fresh one.
+    await expireOpenCheckoutSessions(stripe, customerId);
+
+    const domain = process.env.REPLIT_DOMAINS?.split(",")[0] ?? req.get("host") ?? "localhost";
+    const base = `https://${domain}`;
     const session = await stripeService.createCheckoutSession(
       customerId,
       priceId,
@@ -146,17 +215,24 @@ router.post("/stripe/checkout", async (req, res) => {
       // THIS specific purchase rather than trusting ?checkout=success alone.
       `${base}/plans?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
       `${base}/plans?checkout=cancelled`,
-      {
-        userId,
-        plan: planSlug,
-        priceId,
-      },
+      { userId, plan: approved.planSlug, priceId },
+      `checkout:${userId}:${priceId}:${lockToken}`,
     );
 
-    res.json({ url: session.url });
+    // Remember this in-flight session so repeated clicks reuse it.
+    const expiresAt = (session as { expires_at?: number }).expires_at
+      ? new Date((session as { expires_at: number }).expires_at * 1000)
+      : new Date(Date.now() + 30 * 60 * 1000);
+    await savePendingCheckout(userId, session.id!, priceId, approved.planSlug, expiresAt);
+
+    res.json({ action: "checkout", url: session.url });
   } catch (err) {
     logger.error({ err }, "POST /stripe/checkout failed");
     res.status(500).json({ error: "Failed to create checkout session" });
+  } finally {
+    if (locked) {
+      try { await releaseSubscriptionLock(userId, lockToken); } catch { /* ignore */ }
+    }
   }
 });
 
@@ -368,6 +444,107 @@ router.get("/stripe/checkout/video-credits/verify", async (req, res) => {
 });
 
 /**
+ * POST /stripe/subscription/change
+ * Auth required. Applies an upgrade/downgrade to the customer's EXISTING
+ * subscription (identity preserved), recording the proration on the next
+ * invoice (`create_prorations` - no immediate charge), then immediately
+ * reconciles the account entitlement + monthly allowance while preserving
+ * purchased video credit. Refuses to create a new subscription.
+ */
+router.post("/stripe/subscription/change", async (req, res) => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+
+  const { priceId, prorationDate } = req.body as { priceId?: string; prorationDate?: number };
+  if (!priceId) {
+    res.status(400).json({ error: "priceId is required" });
+    return;
+  }
+
+  const lockToken = randomUUID();
+  let locked = false;
+  try {
+    const [user] = await db.select().from(usersTable).where(eq(usersTable.id, userId));
+    if (!user) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+
+    const stripe = getUncachableStripeClient();
+    const approved = await resolveApprovedPrice(stripe, priceId);
+    if (!approved.ok) {
+      res.status(approved.status).json({ error: approved.error });
+      return;
+    }
+
+    locked = await acquireSubscriptionLock(userId, lockToken);
+    if (!locked) {
+      res.status(409).json({
+        error: "A subscription change is already in progress. Please wait a moment and try again.",
+        code: "checkout_in_progress",
+      });
+      return;
+    }
+
+    const claims = getAuth(req).sessionClaims as Record<string, unknown> | null;
+    const email =
+      user.email ??
+      (claims?.email as string | undefined) ??
+      (claims?.primary_email_address as string | undefined) ??
+      "";
+    const customerId = await stripeService.findOrCreateCustomer(userId, email);
+
+    const live = await listLiveSubscriptions(stripe, customerId);
+    const existing = pickCanonicalSubscription(live, user.stripeSubscriptionId);
+    if (!existing) {
+      res.status(409).json({
+        error: "There is no active subscription to change. Start a new subscription instead.",
+        code: "no_subscription",
+      });
+      return;
+    }
+
+    await clearPendingCheckout(userId);
+    const currentPlan = planSlugFromSubscription(existing);
+    if (currentPlan === approved.planSlug) {
+      res.json({ ok: true, changed: false, plan: approved.planSlug, subscriptionId: existing.id });
+      return;
+    }
+
+    const prorDate =
+      typeof prorationDate === "number" && Number.isFinite(prorationDate)
+        ? prorationDate
+        : Math.floor(Date.now() / 1000);
+
+    const updated = await applySubscriptionPlanChange(stripe, existing, approved.priceId, prorDate);
+    // Immediately reconcile entitlement from the server-authoritative result.
+    await syncUserEntitlementFromSubscription(userId, updated, approved.planSlug);
+
+    logger.info(
+      { userId, subscriptionId: updated.id, from: currentPlan, to: approved.planSlug },
+      "Subscription plan changed in place (identity preserved)",
+    );
+
+    res.json({
+      ok: true,
+      changed: true,
+      plan: approved.planSlug,
+      previousPlan: currentPlan,
+      subscriptionId: updated.id,
+      status: updated.status,
+      prorationBehavior: "create_prorations",
+    });
+  } catch (err) {
+    logger.error({ err }, "POST /stripe/subscription/change failed");
+    res.status(500).json({ error: "Failed to change subscription plan" });
+  } finally {
+    if (locked) {
+      try { await releaseSubscriptionLock(userId, lockToken); } catch { /* ignore */ }
+    }
+  }
+});
+
+/**
  * GET /stripe/checkout/subscription/verify?session_id=...
  * Server-verified subscription activation for ONE specific checkout session.
  *
@@ -384,7 +561,7 @@ router.get("/stripe/checkout/subscription/verify", async (req, res) => {
 
   const sessionId = (req.query.session_id as string | undefined)?.trim();
   if (!sessionId || !sessionId.startsWith("cs_")) {
-    res.status(400).json({ error: "session_id is required" });
+    res.status(400).json({ error: "session_id is required", verified: false });
     return;
   }
 
@@ -394,14 +571,59 @@ router.get("/stripe/checkout/subscription/verify", async (req, res) => {
       expand: ["subscription"],
     });
 
-    // Session must belong to the caller (when owner metadata is present).
-    if (session.metadata?.userId && session.metadata.userId !== userId) {
-      res.status(403).json({ error: "This checkout session belongs to another account." });
+    // ── Explicit, mandatory ownership ────────────────────────────────────
+    const sessionUserId = session.metadata?.userId ?? null;
+    if (!sessionUserId) {
+      res.status(400).json({ verified: false, error: "Checkout session is missing identity metadata." });
+      return;
+    }
+    if (sessionUserId !== userId) {
+      res.status(403).json({ verified: false, error: "This checkout session belongs to another account." });
+      return;
+    }
+
+    // ── Must be a subscription-mode Checkout ─────────────────────────────
+    if (session.mode !== "subscription") {
+      res.status(400).json({ verified: false, error: "Not a subscription Checkout session.", sessionMode: session.mode });
       return;
     }
 
     const intendedPlan = session.metadata?.plan ?? null;
-    const sessionComplete = session.status === "complete";
+    if (!intendedPlan) {
+      res.status(400).json({ verified: false, error: "Checkout session is missing intended plan metadata." });
+      return;
+    }
+
+    // ── Matching Stripe customer ─────────────────────────────────────────
+    const sessionCustomerId =
+      typeof session.customer === "string" ? session.customer : session.customer?.id ?? null;
+
+    const [user] = await db
+      .select({
+        plan: usersTable.plan,
+        subscriptionStatus: usersTable.subscriptionStatus,
+        stripeCustomerId: usersTable.stripeCustomerId,
+        stripeSubscriptionId: usersTable.stripeSubscriptionId,
+        subscriptionPeriodEnd: usersTable.subscriptionPeriodEnd,
+        cancelAtPeriodEnd: usersTable.cancelAtPeriodEnd,
+        trialEndsAt: usersTable.trialEndsAt,
+        subscriptionPastDueSince: usersTable.subscriptionPastDueSince,
+        isOwner: usersTable.isOwner,
+      })
+      .from(usersTable)
+      .where(eq(usersTable.id, userId));
+
+    if (!sessionCustomerId || !user?.stripeCustomerId || sessionCustomerId !== user.stripeCustomerId) {
+      res.status(409).json({
+        verified: false,
+        error: "Checkout customer does not match the account billing customer.",
+        sessionCustomerId,
+        accountCustomerId: user?.stripeCustomerId ?? null,
+      });
+      return;
+    }
+
+    // ── Matching subscription id ─────────────────────────────────────────
     const subObj =
       session.subscription && typeof session.subscription === "object"
         ? (session.subscription as Stripe.Subscription)
@@ -410,35 +632,73 @@ router.get("/stripe/checkout/subscription/verify", async (req, res) => {
       typeof session.subscription === "string"
         ? session.subscription
         : subObj?.id ?? null;
+    if (!subId) {
+      res.status(409).json({ verified: false, error: "Checkout session has no subscription yet." });
+      return;
+    }
 
-    // Current recorded state is the authoritative source of entitlement.
-    const [user] = await db
-      .select({
-        plan: usersTable.plan,
-        subscriptionStatus: usersTable.subscriptionStatus,
-        stripeSubscriptionId: usersTable.stripeSubscriptionId,
-      })
-      .from(usersTable)
-      .where(eq(usersTable.id, userId));
+    // ── Exact purchased price against the approved catalogue ─────────────
+    const hasExpandedProduct =
+      !!subObj?.items?.data?.[0]?.price?.product &&
+      typeof subObj.items.data[0].price.product !== "string";
+    const sub =
+      subObj && hasExpandedProduct
+        ? subObj
+        : await stripe.subscriptions.retrieve(subId, { expand: ["items.data.price.product"] });
+    const itemPrice = sub.items?.data?.[0]?.price ?? null;
+    if (!itemPrice) {
+      res.status(409).json({ verified: false, error: "Subscription has no price.", subscriptionId: subId });
+      return;
+    }
+    const validated = validateApprovedPrice(itemPrice);
+    if (!validated.ok) {
+      res.status(409).json({
+        verified: false,
+        error: "Subscription price is not an approved catalogue price.",
+        subscriptionId: subId,
+        priceId: itemPrice.id,
+      });
+      return;
+    }
+    if (validated.planSlug !== intendedPlan) {
+      res.status(409).json({
+        verified: false,
+        error: "Purchased price does not match the intended tier.",
+        intendedPlan,
+        purchasedPlan: validated.planSlug,
+        subscriptionId: subId,
+      });
+      return;
+    }
 
+    // ── Recorded state must reflect THIS purchase, and access must match the
+    //    applicable subscription status (effective plan). ────────────────────
+    const effective = user.plan ? computeEffectivePlan(user) : PLAN_INELIGIBLE;
+    const subscriptionActive = sub.status === "active" || sub.status === "trialing";
     const recordedMatches =
-      !!intendedPlan &&
-      user?.plan === intendedPlan &&
-      user?.subscriptionStatus === "active" &&
-      (!subId || user?.stripeSubscriptionId === subId);
+      user.plan === intendedPlan &&
+      user.subscriptionStatus === "active" &&
+      user.stripeSubscriptionId === subId;
+
+    const verified =
+      session.status === "complete" && subscriptionActive && recordedMatches && effective === intendedPlan;
 
     res.json({
-      verified: sessionComplete && recordedMatches,
-      sessionComplete,
+      verified,
+      sessionComplete: session.status === "complete",
+      sessionMode: session.mode,
       intendedPlan,
-      currentPlan: user?.plan ?? null,
-      status: user?.subscriptionStatus ?? null,
+      purchasedPlan: validated.planSlug,
+      priceMatchedCatalogue: true,
+      currentPlan: user.plan ?? null,
+      effectivePlan: effective,
+      status: user.subscriptionStatus ?? null,
       subscriptionId: subId,
-      stripeSubscriptionStatus: subObj?.status ?? null,
+      stripeSubscriptionStatus: sub.status,
     });
   } catch (err) {
     logger.error({ err, sessionId }, "GET /stripe/checkout/subscription/verify failed");
-    res.status(500).json({ error: "Failed to verify checkout session" });
+    res.status(500).json({ verified: false, error: "Failed to verify checkout session" });
   }
 });
 

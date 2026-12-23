@@ -234,6 +234,23 @@ export default function PlansPage() {
   // Server-verified activation: true only once /api/stripe/subscription reports
   // an active paid plan. The ?checkout=success URL param alone never shows success.
   const [activationVerified, setActivationVerified] = useState(false);
+  // Server-authoritative plan change (upgrade/downgrade on the EXISTING
+  // subscription). Shows a transparent proration preview before confirming.
+  const [changePreview, setChangePreview] = useState<{
+    planName: string;
+    priceId: string;
+    currentPlan: string | null;
+    targetPlan: string;
+    unusedCreditCents: number;
+    additionalChargeCents: number;
+    netProrationCents: number;
+    nextInvoiceTotalCents: number;
+    newRecurringCents: number;
+    prorationDate: number;
+    currency: string;
+  } | null>(null);
+  const [changeConfirming, setChangeConfirming] = useState(false);
+  const [planChangeMsg, setPlanChangeMsg] = useState<string | null>(null);
 
   const checkoutParams = new URLSearchParams(search);
   const checkoutStatus = checkoutParams.get("checkout");
@@ -326,14 +343,50 @@ export default function PlansPage() {
 
   async function handleCheckout(priceId: string, planName: string) {
     setCheckoutLoading(planName);
+    setPlanChangeMsg(null);
     try {
       const res = await fetch("/api/stripe/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ priceId }),
       });
-      const data = (await res.json()) as { url?: string; error?: string };
-      if (data.url) {
+      const data = (await res.json()) as {
+        action?: string;
+        url?: string;
+        error?: string;
+        plan?: string;
+        currentPlan?: string | null;
+        targetPlan?: string;
+        preview?: {
+          unusedCreditCents: number;
+          additionalChargeCents: number;
+          netProrationCents: number;
+          nextInvoiceTotalCents: number;
+          newRecurringCents: number;
+          prorationDate: number;
+          currency: string;
+        };
+      };
+      if (data.action === "change_plan" && data.preview) {
+        // Existing live subscription: NEVER a second subscription. Show the
+        // proration preview and require explicit confirmation.
+        setChangePreview({
+          planName,
+          priceId,
+          currentPlan: data.currentPlan ?? null,
+          targetPlan: data.targetPlan ?? planName,
+          unusedCreditCents: data.preview.unusedCreditCents,
+          additionalChargeCents: data.preview.additionalChargeCents,
+          netProrationCents: data.preview.netProrationCents,
+          nextInvoiceTotalCents: data.preview.nextInvoiceTotalCents,
+          newRecurringCents: data.preview.newRecurringCents,
+          prorationDate: data.preview.prorationDate,
+          currency: data.preview.currency ?? "usd",
+        });
+      } else if (data.action === "already_subscribed") {
+        setPlanChangeMsg(`You're already on the ${data.plan ?? planName} plan.`);
+        await queryClient.invalidateQueries();
+      } else if (data.url) {
         window.location.href = data.url;
       } else {
         alert(data.error ?? "Failed to start checkout. Please try again.");
@@ -342,6 +395,35 @@ export default function PlansPage() {
       alert("Network error. Please try again.");
     }
     setCheckoutLoading(null);
+  }
+
+  async function confirmPlanChange() {
+    if (!changePreview) return;
+    setChangeConfirming(true);
+    try {
+      const res = await fetch("/api/stripe/subscription/change", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          priceId: changePreview.priceId,
+          prorationDate: changePreview.prorationDate,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; plan?: string; error?: string };
+      if (data.ok) {
+        setPlanChangeMsg(
+          `Your subscription is now on the ${data.plan ?? changePreview.targetPlan} plan. The prorated difference will appear on your next invoice.`,
+        );
+        setChangePreview(null);
+        // Server already reconciled entitlement; refresh cached queries.
+        await queryClient.invalidateQueries();
+      } else {
+        alert(data.error ?? "Could not change plan. Please try again.");
+      }
+    } catch {
+      alert("Network error. Please try again.");
+    }
+    setChangeConfirming(false);
   }
 
   async function handleManageSubscription() {
@@ -452,6 +534,55 @@ export default function PlansPage() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {planChangeMsg && (
+          <div className="w-full max-w-[1600px] w-[min(95vw,1600px)] mb-6 flex items-center gap-3 px-5 py-4 rounded-2xl border border-[#00E676]/30 bg-[#00E676]/10">
+            <CheckCircle className="w-5 h-5 text-[#00E676] shrink-0" />
+            <p className="text-[#00E676] text-sm">{planChangeMsg}</p>
+          </div>
+        )}
+
+        {/* Proration confirmation before an in-place plan change */}
+        {changePreview && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+            <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0B1220] p-6">
+              <h2 className="text-lg font-bold text-white mb-1">
+                Change plan to {changePreview.planName}
+              </h2>
+              <p className="text-white/50 text-xs mb-4">
+                Your existing subscription is modified in place - you keep the same subscription and are not charged a second one.
+              </p>
+              <dl className="space-y-2 text-sm">
+                <div className="flex justify-between"><dt className="text-white/50">Current plan</dt><dd className="text-white">{changePreview.currentPlan ?? "-"}</dd></div>
+                <div className="flex justify-between"><dt className="text-white/50">New plan</dt><dd className="text-white">{changePreview.targetPlan}</dd></div>
+                <div className="flex justify-between"><dt className="text-white/50">New monthly price</dt><dd className="text-white">${(changePreview.newRecurringCents / 100).toFixed(2)}</dd></div>
+                <div className="flex justify-between"><dt className="text-white/50">Credit for unused time</dt><dd className="text-[#00E676]">-${(changePreview.unusedCreditCents / 100).toFixed(2)}</dd></div>
+                <div className="flex justify-between"><dt className="text-white/50">Prorated charge</dt><dd className="text-white">${(changePreview.additionalChargeCents / 100).toFixed(2)}</dd></div>
+                <div className="flex justify-between border-t border-white/10 pt-2"><dt className="text-white/70 font-semibold">Net proration (next invoice)</dt><dd className="text-white font-semibold">${(changePreview.netProrationCents / 100).toFixed(2)}</dd></div>
+                <div className="flex justify-between"><dt className="text-white/50">Projected next invoice</dt><dd className="text-white">${(changePreview.nextInvoiceTotalCents / 100).toFixed(2)}</dd></div>
+              </dl>
+              <p className="text-white/40 text-[11px] mt-3">
+                The change takes effect immediately. The prorated difference is added to your next invoice (no charge is taken right now).
+              </p>
+              <div className="flex gap-2 mt-5">
+                <button
+                  onClick={() => setChangePreview(null)}
+                  disabled={changeConfirming}
+                  className="flex-1 py-2.5 rounded-xl text-sm font-semibold text-white/70 border border-white/15 hover:bg-white/5 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={confirmPlanChange}
+                  disabled={changeConfirming}
+                  className="flex-1 py-2.5 rounded-xl text-sm font-semibold text-[#040B14] bg-[#00E676] hover:scale-[1.02] disabled:opacity-50 flex items-center justify-center gap-2"
+                >
+                  {changeConfirming ? <Loader2 className="w-4 h-4 animate-spin" /> : "Confirm change"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Page heading */}
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="text-center mb-10">

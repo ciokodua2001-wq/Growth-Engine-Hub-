@@ -18,19 +18,25 @@ export class StripeService {
     successUrl: string,
     cancelUrl: string,
     metadata?: Record<string, string>,
+    idempotencyKey?: string,
   ) {
     const stripe = await getUncachableStripeClient();
-    return stripe.checkout.sessions.create({
-      customer: customerId,
-      payment_method_types: ["card"],
-      line_items: [{ price: priceId, quantity: 1 }],
-      mode: "subscription",
-      // Carried on both the session and the resulting subscription so the
-      // post-checkout verification and webhook can identify the intended plan.
-      ...(metadata ? { metadata, subscription_data: { metadata } } : {}),
-      success_url: successUrl,
-      cancel_url: cancelUrl,
-    });
+    return stripe.checkout.sessions.create(
+      {
+        customer: customerId,
+        payment_method_types: ["card"],
+        line_items: [{ price: priceId, quantity: 1 }],
+        mode: "subscription",
+        // Carried on both the session and the resulting subscription so the
+        // post-checkout verification and webhook can identify the intended plan.
+        ...(metadata ? { metadata, subscription_data: { metadata } } : {}),
+        success_url: successUrl,
+        cancel_url: cancelUrl,
+      },
+      // Repeated clicks / retries replay the same session instead of creating a
+      // second subscription.
+      idempotencyKey ? { idempotencyKey } : undefined,
+    );
   }
 
   async createPortalSession(customerId: string, returnUrl: string) {

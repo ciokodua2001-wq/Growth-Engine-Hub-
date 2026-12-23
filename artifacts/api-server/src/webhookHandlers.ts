@@ -63,11 +63,20 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
     current_period_start?: number;
     current_period_end?: number;
     cancel_at_period_end?: boolean;
-    items?: { data: Array<{ price: { product: string } }> };
+    items?: {
+      data: Array<{ price: { product: string }; current_period_start?: number; current_period_end?: number }>;
+    };
   };
 
   const customerId = typeof sub.customer === "string" ? sub.customer : sub.customer.id;
   if (!customerId) return;
+
+  // Newer Stripe API versions expose the billing period on the subscription
+  // ITEM; older ones (and fixtures) put it on the subscription. Support both.
+  const periodStartSec =
+    sub.current_period_start ?? sub.items?.data?.[0]?.current_period_start ?? null;
+  const periodEndSec =
+    sub.current_period_end ?? sub.items?.data?.[0]?.current_period_end ?? null;
 
   // Read prior state + apply the ordering guard BEFORE any mutation (including
   // cancellation), so an older event can never disable a newer subscription.
@@ -134,13 +143,13 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
       : null;
 
   // Never let an out-of-order/older webhook overwrite a newer billing period.
-  const incomingPeriod = sub.current_period_start ? new Date(sub.current_period_start * 1000) : null;
+  const incomingPeriod = periodStartSec ? new Date(periodStartSec * 1000) : null;
   const setFields: Record<string, unknown> = {
     subscriptionStatus:   status,
     stripeSubscriptionId: sub.id,
     subscriptionPastDueSince: pastDueSince,
     lastStripeEventAt: eventAt,
-    subscriptionPeriodEnd: sub.current_period_end ? new Date(sub.current_period_end * 1000) : null,
+    subscriptionPeriodEnd: periodEndSec ? new Date(periodEndSec * 1000) : null,
     cancelAtPeriodEnd: sub.cancel_at_period_end ?? false,
   };
   // Only touch the recorded plan when we have an authoritative plan from Stripe.
@@ -179,7 +188,7 @@ async function updateUserFromSubscriptionEvent(event: StripeEvent): Promise<void
         .from(usersTable)
         .where(eq(usersTable.stripeCustomerId, customerId));
       if (user?.id) {
-        await resetMonthlySecondsForUser(user.id, plan, sub.current_period_start ? new Date(sub.current_period_start * 1000) : undefined);
+        await resetMonthlySecondsForUser(user.id, plan, periodStartSec ? new Date(periodStartSec * 1000) : undefined);
         logger.info({ userId: user.id, plan }, "Monthly video seconds reset on subscription event");
       }
     } catch (err) {
