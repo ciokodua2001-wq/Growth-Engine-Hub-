@@ -46,8 +46,24 @@ export default function ProjectAds() {
   const locked = isTrialPlan(project?.plan, currentUser);
 
   const handleSubmit = async (_websiteUrl: string, instructions: string, locale: string) => {
-    await generateAds(projectId, { platform: selectedPlatform, count: 4, prompt: instructions || undefined,
-      targetLocale: locale || undefined }, { headers: { "Idempotency-Key": crypto.randomUUID() } });
+    if (!currentUser?.id) throw new Error("Wait for your account to load, then try again.");
+    const data = { platform: selectedPlatform, count: 4, prompt: instructions || undefined, targetLocale: locale || undefined };
+    // Persist only a fingerprint and operation ID, not customer instructions.
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(data)));
+    const fingerprint = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+    const slot = `pending-ads:${currentUser.id}:${projectId}:${fingerprint}`;
+    const operationId = sessionStorage.getItem(slot) ?? crypto.randomUUID();
+    sessionStorage.setItem(slot, operationId);
+    try {
+      await generateAds(projectId, data, { headers: { "Idempotency-Key": operationId } });
+      sessionStorage.removeItem(slot);
+    } catch (error) {
+      if (error instanceof Error && "data" in error &&
+          (error.data as { code?: string } | null)?.code === "AD_RESERVATION_RELEASED") {
+        sessionStorage.removeItem(slot);
+      }
+      throw error;
+    }
     void queryClient.invalidateQueries({ queryKey: getListAdsQueryKey(projectId) });
   };
 

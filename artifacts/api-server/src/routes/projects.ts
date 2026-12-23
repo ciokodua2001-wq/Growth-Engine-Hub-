@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, count, and, isNull, inArray } from "drizzle-orm";
+import { ne, eq, desc, count, and, isNull, inArray } from "drizzle-orm";
 import { db } from "@workspace/db";
 import {
   usersTable,
@@ -241,7 +241,7 @@ router.get("/projects/:id/dashboard", async (req, res): Promise<void> => {
   const [videosCountResult] = await db.select({ count: count() }).from(videosTable).where(eq(videosTable.projectId, projectId));
   const [campaignsCountResult] = await db.select({ count: count() }).from(campaignsTable).where(eq(campaignsTable.projectId, projectId));
   const [competitorsCountResult] = await db.select({ count: count() }).from(competitorsTable).where(eq(competitorsTable.projectId, projectId));
-  const [adsCountResult] = await db.select({ count: count() }).from(adCreativesTable).where(eq(adCreativesTable.projectId, projectId));
+  const [adsCountResult] = await db.select({ count: count() }).from(adCreativesTable).where(and(eq(adCreativesTable.projectId, projectId), ne(adCreativesTable.status, "quarantined_placeholder")));
   const [emailsCountResult] = await db.select({ count: count() }).from(emailCampaignsTable).where(eq(emailCampaignsTable.projectId, projectId));
   const [socialCountResult] = await db.select({ count: count() }).from(socialPostsTable).where(eq(socialPostsTable.projectId, projectId));
 

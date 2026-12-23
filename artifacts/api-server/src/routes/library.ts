@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { eq, desc } from "drizzle-orm";
+import { ne, and, eq, desc } from "drizzle-orm";
 import { db } from "@workspace/db";
 import {
   videosTable,
@@ -71,7 +71,7 @@ router.get("/projects/:id/library", async (req, res): Promise<void> => {
       db.select().from(contentTable).where(eq(contentTable.projectId, projectId)).orderBy(desc(contentTable.createdAt)),
       db.select().from(socialPostsTable).where(eq(socialPostsTable.projectId, projectId)).orderBy(desc(socialPostsTable.createdAt)),
       db.select().from(emailCampaignsTable).where(eq(emailCampaignsTable.projectId, projectId)).orderBy(desc(emailCampaignsTable.createdAt)),
-      db.select().from(adCreativesTable).where(eq(adCreativesTable.projectId, projectId)).orderBy(desc(adCreativesTable.createdAt)),
+      db.select().from(adCreativesTable).where(and(eq(adCreativesTable.projectId, projectId), ne(adCreativesTable.status, "quarantined_placeholder"))).orderBy(desc(adCreativesTable.createdAt)),
       db.select().from(assetsTable).where(eq(assetsTable.projectId, projectId)).orderBy(desc(assetsTable.createdAt)),
     ]);
 

@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, and, sql, inArray } from "drizzle-orm";
+import { ne, eq, desc, and, sql, inArray } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { campaignsTable, assetsTable, reportsTable, agentMessagesTable, activityTable, competitorsTable, socialPostsTable, emailCampaignsTable, adCreativesTable, videosTable, projectsTable, contentTable, connectedAdAccountsTable, adPlatformActionsTable, campaignReservationsTable } from "@workspace/db";
 import { consumeQuota, releaseQuota, getQuotaRemaining, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
@@ -366,7 +366,7 @@ router.get("/projects/:id/analytics", async (req, res): Promise<void> => {
 
         db.select({ count: sql<string>`COUNT(*)` }).from(contentTable).where(eq(contentTable.projectId, projectId)),
         db.select({ count: sql<string>`COUNT(*)` }).from(videosTable).where(eq(videosTable.projectId, projectId)),
-        db.select({ count: sql<string>`COUNT(*)` }).from(adCreativesTable).where(eq(adCreativesTable.projectId, projectId)),
+        db.select({ count: sql<string>`COUNT(*)` }).from(adCreativesTable).where(and(eq(adCreativesTable.projectId, projectId), ne(adCreativesTable.status, "quarantined_placeholder"))),
 
         db.select({ provider: connectedAdAccountsTable.provider })
           .from(connectedAdAccountsTable)

@@ -346,7 +346,7 @@ export interface ContentPieceResult {
 const CONTENT_TYPE_BRIEFS: Record<string, string> = {
   blog: "an engaging, informative blog post (800-1000 words) that addresses a key pain point or topic highly relevant to this business's target audience, using the business's brand voice - with a compelling intro, practical sections with markdown subheadings (##), and a clear CTA",
   whitepaper: "a concise executive whitepaper (600-800 words) that positions this business as a thought leader in its space - include an Executive Summary, 3-4 key insight sections with markdown subheadings (##), and strategic recommendations grounded in the business's market context",
-  "case-study": "a compelling case study (500-700 words) showing how this type of business helped a client solve a real problem - structured as ## The Challenge, ## The Solution, ## The Results, with specific plausible outcomes matching this business's value proposition",
+  "case-study": "a case study (500-700 words) based only on a documented customer engagement. Use ## The Challenge, ## The Solution, and ## The Results only with evidence. If the source lacks verified outcomes, clearly label the entire draft Illustrative Hypothetical and say what evidence is needed to publish a real case study",
   "landing-page": "high-converting landing page copy structured with: ## Headline (punchy H1), ## Value Proposition (subheadline), ## Key Benefits (3 bullet points), ## Social Proof (only if a verified testimonial was provided; otherwise omit), ## Features (3 key features), ## CTA - grounded in this business's ICP and UVP",
   "email-sequence": "a 3-email nurture sequence (200-250 words each) designed to move a lead from awareness to purchase for this business - each email includes ## Email 1/2/3, Subject:, Preview:, and Body: - all grounded in the business's brand voice and audience",
   "press-release": "a professional press release (400-500 words) announcing a significant milestone or launch for this business - include ## HEADLINE, dateline (city, date), lead paragraph (who/what/when/where/why), two supporting paragraphs, an attributed quote only if provided, and a boilerplate paragraph",
@@ -366,7 +366,7 @@ export async function generateContentPieces(
       "grounded in the real business context provided - never generic filler, never content about a fictional " +
       "or placeholder business. Every piece must name the actual business, reference its real products/services, " +
       "and speak directly to its target audience. Use the brand voice described. " +
-      "Do not invent data, citations, testimonials, or launch milestones. Escape all newlines and quotes inside JSON string values. " +
+      "Never invent testimonials, customer histories, results, revenue improvements, statistics, endorsements, certifications, citations or business achievements. Use only verified supporting material, and identify hypothetical examples explicitly. Escape all newlines and quotes inside JSON string values. " +
       "Score each piece honestly with integer scores 60-99. Respond with ONLY a single JSON object, no prose.",
     prompt: `${renderGroundingBlock(ctx)}
 ${opts.prompt ? `\nAdditional direction from the user: ${opts.prompt}\n` : ""}

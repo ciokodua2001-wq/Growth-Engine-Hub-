@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, and, isNull, inArray } from "drizzle-orm";
+import { eq, desc, and, isNull, inArray, ne } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { contentTable, socialPostsTable, emailCampaignsTable, adCreativesTable, activityTable, metaConnectionsTable, businessSourcesTable, projectsTable, campaignReservationsTable, usersTable } from "@workspace/db";
 import { consumeQuota, meetsMinPlan, getQuotaRemaining, releaseQuota, resolveSubscription, PLAN_LIMITS } from "../lib/planLimits.js";
@@ -1288,7 +1288,7 @@ router.delete("/projects/:id/emails/:emailId/schedule", requireActiveSubscriptio
 router.get("/projects/:id/ads", async (req, res): Promise<void> => {
   const params = ListAdsParams.safeParse(req.params);
   if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
-  const ads = await db.select().from(adCreativesTable).where(eq(adCreativesTable.projectId, params.data.id)).orderBy(desc(adCreativesTable.createdAt));
+  const ads = await db.select().from(adCreativesTable).where(and(eq(adCreativesTable.projectId, params.data.id), ne(adCreativesTable.status, "quarantined_placeholder"))).orderBy(desc(adCreativesTable.createdAt));
   res.json(ads.map(a => ({ ...a, createdAt: a.createdAt.toISOString() })));
 });
 
@@ -1342,7 +1342,7 @@ router.post("/projects/:id/ads", requireActiveSubscription, async (req, res): Pr
       ));
       res.json(rows.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)).map(a => ({ ...a, createdAt: a.createdAt.toISOString() })));
     } else {
-      res.status(409).json({ error: reservation.status === "reserved"
+      res.status(409).json({ code: reservation.status === "reserved" ? "AD_RESERVATION_PENDING" : "AD_RESERVATION_RELEASED", error: reservation.status === "reserved"
         ? "This ad request is still in progress."
         : "This ad request ended without saving drafts. Start a new generation to retry." });
     }
@@ -1369,10 +1369,16 @@ router.post("/projects/:id/ads", requireActiveSubscription, async (req, res): Pr
     });
   } catch (err) {
     req.log.error({ err, projectId, operationKey }, "Ad generation failed");
-    await releaseCampaignReservation(operationKey).catch(releaseError => {
+    const released = await releaseCampaignReservation(operationKey).then(async () => {
+      const [entry] = await db.select({ status: campaignReservationsTable.status }).from(campaignReservationsTable)
+        .where(eq(campaignReservationsTable.operationKey, operationKey));
+      return entry?.status === "released";
+    }).catch(releaseError => {
       req.log.error({ err: releaseError, operationKey }, "Ad quota release deferred to reservation recovery");
+      return false;
     });
-    res.status(502).json({ error: "Ads could not be generated or saved. No drafts were confirmed; please try again." });
+    res.status(502).json({ code: released ? "AD_RESERVATION_RELEASED" : "AD_RESULT_UNCONFIRMED",
+      error: "Ads could not be confirmed. Retry with the same details to check the result." });
     return;
   } finally {
     clearInterval(heartbeat);
