@@ -36,9 +36,11 @@ import {
   validateApprovedPrice,
   withdrawScheduledChange,
 } from "../lib/subscriptionManagement.js";
+import { reconcileAccountSubscription } from "../lib/subscriptionActivation.js";
 import {
   applyUpgradeEntitlementReconciliation,
   buildAdjustmentOperationId,
+  buildCapacityPreview,
   findAppliedAdjustment,
   recordAdjustmentLedger,
 } from "../lib/entitlementReconciliation.js";
@@ -184,13 +186,40 @@ router.post("/stripe/checkout", async (req, res) => {
       // Upgrade / downgrade handled by MODIFYING the existing subscription
       // (identity preserved). Return a transparent proration preview first.
       const preview = await previewPlanChange(stripe, customerId, existing, approved);
+      const direction = isUpgrade(currentPlan, approved.planSlug) ? "upgrade" : "downgrade";
+
+      // Before/after capacity for the confirmation modal (authoritative).
+      let capacity: Awaited<ReturnType<typeof buildCapacityPreview>> | null = null;
+      const spChk = subscriptionPeriod(existing);
+      if (spChk.start && spChk.end) {
+        try {
+          capacity = await buildCapacityPreview({
+            userId,
+            fromPlan: currentPlan ?? "starter",
+            toPlan: approved.planSlug,
+            periodStart: new Date(spChk.start * 1000),
+            periodEnd: new Date(spChk.end * 1000),
+            effectiveAt: new Date(preview.prorationDate * 1000),
+          });
+        } catch (err) {
+          logger.warn({ err, userId }, "Capacity preview computation failed - continuing without it");
+        }
+      }
+
       res.json({
         action: "change_plan",
+        direction,
         subscriptionId: existing.id,
         currentPlan,
         targetPlan: approved.planSlug,
         priceId: approved.priceId,
         preview,
+        capacity: capacity?.rows ?? [],
+        // Downgrades take effect at the end of the current paid period.
+        effectiveAt:
+          direction === "downgrade" && spChk.end
+            ? new Date(spChk.end * 1000).toISOString()
+            : null,
       });
       return;
     }
@@ -404,11 +433,29 @@ router.get("/stripe/subscription", async (req, res) => {
       return;
     }
 
-    const subscription = user.stripeSubscriptionId
-      ? await stripeStorage.getSubscription(user.stripeSubscriptionId)
+    // ?reconcile=1 -> reconcile against Stripe before answering (bounded
+    // polling after a payment-dependent change or a delayed webhook).
+    if (String(req.query.reconcile ?? "") === "1") {
+      try {
+        const stripe = getUncachableStripeClient();
+        await reconcileAccountSubscription(stripe, userId);
+      } catch (err) {
+        logger.warn({ err, userId }, "GET /stripe/subscription reconcile failed (non-fatal)");
+      }
+    }
+
+    const fresh = await stripeStorage.getUser(userId);
+    const subscription = fresh?.stripeSubscriptionId
+      ? await stripeStorage.getSubscription(fresh.stripeSubscriptionId)
       : null;
 
-    res.json({ plan: user.plan, status: user.subscriptionStatus, subscription });
+    res.json({
+      plan: fresh?.plan,
+      status: fresh?.subscriptionStatus,
+      subscription,
+      periodEnd: fresh?.subscriptionPeriodEnd ?? null,
+      cancelAtPeriodEnd: fresh?.cancelAtPeriodEnd ?? false,
+    });
   } catch (err) {
     logger.error({ err }, "GET /stripe/subscription failed");
     res.status(500).json({ error: "Failed to get subscription" });

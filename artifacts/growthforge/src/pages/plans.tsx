@@ -229,6 +229,18 @@ function PlanCard({
   );
 }
 
+type CapacityRow = {
+  feature: string;
+  label: string;
+  unit: string;
+  beforeRemaining: number | null;
+  afterRemaining: number | null;
+};
+
+const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+const fmtDate = (ms: number | null | undefined) =>
+  ms ? new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "\u2014";
+
 export default function PlansPage() {
   const [, setLocation] = useLocation();
   const search = useSearch();
@@ -248,17 +260,26 @@ export default function PlansPage() {
   const [changePreview, setChangePreview] = useState<{
     planName: string;
     priceId: string;
+    direction: "upgrade" | "downgrade";
     currentPlan: string | null;
     targetPlan: string;
     unusedCreditCents: number;
     additionalChargeCents: number;
     netProrationCents: number;
+    dueTodayCents: number;
     nextInvoiceTotalCents: number;
     newRecurringCents: number;
+    currentRecurringCents: number;
     prorationDate: number;
     currency: string;
+    remainingDays: number;
+    remainingFraction: number;
+    periodEnd: number | null;
+    effectiveAt: string | null;
+    capacity: CapacityRow[];
   } | null>(null);
   const [changeConfirming, setChangeConfirming] = useState(false);
+  const [changePending, setChangePending] = useState<string | null>(null);
   const [planChangeMsg, setPlanChangeMsg] = useState<string | null>(null);
 
   const checkoutParams = new URLSearchParams(search);
@@ -366,31 +387,47 @@ export default function PlansPage() {
         plan?: string;
         currentPlan?: string | null;
         targetPlan?: string;
+        direction?: string;
+        effectiveAt?: string | null;
+        capacity?: CapacityRow[];
         preview?: {
           unusedCreditCents: number;
           additionalChargeCents: number;
           netProrationCents: number;
+          dueTodayCents?: number;
           nextInvoiceTotalCents: number;
           newRecurringCents: number;
+          currentRecurringCents?: number;
           prorationDate: number;
           currency: string;
+          remainingDays?: number;
+          remainingFraction?: number;
+          periodEnd?: number | null;
         };
       };
       if (data.action === "change_plan" && data.preview) {
         // Existing live subscription: NEVER a second subscription. Show the
-        // proration preview and require explicit confirmation.
+        // server-computed proration preview and require explicit confirmation.
         setChangePreview({
           planName,
           priceId,
+          direction: (data.direction as "upgrade" | "downgrade") ?? "upgrade",
           currentPlan: data.currentPlan ?? null,
           targetPlan: data.targetPlan ?? planName,
           unusedCreditCents: data.preview.unusedCreditCents,
           additionalChargeCents: data.preview.additionalChargeCents,
           netProrationCents: data.preview.netProrationCents,
+          dueTodayCents: data.preview.dueTodayCents ?? data.preview.netProrationCents,
           nextInvoiceTotalCents: data.preview.nextInvoiceTotalCents,
           newRecurringCents: data.preview.newRecurringCents,
+          currentRecurringCents: data.preview.currentRecurringCents ?? 0,
           prorationDate: data.preview.prorationDate,
           currency: data.preview.currency ?? "usd",
+          remainingDays: data.preview.remainingDays ?? 0,
+          remainingFraction: data.preview.remainingFraction ?? 0,
+          periodEnd: data.preview.periodEnd ?? null,
+          effectiveAt: (data.effectiveAt as string | null) ?? null,
+          capacity: (data.capacity ?? []) as CapacityRow[],
         });
       } else if (data.action === "already_subscribed") {
         setPlanChangeMsg(`You're already on the ${data.plan ?? planName} plan.`);
@@ -407,8 +444,9 @@ export default function PlansPage() {
   }
 
   async function confirmPlanChange() {
-    if (!changePreview) return;
+    if (!changePreview || changeConfirming) return;
     setChangeConfirming(true);
+    setChangePending(null);
     try {
       const res = await fetch("/api/stripe/subscription/change", {
         method: "POST",
@@ -416,21 +454,82 @@ export default function PlansPage() {
         body: JSON.stringify({
           priceId: changePreview.priceId,
           prorationDate: changePreview.prorationDate,
+          expectedAmountCents:
+            changePreview.direction === "upgrade" ? changePreview.dueTodayCents : undefined,
         }),
       });
-      const data = (await res.json()) as { ok?: boolean; plan?: string; error?: string };
-      if (data.ok) {
-        setPlanChangeMsg(
-          `Your subscription is now on the ${data.plan ?? changePreview.targetPlan} plan. The prorated difference will appear on your next invoice.`,
+      const data = (await res.json()) as {
+        ok?: boolean;
+        plan?: string;
+        targetPlan?: string;
+        error?: string;
+        code?: string;
+        message?: string;
+        pending?: boolean;
+        requiresAction?: boolean;
+        scheduled?: boolean;
+        effectiveAt?: string | null;
+        dueTodayCents?: number;
+        preview?: { dueTodayCents?: number; prorationDate?: number };
+        allowanceSummary?: unknown;
+      };
+
+      if (data.code === "preview_changed" && data.preview) {
+        // The amount moved (time passed) - show the fresh authoritative figures.
+        setChangePreview({
+          ...changePreview,
+          dueTodayCents: data.preview.dueTodayCents ?? changePreview.dueTodayCents,
+          prorationDate: data.preview.prorationDate ?? changePreview.prorationDate,
+        });
+        setChangePending("The upgrade amount has been refreshed. Please confirm the updated total.");
+      } else if (data.ok) {
+        if (data.scheduled) {
+          const when = data.effectiveAt ? fmtDate(new Date(data.effectiveAt).getTime()) : "the end of your billing period";
+          setPlanChangeMsg(
+            `Your plan change to ${data.targetPlan ?? changePreview.targetPlan} is scheduled for ${when}. You keep ${changePreview.currentPlan ?? "your current"} access until then.`,
+          );
+        } else {
+          setPlanChangeMsg(
+            `Your subscription is now on the ${data.plan ?? changePreview.targetPlan} plan. ${usd(data.dueTodayCents ?? changePreview.dueTodayCents)} was charged today and your new features are active now.`,
+          );
+        }
+        setChangePreview(null);
+        // Server already reconciled entitlement - refresh every cached query so
+        // every screen (Studio, white-label, wallet, usage) agrees immediately.
+        await queryClient.invalidateQueries();
+      } else if (data.code === "payment_required" || data.pending) {
+        setChangePending(
+          data.message ??
+            "We're confirming your subscription. Your new features will unlock automatically once payment is confirmed.",
         );
         setChangePreview(null);
-        // Server already reconciled entitlement; refresh cached queries.
-        await queryClient.invalidateQueries();
+        // Bounded polling: the server reconciles from Stripe on each poll.
+        let attempts = 0;
+        const poll = async () => {
+          attempts += 1;
+          try {
+            const me = await fetch("/api/stripe/subscription?reconcile=1").then((r) => r.json()) as {
+              plan?: string;
+            };
+            if (me.plan === changePreview.targetPlan) {
+              setPlanChangeMsg(`Payment confirmed - your ${changePreview.targetPlan} features are now active.`);
+              setChangePending(null);
+              await queryClient.invalidateQueries();
+              return;
+            }
+          } catch { /* keep polling */ }
+          if (attempts < 10) window.setTimeout(() => { void poll(); }, 3000);
+        };
+        window.setTimeout(() => { void poll(); }, 3000);
       } else {
-        alert(data.error ?? "Could not change plan. Please try again.");
+        setChangePending(data.error ?? "Could not change plan. Please try again.");
+        if (data.code === "payment_failed") {
+          // Existing plan preserved - refresh so the UI reflects reality.
+          await queryClient.invalidateQueries();
+        }
       }
     } catch {
-      alert("Network error. Please try again.");
+      setChangePending("Network error. Please try again - you have not been charged.");
     }
     setChangeConfirming(false);
   }
@@ -553,29 +652,91 @@ export default function PlansPage() {
 
         {/* Proration confirmation before an in-place plan change */}
         {changePreview && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-            <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0B1220] p-6">
-              <h2 className="text-lg font-bold text-white mb-1">
-                Change plan to {changePreview.planName}
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 overflow-y-auto">
+            <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#0B1220] p-6 my-8">
+              <h2 className="text-xl font-black text-white mb-1">
+                {changePreview.direction === "downgrade"
+                  ? `Switch to ${changePreview.planName}`
+                  : `Upgrade to ${changePreview.planName}`}
               </h2>
               <p className="text-white/50 text-xs mb-4">
-                Your existing subscription is modified in place - you keep the same subscription and are not charged a second one.
+                {changePreview.direction === "downgrade"
+                  ? "Your downgrade takes effect at the end of your current paid billing period. You keep your current plan until then."
+                  : "Unlock advanced marketing tools, increased production capacity and white-label reporting."}
               </p>
-              <dl className="space-y-2 text-sm">
-                <div className="flex justify-between"><dt className="text-white/50">Current plan</dt><dd className="text-white">{changePreview.currentPlan ?? "-"}</dd></div>
-                <div className="flex justify-between"><dt className="text-white/50">New plan</dt><dd className="text-white">{changePreview.targetPlan}</dd></div>
-                <div className="flex justify-between"><dt className="text-white/50">New monthly price</dt><dd className="text-white">${(changePreview.newRecurringCents / 100).toFixed(2)}</dd></div>
-                <div className="flex justify-between"><dt className="text-white/50">Credit for unused time</dt><dd className="text-[#00E676]">-${(changePreview.unusedCreditCents / 100).toFixed(2)}</dd></div>
-                <div className="flex justify-between"><dt className="text-white/50">Prorated charge</dt><dd className="text-white">${(changePreview.additionalChargeCents / 100).toFixed(2)}</dd></div>
-                <div className="flex justify-between border-t border-white/10 pt-2"><dt className="text-white/70 font-semibold">Net proration (next invoice)</dt><dd className="text-white font-semibold">${(changePreview.netProrationCents / 100).toFixed(2)}</dd></div>
-                <div className="flex justify-between"><dt className="text-white/50">Projected next invoice</dt><dd className="text-white">${(changePreview.nextInvoiceTotalCents / 100).toFixed(2)}</dd></div>
-              </dl>
-              <p className="text-white/40 text-[11px] mt-3">
-                The change takes effect immediately. The prorated difference is added to your next invoice (no charge is taken right now).
+
+              {changePreview.direction === "upgrade" ? (
+                <>
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-white/35 mb-2">
+                    Subscription adjustment
+                  </p>
+                  <dl className="space-y-2 text-sm">
+                    <div className="flex justify-between"><dt className="text-white/50">Current plan</dt><dd className="text-white capitalize">{changePreview.currentPlan ?? "\u2014"}</dd></div>
+                    <div className="flex justify-between"><dt className="text-white/50">New plan</dt><dd className="text-white capitalize">{changePreview.targetPlan}</dd></div>
+                    <div className="flex justify-between"><dt className="text-white/50">New monthly price</dt><dd className="text-white">{usd(changePreview.newRecurringCents)}</dd></div>
+                    <div className="flex justify-between"><dt className="text-white/50">Remaining billing period</dt><dd className="text-white">{changePreview.remainingDays} day{changePreview.remainingDays === 1 ? "" : "s"}</dd></div>
+                    <div className="flex justify-between"><dt className="text-white/50">Unused {changePreview.currentPlan ?? "current plan"} credit</dt><dd className="text-[#00E676]">-{usd(changePreview.unusedCreditCents)}</dd></div>
+                    <div className="flex justify-between"><dt className="text-white/50">{changePreview.targetPlan} for remaining period</dt><dd className="text-white">{usd(changePreview.additionalChargeCents)}</dd></div>
+                    <div className="flex justify-between border-t border-white/10 pt-2"><dt className="text-white font-bold">Due today</dt><dd className="text-[#00E676] font-black">{usd(changePreview.dueTodayCents)}</dd></div>
+                    <div className="flex justify-between"><dt className="text-white/50">Next renewal</dt><dd className="text-white">{fmtDate(changePreview.periodEnd ? changePreview.periodEnd * 1000 : null)}</dd></div>
+                    <div className="flex justify-between"><dt className="text-white/50">Regular monthly price from renewal</dt><dd className="text-white">{usd(changePreview.nextInvoiceTotalCents)}</dd></div>
+                  </dl>
+                </>
+              ) : (
+                <dl className="space-y-2 text-sm">
+                  <div className="flex justify-between"><dt className="text-white/50">Current plan</dt><dd className="text-white capitalize">{changePreview.currentPlan ?? "\u2014"}</dd></div>
+                  <div className="flex justify-between"><dt className="text-white/50">New plan</dt><dd className="text-white capitalize">{changePreview.targetPlan}</dd></div>
+                  <div className="flex justify-between"><dt className="text-white/50">Effective date</dt><dd className="text-white">{fmtDate(changePreview.periodEnd ? changePreview.periodEnd * 1000 : null)}</dd></div>
+                  <div className="flex justify-between"><dt className="text-white/50">New monthly price from then</dt><dd className="text-white">{usd(changePreview.newRecurringCents)}</dd></div>
+                  <div className="flex justify-between border-t border-white/10 pt-2"><dt className="text-white font-bold">Due today</dt><dd className="text-[#00E676] font-black">$0.00</dd></div>
+                </dl>
+              )}
+
+              {changePreview.direction === "upgrade" && changePreview.capacity.length > 0 && (
+                <div className="mt-5">
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-white/35 mb-2">
+                    Your updated production capacity
+                  </p>
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-[11px] text-white/40">
+                        <th className="text-left font-medium pb-1">Feature</th>
+                        <th className="text-right font-medium pb-1">Available now</th>
+                        <th className="text-right font-medium pb-1">After upgrade</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {changePreview.capacity.map((row) => (
+                        <tr key={row.feature} className="border-t border-white/5">
+                          <td className="py-1.5 text-white/60">{row.label}</td>
+                          <td className="py-1.5 text-right text-white/50">
+                            {row.beforeRemaining === null ? "Unlimited" : row.beforeRemaining.toLocaleString()}
+                          </td>
+                          <td className="py-1.5 text-right text-[#00E676] font-semibold">
+                            {row.afterRemaining === null ? "Unlimited" : row.afterRemaining.toLocaleString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <p className="text-white/40 text-[11px] mt-4 leading-relaxed">
+                {changePreview.direction === "downgrade"
+                  ? "Your current plan and allowances stay in place until the effective date. No refund is issued for the current period. Purchased video time and blueprints are never affected."
+                  : "Your new features unlock as soon as payment is confirmed. Your remaining monthly allowances increase based on the time left in your billing period. Your purchased credits are protected, and your full new monthly allowances begin at your next successful renewal."}
               </p>
+
+              {changePending && (
+                <p className="mt-3 text-xs text-amber-300/90 rounded-lg border border-amber-400/25 bg-amber-500/10 px-3 py-2">
+                  {changePending}
+                </p>
+              )}
+
               <div className="flex gap-2 mt-5">
                 <button
-                  onClick={() => setChangePreview(null)}
+                  onClick={() => { setChangePreview(null); setChangePending(null); }}
                   disabled={changeConfirming}
                   className="flex-1 py-2.5 rounded-xl text-sm font-semibold text-white/70 border border-white/15 hover:bg-white/5 disabled:opacity-50"
                 >
@@ -584,9 +745,15 @@ export default function PlansPage() {
                 <button
                   onClick={confirmPlanChange}
                   disabled={changeConfirming}
-                  className="flex-1 py-2.5 rounded-xl text-sm font-semibold text-[#040B14] bg-[#00E676] hover:scale-[1.02] disabled:opacity-50 flex items-center justify-center gap-2"
+                  className="flex-1 py-2.5 rounded-xl text-sm font-bold text-[#040B14] bg-[#00E676] hover:scale-[1.02] disabled:opacity-50 flex items-center justify-center gap-2"
                 >
-                  {changeConfirming ? <Loader2 className="w-4 h-4 animate-spin" /> : "Confirm change"}
+                  {changeConfirming ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : changePreview.direction === "downgrade" ? (
+                    "Schedule Downgrade"
+                  ) : (
+                    `Confirm Upgrade \u2014 ${usd(changePreview.dueTodayCents)}`
+                  )}
                 </button>
               </div>
             </div>

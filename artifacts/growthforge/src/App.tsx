@@ -78,7 +78,12 @@ const queryClient = new QueryClient({
         return failureCount < 1;
       },
       retryDelay: (attemptIndex) => Math.min(500 * 2 ** attemptIndex, 2000),
-      refetchOnWindowFocus: false,
+      // Entitlement-critical views (project plan, usage, wallet, billing) must
+      // never keep showing a stale Trial state after a subscription activates.
+      // Refetching on focus means returning from a Stripe Checkout tab updates
+      // Commercial Video Studio, white-label settings and usage immediately.
+      refetchOnWindowFocus: true,
+      staleTime: 0,
     },
   },
 });

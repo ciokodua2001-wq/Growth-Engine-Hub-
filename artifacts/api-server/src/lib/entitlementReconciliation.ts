@@ -34,6 +34,7 @@ import { logger } from "./logger.js";
 export const VIDEO_SECONDS_FEATURE = "video_seconds";
 
 import type { AllowanceEntry, AllowanceMap } from "./periodEntitlements.js";
+import { getPeriodEntitlement } from "./periodEntitlements.js";
 export type { AllowanceEntry, AllowanceMap };
 
 /** Full monthly allowance for a feature on a plan (including video seconds). */
@@ -467,4 +468,74 @@ export async function findAppliedAdjustment(
   if (!row) return null;
   if (row.status !== "applied") return null;
   return row;
+}
+
+/** Features shown in the customer-facing "your updated production capacity" table. */
+const CAPACITY_ROWS: Array<{ feature: string; label: string; unit: string; includePurchased?: boolean }> = [
+  { feature: VIDEO_SECONDS_FEATURE, label: "Video time", unit: "seconds", includePurchased: true },
+  { feature: "video_blueprints", label: "AI blueprints", unit: "blueprints", includePurchased: true },
+  { feature: "social_posts", label: "Social posts", unit: "posts" },
+  { feature: "email_campaigns", label: "Email campaigns", unit: "campaigns" },
+  { feature: "image_generation", label: "AI images", unit: "images" },
+  { feature: "agent_messages", label: "Forge AI messages", unit: "messages" },
+];
+
+export interface CapacityPreviewRow {
+  feature: string;
+  label: string;
+  unit: string;
+  beforeRemaining: number | null;
+  afterRemaining: number | null;
+}
+
+/**
+ * Before/after remaining capacity for the upgrade confirmation modal.
+ * `null` means unlimited. Purchased capacity is included where applicable and
+ * is identical before and after (it is never reclassified or reduced).
+ */
+export async function buildCapacityPreview(params: {
+  userId: string;
+  fromPlan: string;
+  toPlan: string;
+  periodStart: Date;
+  periodEnd: Date;
+  effectiveAt: Date;
+}): Promise<{ rows: CapacityPreviewRow[]; fraction: number }> {
+  const { userId, fromPlan, toPlan, periodStart, periodEnd, effectiveAt } = params;
+  const fraction = computeRemainingFraction(periodStart, periodEnd, effectiveAt);
+  const { previousFull, newFull } = await fullAllowanceMaps(fromPlan, toPlan);
+  const existing = await getPeriodEntitlement(userId, periodStart);
+  const computed = computeProratedAllowances({
+    fromPlan,
+    toPlan,
+    fraction,
+    previousFull,
+    newFull,
+    existing: existing && existing.plan === fromPlan ? existing.allowances : null,
+  });
+  const { consumed, purchased } = await snapshotConsumption(userId, periodStart);
+
+  const rows: CapacityPreviewRow[] = CAPACITY_ROWS.map((row) => {
+    const beforeEntry = existing?.allowances?.[row.feature];
+    const beforeLimitRaw = beforeEntry
+      ? beforeEntry.adjusted
+      : (previousFull[row.feature] ?? null);
+    const afterLimitRaw = computed.allowances[row.feature]?.adjusted ?? null;
+
+    const extra = row.includePurchased ? (purchased[row.feature] ?? 0) : 0;
+    const used = consumed[row.feature] ?? 0;
+
+    const remaining = (limit: number | null) =>
+      limit === null ? null : Math.max(0, Math.floor(limit) - used) + extra;
+
+    return {
+      feature: row.feature,
+      label: row.label,
+      unit: row.unit,
+      beforeRemaining: remaining(beforeLimitRaw),
+      afterRemaining: remaining(afterLimitRaw),
+    };
+  });
+
+  return { rows, fraction };
 }

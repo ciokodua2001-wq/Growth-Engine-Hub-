@@ -50,6 +50,52 @@ export const DEFAULT_SUPPORT_KNOWLEDGE = `# GrowthForge Help Centre
 ## Billing, cancellation and refunds
 - Subscriptions can be upgraded or cancelled in Settings.
 - Cancellation stops future billing; access continues until the end of the paid period.
+
+## Upgrading mid-cycle (how the charge is worked out)
+- When you upgrade, your existing subscription is changed - you never end up with a
+  second subscription or a second monthly charge.
+- You are credited for the unused time on your current plan and charged only for
+  the remaining part of the new plan. If half of your billing period is left, you
+  pay about half the price difference today.
+- The amount due today is calculated by our payment provider from your real
+  billing dates and shown in full before you confirm. Nothing is charged until you
+  press Confirm Upgrade.
+- Your new plan's FEATURES (Commercial Video Studio, white-label reports, advanced
+  analytics, more storage and seats) unlock immediately once payment is confirmed.
+- Your monthly INCLUDED allowances increase in proportion to the time left in the
+  billing period, so you get the extra capacity you paid for without receiving a
+  whole extra month's allowance for a part-month payment.
+- Your full new monthly allowances begin at your next regular renewal, and the
+  regular monthly price applies from that renewal.
+- Upgrading several times in the same period adds each increment on top of the
+  last - your remaining allowances are never reset or reduced by an upgrade.
+- Capacity-based limits such as storage, active projects, brands, connected
+  accounts and team seats switch to the new plan's limit immediately.
+
+## Purchased video time and blueprints
+- Video time and AI blueprints you bought (Quick Boost, Starter Boost, Creator
+  Pack, Business Pack, Agency Pack) are completely separate from your plan.
+- Upgrading, downgrading or cancelling never deletes, reduces or reclassifies
+  purchased credits. They stay in your wallet and carry forward.
+- Included monthly capacity is always used before purchased capacity.
+
+## Downgrades
+- A downgrade takes effect at the end of your current paid billing period. You
+  keep your current plan and its allowances until then, and there is no mid-period
+  refund.
+- You can withdraw a scheduled downgrade before it takes effect.
+- If you are over the lower plan's limits when the downgrade takes effect, nothing
+  is deleted - you keep your files, projects and content. You simply cannot add
+  more until you are back within the limit.
+
+## Failed and pending payments
+- If an upgrade payment is declined, nothing changes: you are not charged and you
+  keep your current plan.
+- If your bank asks for extra verification (for example 3D Secure), your new
+  features unlock automatically once the payment completes. You may see
+  "We're confirming your subscription" in the meantime.
+- A failed renewal does not grant a free month of allowances; your plan follows the
+  standard payment grace period.
 - Refund requests are reviewed by a human - open a ticket to request one.
 
 ## Personal onboarding
