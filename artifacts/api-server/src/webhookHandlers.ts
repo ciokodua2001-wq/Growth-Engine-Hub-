@@ -387,7 +387,15 @@ async function handleInvoicePaid(event: StripeEvent): Promise<void> {
     );
   } catch (err) {
     if (err instanceof RetryableWebhookError) throw err;
-    logger.error({ err, invoiceId }, "Stripe: renewal replenishment failed (worker will recover)");
+    // A transient Stripe retrieval, database lookup or entitlement-resolution
+    // failure may occur BEFORE any durable recovery obligation exists. The
+    // customer has paid: acknowledging this as success would lose the
+    // obligation, so it must surface as a retryable failure and be redelivered.
+    logger.error(
+      { err, invoiceId },
+      "Stripe: renewal replenishment failed before a durable obligation existed - returning retryable failure",
+    );
+    throw new RetryableWebhookError("renewal_processing_failed_before_durable_intent", { invoiceId });
   }
 }
 
