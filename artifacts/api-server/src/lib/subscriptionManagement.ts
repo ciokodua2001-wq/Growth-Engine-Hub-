@@ -126,10 +126,41 @@ export async function listLiveSubscriptions(
     customer: customerId,
     status: "all",
     limit: 100,
-    expand: ["data.items.data.price.product"],
   });
   const live = new Set<string>(LIVE_SUBSCRIPTION_STATUSES as readonly string[]);
   return page.data.filter((s) => live.has(s.status));
+}
+
+/** The price id of a subscription's first item (price may be an object or id). */
+export function subscriptionPriceId(sub: Stripe.Subscription): string | null {
+  const p = sub.items?.data?.[0]?.price as unknown;
+  if (!p) return null;
+  if (typeof p === "string") return p;
+  return (p as { id?: string }).id ?? null;
+}
+
+/**
+ * Ensure the subscription's first item price has its `product` expanded so
+ * `metadata.plan` is readable. Stripe caps `expand` at 4 levels, so we can't
+ * expand `data.items.data.price.product` on a list — instead retrieve the price
+ * with `product` expanded (1 level) and splice it back in.
+ */
+export async function hydrateSubscription(
+  stripe: Stripe,
+  sub: Stripe.Subscription,
+): Promise<Stripe.Subscription> {
+  const priceObj = sub.items?.data?.[0]?.price as unknown;
+  if (priceObj && typeof priceObj === "object") {
+    const product = (priceObj as { product?: unknown }).product;
+    if (product && typeof product === "object") return sub; // already hydrated
+  }
+  const priceId = subscriptionPriceId(sub);
+  if (!priceId) return sub;
+  const fullPrice = await stripe.prices.retrieve(priceId, { expand: ["product"] });
+  const items = sub.items;
+  if (!items?.data?.length) return sub;
+  const data = items.data.map((it, i) => (i === 0 ? { ...it, price: fullPrice } : it));
+  return { ...sub, items: { ...items, data } } as Stripe.Subscription;
 }
 
 /** Pick the canonical live subscription (prefer the one already recorded on the account). */

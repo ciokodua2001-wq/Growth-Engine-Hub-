@@ -24,6 +24,7 @@ import {
   previewPlanChange,
   applySubscriptionPlanChange,
   syncUserEntitlementFromSubscription,
+  hydrateSubscription,
   getPendingCheckout,
   savePendingCheckout,
   clearPendingCheckout,
@@ -153,7 +154,8 @@ router.post("/stripe/checkout", async (req, res) => {
 
     // Never create a SECOND subscription for the same billing account.
     const live = await listLiveSubscriptions(stripe, customerId);
-    const existing = pickCanonicalSubscription(live, user.stripeSubscriptionId);
+    const existingRaw = pickCanonicalSubscription(live, user.stripeSubscriptionId);
+    const existing = existingRaw ? await hydrateSubscription(stripe, existingRaw) : null;
 
     if (existing) {
       await clearPendingCheckout(userId);
@@ -495,7 +497,8 @@ router.post("/stripe/subscription/change", async (req, res) => {
     const customerId = await stripeService.findOrCreateCustomer(userId, email);
 
     const live = await listLiveSubscriptions(stripe, customerId);
-    const existing = pickCanonicalSubscription(live, user.stripeSubscriptionId);
+    const existingRaw = pickCanonicalSubscription(live, user.stripeSubscriptionId);
+    const existing = existingRaw ? await hydrateSubscription(stripe, existingRaw) : null;
     if (!existing) {
       res.status(409).json({
         error: "There is no active subscription to change. Start a new subscription instead.",
