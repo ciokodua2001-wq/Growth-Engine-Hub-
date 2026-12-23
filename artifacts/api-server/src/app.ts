@@ -106,6 +106,15 @@ app.post(
       await WebhookHandlers.processWebhook(req.body as Buffer, signature);
       res.status(200).json({ received: true });
     } catch (err: unknown) {
+      // Retryable: the event was authenticated but could not be applied or
+      // durably recorded (e.g. database unavailable). Answer 503 so Stripe
+      // redelivers instead of dropping the financial obligation.
+      const name = (err as { name?: string } | null)?.name;
+      if (name === "RetryableWebhookError") {
+        logger.warn({ err }, "Stripe webhook retryable failure - returning 503 for redelivery");
+        res.status(503).json({ error: "Temporary processing failure, retry" });
+        return;
+      }
       logger.error({ err }, "Stripe webhook processing failed");
       res.status(400).json({ error: "Webhook processing error" });
     }

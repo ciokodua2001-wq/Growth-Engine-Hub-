@@ -613,6 +613,11 @@ export class WebhookHandlers {
         }
       }
     } catch (err) {
+      // A verified financial event that could NEITHER be applied NOR durably
+      // recorded must NOT be acknowledged: propagate so the HTTP layer returns
+      // a retryable 503 and Stripe redelivers. Stripe schema sync succeeding
+      // must never suppress application-level recovery.
+      if (err instanceof RetryableWebhookError) throw err;
       logger.warn({ err }, "Stripe webhook: user-sync parse failed (stripe schema sync succeeded)");
     }
   }
