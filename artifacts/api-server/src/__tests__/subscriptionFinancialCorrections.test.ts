@@ -330,6 +330,8 @@ describe("exactly-once application + durable recovery", () => {
     expect(row.status).toBe("executing");
 
     let chargeCalls = 0;
+    // Recovery must pass the SAME strict invoice correlation as settlement, so
+    // the fake Stripe supplies full invoice evidence.
     const fakeStripe = {
       subscriptions: {
         retrieve: async () => ({
@@ -341,7 +343,31 @@ describe("exactly-once application + durable recovery", () => {
         }),
         update: async () => { chargeCalls += 1; return {}; },
       },
-      invoices: { createPreview: async () => { chargeCalls += 1; return {}; } },
+      invoices: {
+        createPreview: async () => { chargeCalls += 1; return {}; },
+        retrieve: async () => ({
+          id: `in_rec_${SUITE}`,
+          status: "paid",
+          paid: true,
+          customer: `cus_b_${SUITE}`,
+          subscription: `sub_b_${SUITE}`,
+          currency: "usd",
+          billing_reason: "subscription_update",
+          amount_paid: 10500,
+          lines: {
+            data: [
+              {
+                period: {
+                  start: Math.floor(PERIOD_START.getTime() / 1000),
+                  end: Math.floor(PERIOD_END.getTime() / 1000),
+                },
+                price: { id: "price_growth" },
+                proration: true,
+              },
+            ],
+          },
+        }),
+      },
     } as never;
 
     const outcome = await recoverAdjustment(row, fakeStripe);

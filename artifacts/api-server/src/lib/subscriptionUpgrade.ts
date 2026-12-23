@@ -544,30 +544,34 @@ export async function recoverAdjustment(
   const invoiceObj = latestInvoice && typeof latestInvoice === "object" ? (latestInvoice as { id?: string }) : null;
   const invoiceMatches = !!invoiceObj?.id && (!row.stripeInvoiceId || invoiceObj.id === row.stripeInvoiceId);
 
-  // Payment authority: the invoice we created must be settled AND Stripe must
-  // show the subscription on the destination price.
-  if (invoiceIsSettled(latestInvoice) && invoiceMatches && subscriptionNowOnPrice(sub, row.toPriceId)) {
-    await db
-      .update(subscriptionAdjustmentsTable)
-      .set({
-        paymentConfirmedAt: row.paymentConfirmedAt ?? new Date(),
-        stripeInvoiceId: invoiceObj?.id ?? row.stripeInvoiceId,
-        amountCharged: (latestInvoice as { amount_paid?: number }).amount_paid ?? row.amountCharged,
-        status: "paid_unreconciled",
-        attempts,
-        lastAttemptAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(subscriptionAdjustmentsTable.id, row.id));
-
+  // Payment authority: delegate to the SAME strict correlation used by the
+  // webhook path. There is no weaker recovery-only check: an unrelated latest
+  // invoice can never fulfil a pending adjustment, and a missing stored invoice
+  // id is recovered only when the invoice independently proves itself.
+  if (invoiceIsSettled(latestInvoice) && invoiceObj?.id) {
     try {
-      const res = await applyAdjustmentEntitlements(row.operationId);
-      logger.info({ operationId: row.operationId, userId: row.userId }, "Recovery: paid adjustment applied");
-      return { outcome: "applied", alreadyApplied: res.alreadyApplied };
+      const settled = await settlePaidAdjustment({
+        stripe,
+        invoiceId: invoiceObj.id,
+        subscriptionId: row.stripeSubscriptionId,
+      });
+      if (settled.found && settled.applied) {
+        logger.info({ operationId: row.operationId, userId: row.userId }, "Recovery: paid adjustment applied via strict correlation");
+        return { outcome: "applied", alreadyApplied: settled.alreadyApplied };
+      }
+      if (settled.found && !settled.applied) {
+        const wait = backoffMs(attempts);
+        await stamp({ nextAttemptAt: new Date(Date.now() + wait), reconciliationStatus: "pending" });
+        return { outcome: "still_pending", nextAttemptAt: new Date(Date.now() + wait) };
+      }
+      logger.warn(
+        { operationId: row.operationId, invoiceId: invoiceObj.id, reason: settled.reason },
+        "Recovery: latest invoice does not correlate with this adjustment - not applying",
+      );
     } catch (err) {
       const wait = backoffMs(attempts);
       await stamp({ nextAttemptAt: new Date(Date.now() + wait), reconciliationStatus: "pending", failureReason: "apply_failed" });
-      logger.error({ err, operationId: row.operationId }, "Recovery: entitlement application failed - will retry (no new charge)");
+      logger.error({ err, operationId: row.operationId }, "Recovery: settlement attempt failed - will retry (no new charge)");
       return { outcome: "still_pending", nextAttemptAt: new Date(Date.now() + wait) };
     }
   }

@@ -20,6 +20,8 @@ import { db, pool, subscriptionAdjustmentsTable, usersTable, adminNotificationsT
 import { logger } from "./logger.js";
 import { getUncachableStripeClient } from "../stripeClient.js";
 import { recoverAdjustment } from "./subscriptionUpgrade.js";
+import { fulfilRenewal, listRecoverableRenewals } from "./renewalFulfillments.js";
+import { getMonthlySecondsByPlan } from "./videoConfig.js";
 import { reconcileAccountSubscription } from "./subscriptionActivation.js";
 
 const ADVISORY_LOCK_KEY = 8821421; // arbitrary, stable namespace for this worker
@@ -84,8 +86,39 @@ async function raiseOwnerAlert(row: { operationId: string; userId: string; toPla
   }
 }
 
+/** Re-attempt renewal fulfilments that rolled back (no new charge ever). */
+async function processRecoverableRenewals(): Promise<{ renewals: number; renewalsFulfilled: number }> {
+  const rows = await listRecoverableRenewals(10);
+  let fulfilled = 0;
+  for (const row of rows) {
+    try {
+      const alloc = await getMonthlySecondsByPlan(row.plan);
+      const res = await fulfilRenewal({
+        userId: row.userId,
+        stripeSubscriptionId: row.stripeSubscriptionId,
+        stripeInvoiceId: row.stripeInvoiceId,
+        billingReason: row.billingReason,
+        periodStart: new Date(row.periodStart),
+        periodEnd: row.periodEnd ? new Date(row.periodEnd) : null,
+        plan: row.plan,
+        monthlySecondsAlloc: alloc,
+        amountPaid: row.amountPaid ?? null,
+      });
+      if (res.fulfilled) {
+        fulfilled += 1;
+        logger.info({ invoiceId: row.stripeInvoiceId, userId: row.userId }, "Reconciliation worker: renewal fulfilment recovered");
+      }
+    } catch (err) {
+      logger.error({ err, invoiceId: row.stripeInvoiceId }, "Reconciliation worker: renewal recovery failed");
+    }
+  }
+  return { renewals: rows.length, renewalsFulfilled: fulfilled };
+}
+
 export interface ReconciliationTickSummary {
   processed: number;
+  renewals: number;
+  renewalsFulfilled: number;
   applied: number;
   pending: number;
   failed: number;
@@ -195,9 +228,10 @@ export async function runReconciliationTick(): Promise<ReconciliationTickSummary
     }
     try {
       const adj = await processUnresolvedAdjustments();
+      const renewals = await processRecoverableRenewals();
       const sweep = await sweepStaleAccounts();
-      const summary: ReconciliationTickSummary = { ...adj, ...sweep };
-      if (summary.processed > 0 || summary.swept > 0) {
+      const summary: ReconciliationTickSummary = { ...adj, ...renewals, ...sweep };
+      if (summary.processed > 0 || summary.swept > 0 || summary.renewals > 0) {
         logger.info(summary, "Reconciliation worker tick");
       }
       return summary;

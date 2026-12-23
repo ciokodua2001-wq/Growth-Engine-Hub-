@@ -5,10 +5,11 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { logger } from "./lib/logger.js";
 import { creditPurchasedSeconds, resetMonthlySecondsForUser } from "./lib/videoWallet.js";
 import { getBundleBySeconds } from "./lib/videoConfig.js";
+import { getMonthlySecondsByPlan } from "./lib/videoConfig.js";
 import { applyOwnerPlanToProjects } from "./lib/planLimits.js";
 import { clearStalePeriodEntitlements } from "./lib/periodEntitlements.js";
 import { settlePaidAdjustment } from "./lib/subscriptionUpgrade.js";
-import { claimRenewalFulfillment, isFullRenewalBillingReason } from "./lib/renewalFulfillments.js";
+import { fulfilRenewal, isFullRenewalBillingReason } from "./lib/renewalFulfillments.js";
 import {
   activateFromSubscriptionCheckout,
   resolveAccountForStripeIdentity,
@@ -331,7 +332,8 @@ async function handleInvoicePaid(event: StripeEvent): Promise<void> {
     const periodEnd = new Date(periodEndSec * 1000);
     if (!invoiceId) return;
 
-    const { claimed } = await claimRenewalFulfillment({
+    const monthlyAlloc = await getMonthlySecondsByPlan(plan);
+    const fulfilled = await fulfilRenewal({
       userId: account.id,
       stripeSubscriptionId: subId!,
       stripeInvoiceId: invoiceId,
@@ -339,29 +341,25 @@ async function handleInvoicePaid(event: StripeEvent): Promise<void> {
       periodStart,
       periodEnd,
       plan,
+      monthlySecondsAlloc: monthlyAlloc,
       amountPaid: inv.amount_paid ?? null,
     });
-    if (!claimed) {
+    if (!fulfilled.fulfilled) {
+      // The transaction rolled back: the marker is left recovery_required for
+      // the worker. The customer is NOT asked to pay again.
+      logger.error(
+        { invoiceId, userId: account.id, error: fulfilled.error },
+        "Stripe: renewal fulfilment failed - queued for automatic recovery",
+      );
+      return;
+    }
+    if (fulfilled.alreadyFulfilled) {
       logger.info(
         { invoiceId, userId: account.id, periodStart },
         "Stripe: renewal period already fulfilled - skipping duplicate replenishment",
       );
       return;
     }
-
-    await clearStalePeriodEntitlements(account.id, periodStart);
-    await db
-      .update(usersTable)
-      .set({
-        plan,
-        subscriptionStatus: sub.status === "trialing" ? "trial" : "active",
-        subscriptionPeriodStart: periodStart,
-        subscriptionPeriodEnd: periodEnd,
-        updatedAt: new Date(),
-      })
-      .where(eq(usersTable.id, account.id));
-    await resetMonthlySecondsForUser(account.id, plan, periodStart);
-    await applyOwnerPlanToProjects(account.id, plan).catch(() => 0);
 
     logger.info(
       { invoiceId, userId: account.id, plan, periodStart, periodEnd },

@@ -174,6 +174,11 @@ export const subscriptionRenewalFulfillmentsTable = pgTable(
     periodEnd: timestamp("period_end", { withTimezone: true }),
     plan: text("plan").notNull(),
     amountPaid: integer("amount_paid"),
+    // pending | processing | fulfilled | recovery_required | needs_attention
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

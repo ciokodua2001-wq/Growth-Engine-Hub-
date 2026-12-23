@@ -78,6 +78,34 @@ function toBalance(row: typeof videoWalletsTable.$inferSelect): VideoWalletBalan
 
 // ── Public API ─────────────────────────────────────────────────────────────────
 
+/**
+ * THE authoritative effective monthly video allowance.
+ *
+ * A wallet must never be synchronised against the full configured monthly
+ * allowance while a financially fulfilled billing period carries a prorated
+ * entitlement override (e.g. 435s of Growth at the midpoint). Every wallet
+ * read/creation/sync therefore resolves through here.
+ */
+export async function resolveEffectiveMonthlySeconds(
+  userId: string,
+  plan: string,
+  periodStart?: Date | null,
+): Promise<{ seconds: number; fromOverride: boolean; periodStart: Date }> {
+  const { getPeriodEntitlement } = await import("./periodEntitlements.js");
+  const { resolveFulfilledPeriodStart } = await import("./renewalFulfillments.js");
+  const period = periodStart ?? (await resolveFulfilledPeriodStart(userId));
+  const override = await getPeriodEntitlement(userId, period);
+  const entry = override?.allowances?.["video_seconds"];
+  if (entry) {
+    if (entry.adjusted === null) return { seconds: 0, fromOverride: true, periodStart: period };
+    if (typeof entry.adjusted === "number") {
+      return { seconds: Math.max(0, Math.floor(entry.adjusted)), fromOverride: true, periodStart: period };
+    }
+  }
+  const configured = await getMonthlySecondsByPlan(plan);
+  return { seconds: configured, fromOverride: false, periodStart: period };
+}
+
 export async function getOrCreateWallet(userId: string, plan?: string): Promise<VideoWalletBalance> {
   const [existing] = await db
     .select()
@@ -85,7 +113,9 @@ export async function getOrCreateWallet(userId: string, plan?: string): Promise<
     .where(eq(videoWalletsTable.userId, userId));
 
   const resolvedPlan = plan ?? existing?.plan ?? "trial";
-  const monthlyAlloc = await getMonthlySecondsByPlan(resolvedPlan);
+  // Effective allowance honours any prorated in-period override.
+  const effective = await resolveEffectiveMonthlySeconds(userId, resolvedPlan, existing?.billingPeriodStart ?? null);
+  const monthlyAlloc = effective.seconds;
 
   if (!existing) {
     const [created] = await db
@@ -122,7 +152,14 @@ export async function getOrCreateWallet(userId: string, plan?: string): Promise<
   // period. Here we only sync plan/allotment changes without touching usage.
 
   // Sync plan change or allotment config change without resetting usage
-  if ((plan && plan !== existing.plan) || existing.monthlyVideoSeconds !== monthlyAlloc) {
+  // A valid prorated allowance for the SAME period is authoritative: never
+  // replace it with the full monthly configuration.
+  const sameProratedPeriod =
+    effective.fromOverride &&
+    existing.billingPeriodStart &&
+    new Date(existing.billingPeriodStart).getTime() === effective.periodStart.getTime();
+
+  if ((plan && plan !== existing.plan) || (!sameProratedPeriod && existing.monthlyVideoSeconds !== monthlyAlloc)) {
     const [updated] = await db
       .update(videoWalletsTable)
       .set({ plan: resolvedPlan, monthlyVideoSeconds: monthlyAlloc, updatedAt: new Date() })

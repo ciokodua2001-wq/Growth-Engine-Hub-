@@ -165,11 +165,11 @@ export function currentPeriodStart(): Date {
  *  the transactional reservation service to reuse the same period boundary. */
 export async function resolvePeriodStart(userId: string | null): Promise<Date> {
   if (userId) {
-    const [u] = await db
-      .select({ subscriptionPeriodStart: usersTable.subscriptionPeriodStart })
-      .from(usersTable)
-      .where(eq(usersTable.id, userId));
-    if (u?.subscriptionPeriodStart) return u.subscriptionPeriodStart;
+    // Financially FULFILLED period first: Stripe's reported subscription period
+    // is only a fallback, because customer.subscription.updated can advance it
+    // before the renewal invoice is actually paid.
+    const { resolveFulfilledPeriodStart } = await import("./renewalFulfillments.js");
+    return resolveFulfilledPeriodStart(userId);
   }
   return currentPeriodStart();
 }
