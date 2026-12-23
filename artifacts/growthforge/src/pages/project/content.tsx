@@ -77,10 +77,10 @@ export default function ProjectContent() {
   const { data: currentUser } = useCurrentUser();
   const canGenerate = meetsMinPlanClient(project?.plan, "get-going", currentUser);
 
-  const handleSubmit = (_websiteUrl: string, _instructions: string, locale: string): Promise<void> => {
+  const handleSubmit = (_websiteUrl: string, instructions: string, locale: string): Promise<void> => {
     return new Promise((resolve, reject) => {
       generateContent.mutate(
-        { id: projectId, data: { type: selectedType, count: 3, targetLocale: locale || undefined } },
+        { id: projectId, data: { type: selectedType, count: selectedType === "whitepaper" ? 1 : 3, prompt: instructions || undefined, targetLocale: locale || undefined } },
         {
           onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: getListContentQueryKey(projectId) });
@@ -377,7 +377,7 @@ export default function ProjectContent() {
         onClose={() => setModalOpen(false)}
         title={`Generate ${selectedType.replace(/-/g, " ").replace(/\b\w/g, c => c.toUpperCase())}`}
         subtitle="AI will write high-converting content tailored to your audience"
-        defaultWebsiteUrl={project?.websiteUrl ?? ""}
+        useProjectContext
         detectedLocale={project?.detectedLocale ?? undefined}
         instructionsPlaceholder={`Examples:\n* Focus on SEO keyword clusters\n* Write for technical audiences\n* Include case study examples\n* Target early-stage founders`}
         processingSteps={CONTENT_STEPS}

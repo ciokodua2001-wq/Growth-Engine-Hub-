@@ -177,7 +177,7 @@ export async function resolvePeriodStart(userId: string | null): Promise<Date> {
 /** Resolve the paying workspace (subscription holder) + authoritative plan for a project.
  * Plan is taken from the owner's user record (source of truth), falling back to the
  * project's plan. Team members are attributed to the project owner's workspace. */
-async function resolveSubscription(
+export async function resolveSubscription(
   projectId: number,
 ): Promise<{ userId: string | null; plan: string; effectivePlan: string } | null> {
   const [project] = await db

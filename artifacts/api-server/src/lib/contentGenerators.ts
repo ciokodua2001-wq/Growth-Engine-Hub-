@@ -279,8 +279,6 @@ export interface AdCreativeResult {
   description: string;
   cta: string;
   type: string;
-  hookStrength: number;
-  conversionPotential: number;
 }
 
 export async function generateAdCreatives(
@@ -293,19 +291,30 @@ export async function generateAdCreatives(
     system:
       "You are a senior performance ad copywriter. You write specific, on-brand ad creatives grounded in the " +
       "real business context provided - never generic filler, never an ad about the platform itself. " +
+      "Do not invent statistics, endorsements, prices, or performance claims. " +
       "Respond with ONLY a single JSON object, no prose.",
     prompt: `${renderGroundingBlock(ctx)}
 ${opts.prompt ? `\nAdditional direction from the user: ${opts.prompt}\n` : ""}
 Write exactly ${opts.count} distinct ${opts.platform} ad creative(s) for this specific business. Return JSON:
 {
   "ads": [
-    { "headline": "punchy headline specific to this business", "description": "ad body copy", "cta": "short call to action", "type": "image | video | carousel", "hookStrength": 0-100 integer estimate, "conversionPotential": 0-100 integer estimate }
+    { "headline": "punchy headline specific to this business", "description": "ad body copy", "cta": "short call to action", "type": "image | video | carousel" }
   ]
 }
 The "ads" array must contain exactly ${opts.count} items.`,
     locale: opts.locale,
   });
-  return response.ads.slice(0, opts.count);
+  if (!Array.isArray(response?.ads) || response.ads.length !== opts.count) {
+    throw new Error("Ad generator returned an incomplete batch");
+  }
+  return response.ads.map(ad => {
+    if (!ad || [ad.headline, ad.description, ad.cta].some(v => typeof v !== "string" || !v.trim()) ||
+        !["image", "video", "carousel"].includes(ad.type)) {
+      throw new Error("Ad generator returned an invalid draft");
+    }
+    const { headline, description, cta, type } = ad;
+    return { headline, description, cta, type };
+  });
 }
 
 export interface CompetitorResult {
@@ -338,9 +347,9 @@ const CONTENT_TYPE_BRIEFS: Record<string, string> = {
   blog: "an engaging, informative blog post (800-1000 words) that addresses a key pain point or topic highly relevant to this business's target audience, using the business's brand voice - with a compelling intro, practical sections with markdown subheadings (##), and a clear CTA",
   whitepaper: "a concise executive whitepaper (600-800 words) that positions this business as a thought leader in its space - include an Executive Summary, 3-4 key insight sections with markdown subheadings (##), and strategic recommendations grounded in the business's market context",
   "case-study": "a compelling case study (500-700 words) showing how this type of business helped a client solve a real problem - structured as ## The Challenge, ## The Solution, ## The Results, with specific plausible outcomes matching this business's value proposition",
-  "landing-page": "high-converting landing page copy structured with: ## Headline (punchy H1), ## Value Proposition (subheadline), ## Key Benefits (3 bullet points), ## Social Proof (a testimonial-style quote), ## Features (3 key features), ## CTA - grounded in this business's ICP and UVP",
+  "landing-page": "high-converting landing page copy structured with: ## Headline (punchy H1), ## Value Proposition (subheadline), ## Key Benefits (3 bullet points), ## Social Proof (only if a verified testimonial was provided; otherwise omit), ## Features (3 key features), ## CTA - grounded in this business's ICP and UVP",
   "email-sequence": "a 3-email nurture sequence (200-250 words each) designed to move a lead from awareness to purchase for this business - each email includes ## Email 1/2/3, Subject:, Preview:, and Body: - all grounded in the business's brand voice and audience",
-  "press-release": "a professional press release (400-500 words) announcing a significant milestone or launch for this business - include ## HEADLINE, dateline (city, date), lead paragraph (who/what/when/where/why), two supporting paragraphs, a quote from a company spokesperson, and a boilerplate paragraph",
+  "press-release": "a professional press release (400-500 words) announcing a significant milestone or launch for this business - include ## HEADLINE, dateline (city, date), lead paragraph (who/what/when/where/why), two supporting paragraphs, an attributed quote only if provided, and a boilerplate paragraph",
 };
 
 export async function generateContentPieces(
@@ -348,7 +357,7 @@ export async function generateContentPieces(
   opts: { type: string; count: number; prompt?: string; locale?: string },
 ): Promise<ContentPieceResult[]> {
   const brief = CONTENT_TYPE_BRIEFS[opts.type] ?? CONTENT_TYPE_BRIEFS.blog;
-  const cap = Math.min(opts.count, 3);
+  const cap = opts.type === "whitepaper" ? 1 : Math.min(opts.count, 3);
 
   const response = await generateJson<{ pieces: ContentPieceResult[] }>({
     label: "content-pieces",
@@ -357,6 +366,7 @@ export async function generateContentPieces(
       "grounded in the real business context provided - never generic filler, never content about a fictional " +
       "or placeholder business. Every piece must name the actual business, reference its real products/services, " +
       "and speak directly to its target audience. Use the brand voice described. " +
+      "Do not invent data, citations, testimonials, or launch milestones. Escape all newlines and quotes inside JSON string values. " +
       "Score each piece honestly with integer scores 60-99. Respond with ONLY a single JSON object, no prose.",
     prompt: `${renderGroundingBlock(ctx)}
 ${opts.prompt ? `\nAdditional direction from the user: ${opts.prompt}\n` : ""}
@@ -384,7 +394,21 @@ The "pieces" array must contain exactly ${cap} item(s).`,
     locale: opts.locale,
   });
 
-  return (response.pieces ?? []).slice(0, cap);
+  if (!Array.isArray(response?.pieces) || response.pieces.length !== cap) {
+    throw new Error("Content generator returned an incomplete batch");
+  }
+  for (const piece of response.pieces) {
+    if (!piece || [piece.title, piece.body, piece.metaDescription, piece.seoKeywords].some(v => typeof v !== "string" || !v.trim()) ||
+        [piece.hookStrength, piece.conversionPotential, piece.engagementPotential, piece.viralPotential]
+          .some(v => !Number.isInteger(v) || v < 0 || v > 100)) {
+      throw new Error("Content generator returned an invalid document");
+    }
+    if (opts.type === "whitepaper" && (piece.body.trim().split(/\s+/u).length < 550 ||
+      (piece.body.match(/^##\s+/gm)?.length ?? 0) < 4)) {
+      throw new Error("Whitepaper did not contain a complete executive document");
+    }
+  }
+  return response.pieces;
 }
 
 export async function generateCompetitors(ctx: GroundingContext): Promise<CompetitorResult[]> {

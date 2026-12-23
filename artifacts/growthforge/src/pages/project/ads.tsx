@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useParams } from "wouter";
 import {
   useListAds,
-  useGenerateAds,
+  generateAds,
   useGetProject,
   getGetProjectQueryKey,
   getListAdsQueryKey,
@@ -30,27 +30,8 @@ const ADS_STEPS = [
   "Writing high-converting headlines...",
   "Crafting ad copy variations...",
   "Optimizing for platform algorithms...",
-  "Predicting performance scores...",
+  "Preparing draft ad copy...",
 ];
-
-function ScoreBar({ label, value, color }: { label: string; value: number | null | undefined; color: string }) {
-  return (
-    <div>
-      <div className="flex items-center justify-between mb-1">
-        <span className="text-[10px] text-muted-foreground">{label}</span>
-        <span className="text-[10px] font-bold">{value ?? 0}</span>
-      </div>
-      <div className="h-1 bg-secondary rounded-full overflow-hidden">
-        <motion.div
-          initial={{ width: 0 }}
-          animate={{ width: `${value ?? 0}%` }}
-          transition={{ duration: 0.8, ease: "easeOut" }}
-          className={`h-full rounded-full ${color}`}
-        />
-      </div>
-    </div>
-  );
-}
 
 export default function ProjectAds() {
   const params = useParams<{ projectId: string }>();
@@ -60,24 +41,14 @@ export default function ProjectAds() {
 
   const { data: project } = useGetProject(projectId, { query: { queryKey: getGetProjectQueryKey(projectId), enabled: !!projectId } });
   const { data: ads, isLoading } = useListAds(projectId, { query: { queryKey: getListAdsQueryKey(projectId), enabled: !!projectId } });
-  const generateAds = useGenerateAds();
   const queryClient = useQueryClient();
   const { data: currentUser } = useCurrentUser();
   const locked = isTrialPlan(project?.plan, currentUser);
 
-  const handleSubmit = (_websiteUrl: string, _instructions: string): Promise<void> => {
-    return new Promise((resolve, reject) => {
-      generateAds.mutate(
-        { id: projectId, data: { platform: selectedPlatform, count: 4 } },
-        {
-          onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: getListAdsQueryKey(projectId) });
-            resolve();
-          },
-          onError: reject,
-        }
-      );
-    });
+  const handleSubmit = async (_websiteUrl: string, instructions: string, locale: string) => {
+    await generateAds(projectId, { platform: selectedPlatform, count: 4, prompt: instructions || undefined,
+      targetLocale: locale || undefined }, { headers: { "Idempotency-Key": crypto.randomUUID() } });
+    void queryClient.invalidateQueries({ queryKey: getListAdsQueryKey(projectId) });
   };
 
   return (
@@ -149,10 +120,6 @@ export default function ProjectAds() {
                   </div>
                 )}
 
-                <div className="space-y-2">
-                  <ScoreBar label="Hook Strength" value={ad.hookStrength} color="bg-violet-500" />
-                  <ScoreBar label="Conversion Potential" value={ad.conversionPotential} color="bg-cyan-500" />
-                </div>
               </motion.div>
             );
           })}
@@ -173,7 +140,7 @@ export default function ProjectAds() {
         onClose={() => setModalOpen(false)}
         title={`Generate ${selectedPlatform} Ad Creatives`}
         subtitle="AI will write high-converting ads optimized for your target platform"
-        defaultWebsiteUrl={project?.websiteUrl ?? ""}
+        useProjectContext
         detectedLocale={project?.detectedLocale ?? undefined}
         instructionsPlaceholder={`Examples:\n• Target startup founders\n• Focus on free trial CTA\n• Emphasize ROI and time savings\n• Use bold direct response copy`}
         processingSteps={ADS_STEPS}

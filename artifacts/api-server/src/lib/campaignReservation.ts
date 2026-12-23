@@ -1,6 +1,6 @@
 import pino from "pino";
 import { db, planUsageTable, campaignReservationsTable, trialTextOperationsTable } from "@workspace/db";
-import { eq, and, lt } from "drizzle-orm";
+import { eq, and, lt, sql } from "drizzle-orm";
 import {
   PLAN_LIMITS,
   FEATURE_LABELS,
@@ -35,6 +35,7 @@ export async function reserveCampaignQuota(opts: {
   projectId: number;
   items: ReservationItem[];
   contentHash?: string;
+  bypassQuota?: boolean;
 }): Promise<ReserveResult> {
   const { operationKey, userId, plan, projectId, items, contentHash } = opts;
   if (items.length === 0) return { ok: true, reservationId: 0, status: "finalized", replay: false };
@@ -49,9 +50,11 @@ export async function reserveCampaignQuota(opts: {
   }
 
   // Deterministic order avoids deadlocks between concurrent multi-channel requests.
-  const sorted = [...items].sort((a, b) => a.feature.localeCompare(b.feature));
+  const sorted = (opts.bypassQuota ? [] : [...items]).sort((a, b) => a.feature.localeCompare(b.feature));
 
   return db.transaction(async (tx) => {
+    // Serialize first use too: a missing usage row cannot be locked FOR UPDATE.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${userId}, 0))`);
     // Idempotency: a replayed operation returns the existing reservation without
     // consuming anything again.
     const [existing] = await tx

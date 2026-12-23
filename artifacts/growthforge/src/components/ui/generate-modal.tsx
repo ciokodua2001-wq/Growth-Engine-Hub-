@@ -18,6 +18,7 @@ interface GenerateModalProps {
   title: string;
   subtitle?: string;
   defaultWebsiteUrl?: string;
+  useProjectContext?: boolean;
   instructionsPlaceholder?: string;
   sampleScriptField?: boolean;
   processingSteps: string[];
@@ -53,6 +54,7 @@ export default function GenerateModal({
   title,
   subtitle,
   defaultWebsiteUrl = "",
+  useProjectContext = false,
   instructionsPlaceholder,
   sampleScriptField = false,
   processingSteps,
@@ -104,7 +106,7 @@ export default function GenerateModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!websiteUrl.trim()) return;
+    if (!useProjectContext && !websiteUrl.trim()) return;
 
     setPhase("loading");
     setCurrentStep(0);
@@ -178,7 +180,7 @@ export default function GenerateModal({
 
             {phase === "form" && (
               <form onSubmit={handleSubmit} className="p-6 space-y-4">
-                <div>
+                {!useProjectContext && <div>
                   <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1.5 block">
                     Website URL
                   </label>
@@ -193,7 +195,7 @@ export default function GenerateModal({
                       required
                     />
                   </div>
-                </div>
+                </div>}
 
                 <div>
                   <div className="flex items-center gap-2 mb-1.5">

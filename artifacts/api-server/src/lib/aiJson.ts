@@ -66,29 +66,21 @@ export const TEXT_TIERS = {
 };
 
 function extractJsonBlock(text: string): string {
-  // Case 1: complete fenced block  ```json ... ```
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced) return fenced[1].trim();
-
-  // Case 2: fenced block that was truncated before the closing ``` — strip the
-  // opening fence and fall through to brace extraction.
-  const openFence = text.match(/^```(?:json)?\s*([\s\S]*)/i);
-  const candidate = openFence ? openFence[1] : text;
-
-  // Case 2b: the model is asked for `responseMimeType: application/json`, so it
-  // usually returns a complete JSON document — an OBJECT or a top-level ARRAY.
-  // If the whole candidate parses, hand it back untouched. Slicing to the
-  // outermost { … } (Case 3) CORRUPTS arrays: it strips the enclosing brackets
-  // and concatenates the elements (`{…}, {…}`), which then fails JSON.parse and
-  // surfaced as "AI response was not valid JSON" during scene decomposition.
-  const trimmed = candidate.trim();
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    try {
-      JSON.parse(trimmed);
-      return trimmed;
-    } catch {
-      // fall through to the defensive brace-slice recovery below
-    }
+  // Prefer the entire JSON document. Markdown fences can legally occur inside
+  // a JSON string (e.g. report body), so never extract those as wrappers.
+  const trimmed = text.trim();
+  try {
+    JSON.parse(trimmed);
+    return trimmed;
+  } catch {
+    // Only a fence at the beginning of the response can wrap the payload.
+  }
+  const candidate = trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  try {
+    JSON.parse(candidate);
+    return candidate;
+  } catch {
+    // Fall back to recovery for prose around a JSON object.
   }
 
   // Case 3: locate the outermost { … } in whatever we have.

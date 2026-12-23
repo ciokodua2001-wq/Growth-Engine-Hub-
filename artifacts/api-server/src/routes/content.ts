@@ -1,10 +1,14 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, and, isNull } from "drizzle-orm";
+import { eq, desc, and, isNull, inArray } from "drizzle-orm";
 import { db } from "@workspace/db";
-import { contentTable, socialPostsTable, emailCampaignsTable, adCreativesTable, activityTable, metaConnectionsTable, businessSourcesTable, projectsTable } from "@workspace/db";
-import { consumeQuota, meetsMinPlan, getQuotaRemaining, releaseQuota } from "../lib/planLimits.js";
+import { contentTable, socialPostsTable, emailCampaignsTable, adCreativesTable, activityTable, metaConnectionsTable, businessSourcesTable, projectsTable, campaignReservationsTable, usersTable } from "@workspace/db";
+import { consumeQuota, meetsMinPlan, getQuotaRemaining, releaseQuota, resolveSubscription, PLAN_LIMITS } from "../lib/planLimits.js";
 import { TrialDuplicateOperationError, TrialConflictingOperationError, TrialBudgetExceededError, TrialSoftRestrictedError } from "../lib/trialBudget.js";
-import { generateSocialPosts, generateEmailCampaign, generateContentPieces, type SocialPostResult, type EmailResult, type ContentPieceResult } from "../lib/contentGenerators.js";
+import { randomUUID } from "node:crypto";
+import { hashRequestContent } from "../lib/operationKey.js";
+import { reserveCampaignQuota, heartbeatCampaignReservation, releaseCampaignReservation } from "../lib/campaignReservation.js";
+import { runWithGenerationContext } from "../lib/generationContext.js";
+import { generateAdCreatives, generateSocialPosts, generateEmailCampaign, generateContentPieces, type SocialPostResult, type EmailResult, type ContentPieceResult } from "../lib/contentGenerators.js";
 import {
   ListContentParams,
   GenerateContentParams,
@@ -63,7 +67,11 @@ router.post("/projects/:id/content", requireActiveSubscription, async (req, res)
 
   const projectId = params.data.id;
   const type = parsed.data.type;
-  const count = Math.min(parsed.data.count ?? 1, 3);
+  const count = parsed.data.count ?? 1;
+  if (!Number.isInteger(count) || count < 1 || count > (type === "whitepaper" ? 1 : 3)) {
+    res.status(400).json({ error: type === "whitepaper" ? "Generate one whitepaper at a time." : "Request between one and three drafts." });
+    return;
+  }
 
   // Content Engine AI generation is a paid feature (Get-Going+).
   // Trial budget is at ~$0.440/$0.45 cap - long-form content generation
@@ -83,41 +91,26 @@ router.post("/projects/:id/content", requireActiveSubscription, async (req, res)
   const quota = await consumeQuota(projectId, "long_form_content", count);
   if (!quota.allowed) { res.status(429).json({ error: quota.message }); return; }
 
-  let pieces: ContentPieceResult[];
+  let inserted: (typeof contentTable.$inferSelect)[];
   try {
-    pieces = await generateContentPieces(ctx, { type, count, prompt: parsed.data.prompt, locale: parsed.data.targetLocale ?? undefined });
+    const pieces: ContentPieceResult[] = await generateContentPieces(ctx, {
+      type, count, prompt: parsed.data.prompt, locale: parsed.data.targetLocale ?? undefined,
+    });
+    inserted = await db.insert(contentTable).values(pieces.map(p => ({
+      projectId, type, status: "draft", title: p.title, body: p.body,
+      metaDescription: p.metaDescription, seoKeywords: p.seoKeywords,
+      hookStrength: p.hookStrength, conversionPotential: p.conversionPotential,
+      engagementPotential: p.engagementPotential, viralPotential: p.viralPotential,
+    }))).returning();
   } catch (err) {
+    req.log.error({ failure: err instanceof Error ? err.message.split(":")[0] : "Unknown failure", projectId, type },
+      "Content Engine: AI generation failed");
     await releaseQuota(projectId, "long_form_content", count);
-    req.log.error({ err, projectId, type }, "Content Engine: AI generation failed");
-    res.status(500).json({ error: "Content generation failed. Please try again." });
+    res.status(502).json({ error: type === "whitepaper"
+      ? "We couldn’t generate or save a complete whitepaper. Try again with a narrower topic or shorter instructions."
+      : "We couldn’t generate or save the requested drafts. Please try again." });
     return;
   }
-
-  if (pieces.length === 0) {
-    await releaseQuota(projectId, "long_form_content", count);
-    res.status(500).json({ error: "AI returned no content. Please try again." });
-    return;
-  }
-
-  if (pieces.length < count) {
-    await releaseQuota(projectId, "long_form_content", count - pieces.length);
-  }
-
-  const inserted = await db.insert(contentTable).values(
-    pieces.map(p => ({
-      projectId,
-      type,
-      status: "draft",
-      title: p.title,
-      body: p.body,
-      metaDescription: p.metaDescription,
-      seoKeywords: p.seoKeywords,
-      hookStrength: p.hookStrength,
-      conversionPotential: p.conversionPotential,
-      engagementPotential: p.engagementPotential,
-      viralPotential: p.viralPotential ?? 0,
-    }))
-  ).returning();
 
   await recordGeneratedBatch({
     userId: req.project!.ownerId!,
@@ -128,13 +121,13 @@ router.post("/projects/:id/content", requireActiveSubscription, async (req, res)
       data: { type, title: c.title, metaDescription: c.metaDescription },
       summary: `${type}: ${c.title}`,
     })),
-  });
+  }).catch(err => req.log.error({ err, projectId }, "Content integrity audit write failed"));
 
   await db.insert(activityTable).values({
     projectId,
     type: "content",
     description: `Generated ${inserted.length} AI-powered ${type} content piece${inserted.length !== 1 ? "s" : ""}`,
-  });
+  }).catch(err => req.log.error({ err, projectId }, "Content activity write failed"));
 
   res.json(inserted.map(c => ({ ...c, createdAt: c.createdAt.toISOString() })));
 });
@@ -1306,45 +1299,87 @@ router.post("/projects/:id/ads", requireActiveSubscription, async (req, res): Pr
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
 
   const projectId = params.data.id;
-  const platform = parsed.data.platform;
-  const count = parsed.data.count ?? 3;
-
-  // These are still hardcoded templates today (no AI cost), but capped anyway so this
-  // endpoint stays within the trial spend budget if it's ever wired to real AI generation
-  // (matching how the agent-chat "ads" intent already calls generateAdCreatives).
-  const quota = await consumeQuota(projectId, "ads", count);
-  if (!quota.allowed) {
-    res.status(403).json({ error: quota.message });
+  const { platform, count = 3, prompt, targetLocale: locale } = parsed.data;
+  const clientKey = req.get("Idempotency-Key");
+  if (!/^[\w -]{1,40}$/.test(platform) || !Number.isInteger(count) || count < 1 || count > 6 ||
+      (prompt?.length ?? 0) > 4000 || (locale?.length ?? 0) > 35 ||
+      (clientKey && !/^[a-zA-Z0-9_-]{1,100}$/.test(clientKey))) {
+    res.status(400).json({ error: "Provide a valid platform and request 1–6 ad drafts." });
+    return;
+  }
+  const subscription = await resolveSubscription(projectId);
+  if (!subscription?.userId || !Object.hasOwn(PLAN_LIMITS, subscription.effectivePlan)) {
+    res.status(403).json({ error: "Ad generation requires an active paid plan." });
+    return;
+  }
+  const userId = subscription.userId;
+  const [owner] = await db.select({ role: usersTable.role, isOwner: usersTable.isOwner })
+    .from(usersTable).where(eq(usersTable.id, userId));
+  const ctx = await getGroundingContext(projectId);
+  if (!ctx?.project.name.trim() || !ctx.analysis.businessSummary?.trim() ||
+      !(ctx.analysis.products?.trim() || ctx.analysis.services?.trim()) ||
+      !(ctx.analysis.targetCustomers?.trim() || ctx.analysis.idealCustomerProfile?.trim()) ||
+      !(ctx.analysis.brandVoice?.trim() || ctx.strategy?.brandVoiceGuide?.trim())) {
+    res.status(409).json({ error: "Complete or refresh this project's business analysis with your offerings, target audience and brand voice before generating ads." });
+    return;
+  }
+  const operationKey = `u:${userId}:p:${projectId}:ads:${clientKey ?? randomUUID()}`;
+  const reservation = await reserveCampaignQuota({
+    operationKey, userId, projectId, plan: subscription.effectivePlan,
+    items: [{ feature: "ads", amount: count }],
+    contentHash: hashRequestContent({ platform, count, prompt, locale }),
+    bypassQuota: owner?.isOwner || owner?.role === "admin" || owner?.role === "super_admin",
+  });
+  if (!reservation.ok) {
+    res.status(reservation.conflict ? 409 : 403).json({ error: reservation.message });
+    return;
+  }
+  if (reservation.replay) {
+    if (reservation.status === "finalized" && reservation.result?.adIds.length) {
+      const ids = reservation.result.adIds;
+      const rows = await db.select().from(adCreativesTable).where(and(
+        eq(adCreativesTable.projectId, projectId), inArray(adCreativesTable.id, ids),
+      ));
+      res.json(rows.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)).map(a => ({ ...a, createdAt: a.createdAt.toISOString() })));
+    } else {
+      res.status(409).json({ error: reservation.status === "reserved"
+        ? "This ad request is still in progress."
+        : "This ad request ended without saving drafts. Start a new generation to retry." });
+    }
     return;
   }
 
-  const adTemplates = [
-    { headline: "Paste Your URL. Get Your Marketing Team.", description: "AI analyzes your business, generates content, creates videos, and launches campaigns automatically. Replace your marketing agency.", cta: "Start Free Analysis", type: "image", hookStrength: 89, conversionPotential: 84 },
-    { headline: "Your Competitors Are Using AI. Are You?", description: "GrowthForge AI creates 9 videos, 30 social posts, email sequences, and full ad campaigns from just your website URL. Try free.", cta: "Try It Free", type: "image", hookStrength: 82, conversionPotential: 79 },
-    { headline: "Stop Paying $10K/Month for Marketing Agencies", description: "AI-powered marketing platform. Competitive analysis, content creation, video production, campaign management - all automated.", cta: "See Pricing", type: "video", hookStrength: 91, conversionPotential: 87 },
-    { headline: "5 Minutes to Your Full Marketing Department", description: "Enter your website URL. Our AI builds your business intelligence, competitor analysis, content strategy, and campaign plan instantly.", cta: "Get Started Free", type: "image", hookStrength: 85, conversionPotential: 81 },
-  ];
-
-  const toInsert = adTemplates.slice(0, count).map(t => ({ projectId, platform, status: "draft", ...t }));
-  const inserted = await db.insert(adCreativesTable).values(toInsert).returning();
-
-  await recordGeneratedBatch({
-    userId: req.project!.ownerId!,
-    projectId,
-    contentType: "ad_creatives",
-    items: inserted.map((a) => ({
-      id: a.id,
-      data: { platform: a.platform, headline: a.headline, description: a.description, cta: a.cta },
-      summary: `${platform} ad: ${a.headline}`,
-    })),
-  });
-
-  await db.insert(activityTable).values({
-    projectId,
-    type: "ads",
-    description: `Generated ${inserted.length} ${platform} ad creatives`,
-  });
-
+  const heartbeat = setInterval(() => {
+    void heartbeatCampaignReservation(operationKey).catch(err => req.log.warn({ err }, "Ad reservation heartbeat failed"));
+  }, 15_000);
+  let inserted: (typeof adCreativesTable.$inferSelect)[];
+  try {
+    const ads = await runWithGenerationContext({ userId, projectId, plan: subscription.effectivePlan, purpose: "customer" },
+      () => generateAdCreatives(ctx, { platform, count, prompt, locale, operationKey }));
+    inserted = await db.transaction(async tx => {
+      const [reserved] = await tx.select({ status: campaignReservationsTable.status }).from(campaignReservationsTable)
+        .where(eq(campaignReservationsTable.id, reservation.reservationId)).for("update");
+      if (reserved?.status !== "reserved") throw new Error("Ad reservation is no longer active");
+      const rows = await tx.insert(adCreativesTable).values(ads.map(ad => ({ ...ad, projectId, platform, status: "draft" }))).returning();
+      await tx.insert(activityTable).values({ projectId, type: "ads", description: `Generated ${rows.length} ${platform} ad creatives` });
+      await tx.update(campaignReservationsTable).set({ status: "finalized", finalizedAt: new Date(), updatedAt: new Date(),
+        resultJson: { campaignId: 0, socialIds: [], emailIds: [], adIds: rows.map(row => row.id) },
+      }).where(eq(campaignReservationsTable.id, reservation.reservationId));
+      return rows;
+    });
+  } catch (err) {
+    req.log.error({ err, projectId, operationKey }, "Ad generation failed");
+    await releaseCampaignReservation(operationKey).catch(releaseError => {
+      req.log.error({ err: releaseError, operationKey }, "Ad quota release deferred to reservation recovery");
+    });
+    res.status(502).json({ error: "Ads could not be generated or saved. No drafts were confirmed; please try again." });
+    return;
+  } finally {
+    clearInterval(heartbeat);
+  }
+  await recordGeneratedBatch({ userId, projectId, contentType: "ad_creatives", items: inserted.map(ad => ({
+    id: ad.id, data: { platform, headline: ad.headline, description: ad.description, cta: ad.cta }, summary: `${platform} ad: ${ad.headline}`,
+  })) }).catch(err => req.log.error({ err, operationKey }, "Ad integrity audit write failed"));
   res.json(inserted.map(a => ({ ...a, createdAt: a.createdAt.toISOString() })));
 });
 

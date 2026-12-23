@@ -1045,7 +1045,7 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
 
       const ad = adsResult
         ? await tx.insert(adCreativesTable).values(
-            adsResult.map(a => ({ projectId, platform: "meta", headline: a.headline, description: a.description, cta: a.cta, type: a.type, hookStrength: a.hookStrength, conversionPotential: a.conversionPotential, status: "draft" as const })),
+            adsResult.map(a => ({ projectId, platform: "meta", headline: a.headline, description: a.description, cta: a.cta, type: a.type, status: "draft" as const })),
           ).returning()
         : [];
 
