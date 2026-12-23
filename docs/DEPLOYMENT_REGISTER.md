@@ -717,3 +717,15 @@ No services were changed or restarted. Findings:
 - **Delivery verification:** PENDING until the prod API is reachable through the public route (after Caddy cutover). No synthetic/real events sent.
 - **Production deployment + live billing: NOT YET AUTHORIZED.**
 - **Incremental cost:** $0.00.
+
+---
+
+## DEV - Subscription entitlement hardening + authenticated multi-tier acceptance (2026-12-23)
+
+- **Commits:** `f20dc2e` (status-aware effective entitlement, remove silent Starter webhook fallback, trial video-pack restriction, server-verified checkout) and `8096c99` (session-specific activation verification, effective-plan consistency across listing/shared/create/auth/branding, explicit `PLAN_INELIGIBLE` handling).
+- **DEV deploy:** overlay to `/home/ubuntu/dev/app` on `15.222.93.253`; api-server + frontend rebuilt; `growthforge-dev-api` restarted; `growthforge-prod-api` untouched. `.source-commit`=`8096c99`; `/api/version` reports `8096c99` (`env: development`); `/api/healthz` `{"status":"ok"}`.
+- **Tests:** api-server vitest `696 passed / 3 skipped / 0 failed`; api + frontend typecheck clean.
+- **Authenticated acceptance (ordinary non-owner sessions, DEV API `127.0.0.1:4001`):** `62/62 checks PASS`. Accounts: Starter `hjT4ZDC6...` (project 122), Get-Going `wsPho6NL...`, Growth `pt3sZy3a...`. Verified per-tier effective plan, project listing/shared plan, advertised allowances (`starter` video_blueprints 8 / long_form_content 0 / campaign_reports 1; `get-going` 20/30/2; `growth` 50/75/5), Studio `/projects/:id/videos`, white-label eligibility (growth only), new-project inheritance, persistence under a fresh session, agency tier purchase 403, and lifecycle via signed webhooks (upgrade get-going→growth, scheduled cancel keeps access until period end then ineligible, past_due grace kept then revoked beyond 72h, recovery restores, renewal preserves purchased video credit 300s).
+- **Sandbox reconciliation:** mapped completed subscription payments to accounts. `charl_7890edakjh@gmail.com`→`hjT4ZDC6...` (canonical Starter `sub_1UpPgGGfF1AjsQ4B5Y2A58Hr`); `charlieokos2001@gmail.com`→`pt3sZy3a...` (Growth `sub_1USRSqGfF1AjsQ4BxoMTz3iF`). Cancelled 3 superseded duplicate active subscriptions (`sub_1UpP2ZGfF1AjsQ4BgHg60zx2`, `sub_1UpP3HGfF1AjsQ4BHs1Pvd8G`, `sub_1UpP3vGfF1AjsQ4B63JIyGOh`) for the same customer; active subscriptions now = 2 (the two canonical). DB entitlement state unchanged; no manual promotions; no payments repeated; no live charges.
+- **Notes:** Get-Going `daumanny@gmail.com` is a legacy/manual entitlement with no Stripe linkage (preserved). A synthetic lifecycle user (`__acc_lifecycle__`) was created and fully removed. A tracking project (`acc-get-going`) was created for the get-going account so Studio/usage could be exercised.
+- **Incremental cost:** $0.00.

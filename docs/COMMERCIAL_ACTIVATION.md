@@ -10,7 +10,7 @@ Protected owner (DEV): `theoctavid@gmail.com` / `FAxMVFHdJ9QFkW2MTXWezeheWoza1Ki
 |---|---|---|
 | Starter Boost $19 one-time (test) | **GO** | Owner paid `cs_test_a0qPfsBmvB5okw9LsFaBOHFFsfBOHBbknwhTs6nfNxVL5npLxy9FjwbAjT`; PI `pi_3UpNqPGfF1AjsQ4B1gAISeDV` succeeded $19.00; one ledger row +120s +8 bp. Do not repeat. |
 | Creator Pack $45 (test) | **NO-GO** | Needs a genuine test-mode Checkout payment. |
-| Starter $39 / Get-Going $99 / Growth $249 (test) | **NO-GO** | Hosted lifecycle (activate / upgrade / cancel / fail / duplicate event) not owner-paid. |
+| Starter $39 / Get-Going $99 / Growth $249 (test) - entitlement enforcement | **GO** | Authenticated multi-tier acceptance **62/62** on `8096c99` (ordinary non-owner sessions): per-tier effective plan, advertised allowances, Studio access, white-label (Growth), project inheritance, persistence, lifecycle via signed webhooks. Completed sandbox subs mapped to accounts + duplicates reconciled (see below). Hosted owner-paid checkout NOT re-run. |
 | Agency $599 | **NO-GO** | Server gate `DEFAULT_ENABLED_TIERS` excludes agency. Intentional. |
 | Production live charges | **NO-GO** | Prod `STRIPE_SECRET_KEY` is a stub. Restricted key `...6Mp4` is not installed. |
 
@@ -34,6 +34,33 @@ Protected owner (DEV): `theoctavid@gmail.com` / `FAxMVFHdJ9QFkW2MTXWezeheWoza1Ki
 - [ ] DEV test-account cleanup after those payments (authorized: `daumanny@`, `charlieokos2001@`, synthetics). Preserve owner.
 - [ ] Email-reuse re-registration after cleanup.
 - [ ] Production live key install (owner).
+
+## Authenticated entitlement acceptance (2026-12-23, commit 8096c99, DEV)
+
+Ordinary non-owner customer sessions (Better Auth cookie signing), DEV API `127.0.0.1:4001`. **62/62 checks PASS.**
+
+Accounts / purchased tier:
+
+| Account | Effective plan | Stripe subscription | Evidence |
+|---|---|---|---|
+| `charl_7890edakjh@gmail.com` (project 122 owner) | starter | `sub_1UpPgGGfF1AjsQ4B5Y2A58Hr` | `/auth/me` plan=starter recordedPlan=starter status=active |
+| `daumanny@gmail.com` | get-going | legacy (no Stripe linkage) | `/auth/me` plan=get-going |
+| `charlieokos2001@gmail.com` | growth | `sub_1USRSqGfF1AjsQ4BxoMTz3iF` | `/auth/me` plan=growth; white-label eligible |
+
+Feature-by-feature (PASS):
+
+- **Starter (project 122):** effective plan starter; listing plan starter; allowances video_blueprints 8 / long_form_content 0 / campaign_reports 1; Studio `/projects/122/videos` 200; white-label not eligible.
+- **Get-Going:** effective plan get-going; allowances 20 / 30 / 2; Studio 200; white-label not eligible; new project inherits get-going.
+- **Growth:** effective plan growth; allowances 50 / 75 / 5; Studio 200; white-label eligible **true**; new project inherits growth.
+- **Agency commercial restriction:** `POST /stripe/checkout` with the agency price → **403** ("coming soon").
+- **Persistence:** Starter entitlement stable under a brand-new session and on repeat fetch.
+- **Lifecycle (signed webhooks, synthetic probe created + removed):** upgrade get-going→growth ✓; scheduled cancel keeps access until period end then `ineligible` (no allowances) ✓; past_due within 72h grace keeps plan, beyond grace → `ineligible` ✓; recovery restores growth ✓; renewal preserves purchased video credit (300s→300s) ✓.
+
+Sandbox reconciliation (no payments repeated, no manual promotions):
+
+- `charl_7890edakjh@gmail.com` completed subscriptions → account `hjT4ZDC6...`; canonical Starter `sub_1UpPgGGfF1AjsQ4B5Y2A58Hr` kept. Cancelled 3 superseded duplicate active subs (`sub_1UpP2ZGfF1AjsQ4BgHg60zx2`, `sub_1UpP3HGfF1AjsQ4BHs1Pvd8G`, `sub_1UpP3vGfF1AjsQ4B63JIyGOh`).
+- `charlieokos2001@gmail.com` → account `pt3sZy3a...`; Growth `sub_1USRSqGfF1AjsQ4BxoMTz3iF` kept.
+- Active sandbox subscriptions after reconciliation: **2** (both canonical). DB entitlement state unchanged.
 
 ## Turnstile owner setup (free)
 
