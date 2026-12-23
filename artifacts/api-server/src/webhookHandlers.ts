@@ -4,7 +4,7 @@ import { usersTable, adminNotificationsTable, subscriptionAdjustmentsTable } fro
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { logger } from "./lib/logger.js";
 import { creditPurchasedSeconds, resetMonthlySecondsForUser } from "./lib/videoWallet.js";
-import { getBundleBySeconds } from "./lib/videoConfig.js";
+import { validatePackCheckout } from "./lib/packCheckoutValidation.js";
 import { getMonthlySecondsByPlan } from "./lib/videoConfig.js";
 import { applyOwnerPlanToProjects } from "./lib/planLimits.js";
 import { clearStalePeriodEntitlements } from "./lib/periodEntitlements.js";
@@ -477,6 +477,9 @@ async function handleInvoicePaymentProblem(event: StripeEvent): Promise<void> {
 async function handleCheckoutCompleted(event: StripeEvent): Promise<void> {
   const session = event.data.object as {
     id: string;
+    status?: string | null;
+    currency?: string | null;
+    customer?: string | { id?: string } | null;
     metadata?: Record<string, string> | null;
     amount_total?: number | null;
     payment_status?: string;
@@ -485,33 +488,47 @@ async function handleCheckoutCompleted(event: StripeEvent): Promise<void> {
   const meta = session.metadata ?? {};
   if (meta.type !== "video_seconds") return;
 
-  const { userId, seconds: secondsStr, plan } = meta;
-  if (!userId || !secondsStr) {
-    logger.warn({ sessionId: session.id }, "video_seconds checkout missing userId/seconds metadata");
-    return;
+  // Same authoritative validation as the authenticated verification endpoint:
+  // account ownership against the session's Stripe customer, approved bundle,
+  // paid + complete status, commercial currency and catalogue price.
+  const check = await validatePackCheckout(session);
+  if (!check.ok) {
+    if (check.reason === "payment_not_confirmed") {
+      logger.warn(
+        { sessionId: session.id, paymentStatus: session.payment_status, status: session.status },
+        "Video-credit checkout not paid yet - awaiting async payment confirmation",
+      );
+      return;
+    }
+    logger.error(
+      { sessionId: session.id, reason: check.reason },
+      "Video-credit checkout failed authoritative validation - not crediting",
+    );
+    throw new RetryableWebhookError("pack_checkout_not_credited", {
+      sessionId: session.id,
+      reason: check.reason,
+    });
   }
 
-  const seconds      = parseInt(secondsStr, 10);
-  const blueprints   = getBundleBySeconds(seconds)?.blueprints ?? Math.floor(seconds / 15);
-  const amountPaidUsd = (session.amount_total ?? 0) / 100;
-
-  if (!Number.isFinite(seconds) || seconds <= 0) {
-    logger.warn({ sessionId: session.id, secondsStr }, "Invalid seconds in video_seconds checkout metadata");
-    return;
-  }
-
-  if (session.payment_status !== "paid") {
-    logger.warn({ sessionId: session.id, paymentStatus: session.payment_status }, "checkout.session.completed but payment_status != paid - skipping");
-    return;
-  }
-
-  try {
-    const balance = await creditPurchasedSeconds(userId, seconds, session.id, amountPaidUsd, plan, blueprints);
-    logger.info({ userId, seconds, blueprints, amountPaidUsd, newSeconds: balance.purchasedSecondsRemaining, newBlueprints: balance.purchasedBlueprints }, "Video credits + blueprints purchased and applied");
-  } catch (err) {
-    logger.error({ err, userId, seconds, sessionId: session.id }, "Failed to credit purchased video seconds");
-    throw err;
-  }
+  const balance = await creditPurchasedSeconds(
+    check.userId,
+    check.bundle.seconds,
+    session.id,
+    check.amountPaidUsd,
+    meta.plan,
+    check.bundle.blueprints,
+  );
+  logger.info(
+    {
+      userId: check.userId,
+      seconds: check.bundle.seconds,
+      blueprints: check.bundle.blueprints,
+      amountPaidUsd: check.amountPaidUsd,
+      newSeconds: balance.purchasedSecondsRemaining,
+      newBlueprints: balance.purchasedBlueprints,
+    },
+    "Video credits + blueprints purchased and applied",
+  );
 }
 
 export class WebhookHandlers {
@@ -606,7 +623,10 @@ export class WebhookHandlers {
         }
       }
 
-      if (event.type === "checkout.session.completed") {
+      if (
+        event.type === "checkout.session.completed" ||
+        event.type === "checkout.session.async_payment_succeeded"
+      ) {
         // Pack credit failure must never be swallowed: propagate (503) so the
         // genuine event is redelivered. Crediting is idempotent per session.
         await handleCheckoutCompleted(event);

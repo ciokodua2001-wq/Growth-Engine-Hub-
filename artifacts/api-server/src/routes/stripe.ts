@@ -8,7 +8,7 @@ import { getAuth } from "../lib/supabaseAuth.js";
 import { db } from "@workspace/db";
 import { usersTable, videoSecondLogsTable, subscriptionAdjustmentsTable } from "@workspace/db";
 import { creditPurchasedSeconds } from "../lib/videoWallet.js";
-import { getBundleBySeconds } from "../lib/videoConfig.js";
+import { validatePackCheckout } from "../lib/packCheckoutValidation.js";
 import { desc, eq } from "drizzle-orm";
 import { logger } from "../lib/logger.js";
 import { getBundleBySeconds, CREDIT_BUNDLES } from "../lib/videoConfig.js";
@@ -522,45 +522,62 @@ router.get("/stripe/checkout/video-credits/verify", async (req, res) => {
     const stripe = getUncachableStripeClient();
     const session = await stripe.checkout.sessions.retrieve(sessionId);
 
-    // Strict ownership: the session must name THIS account AND belong to its
-    // billing customer. Opening another customer's Checkout URL can never
-    // credit (or reveal) anything for the logged-in account.
+    // Strict ownership: the session must name THIS account. Opening another
+    // customer's Checkout URL can never credit (or reveal) anything for the
+    // logged-in account. Customer/bundle/price/currency/paid validation is the
+    // SAME authoritative function the webhook uses.
     if (session.metadata?.userId !== userId) {
       res.status(403).json({ error: "This checkout session belongs to another account.", verified: false });
       return;
     }
-    const [owner] = await db.select({ stripeCustomerId: usersTable.stripeCustomerId })
-      .from(usersTable).where(eq(usersTable.id, userId));
-    const sessionCustomer = typeof session.customer === "string" ? session.customer : session.customer?.id ?? null;
-    if (!owner?.stripeCustomerId || !sessionCustomer || owner.stripeCustomerId !== sessionCustomer) {
-      res.status(409).json({ error: "Checkout customer does not match the account billing customer.", verified: false });
+
+    const check = await validatePackCheckout(session as unknown as Parameters<typeof validatePackCheckout>[0]);
+    if (!check.ok) {
+      if (check.reason === "not_pack") {
+        res.status(400).json({ verified: false, error: "Not a video-credit Checkout session." });
+        return;
+      }
+      if (check.reason === "payment_not_confirmed") {
+        res.json({
+          paid: false, fulfilled: false, pending: true,
+          creditedSeconds: 0, creditedBlueprints: 0, amountPaidUsd: null,
+          type: session.metadata?.type ?? null,
+        });
+        return;
+      }
+      const ownership = check.reason === "ownership_mismatch" || check.reason === "account_not_found";
+      res.status(409).json({
+        verified: false,
+        paid: session.payment_status === "paid",
+        fulfilled: false,
+        reason: check.reason,
+        error: ownership
+          ? "Checkout customer does not match the account billing customer."
+          : "Paid pack does not match the approved catalogue.",
+      });
       return;
     }
 
-    const paid = session.payment_status === "paid";
+    const paid = true;
     let [log] = await db.select().from(videoSecondLogsTable)
       .where(eq(videoSecondLogsTable.stripeSessionId, sessionId));
 
     // Durable on-demand reconciliation (same idempotent ledger used by the
     // webhook): a paid pack whose webhook was delayed still settles from
-    // authoritative Stripe data. Only approved catalogue bundles are credited,
-    // and only when the paid amount matches that catalogue price.
-    if (paid && !log && session.metadata?.type === "video_seconds") {
-      const seconds = parseInt(session.metadata.seconds ?? "", 10);
-      const bundle = getBundleBySeconds(seconds);
-      if (!bundle || session.amount_total !== Math.round(bundle.priceUsd * 100)) {
-        res.status(409).json({ verified: false, error: "Paid pack does not match the approved catalogue.", paid: true, fulfilled: false });
-        return;
-      }
-      await creditPurchasedSeconds(userId, bundle.seconds, sessionId, session.amount_total / 100, session.metadata.plan, bundle.blueprints);
+    // authoritative Stripe data that already passed the catalogue validation.
+    if (!log) {
+      await creditPurchasedSeconds(
+        check.userId, check.bundle.seconds, sessionId, check.amountPaidUsd,
+        session.metadata?.plan, check.bundle.blueprints,
+      );
       [log] = await db.select().from(videoSecondLogsTable)
         .where(eq(videoSecondLogsTable.stripeSessionId, sessionId));
     }
 
     res.json({
       paid,
-      fulfilled: paid && !!log,
-      pending: paid && !log,
+      fulfilled: !!log,
+      pending: !log,
       creditedSeconds: log ? Math.max(0, log.secondsChanged) : 0,
       creditedBlueprints: log ? Math.max(0, log.blueprintChanged) : 0,
       amountPaidUsd: log?.amountPaidUsd ?? null,

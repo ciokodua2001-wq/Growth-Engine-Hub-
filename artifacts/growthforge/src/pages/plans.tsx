@@ -324,6 +324,23 @@ export default function PlansPage() {
       .catch(() => {});
   }, []);
 
+  // Load the current subscription from the server on EVERY visit to /plans,
+  // completely independently of any Checkout return state. Ordinary navigation
+  // must always show the account's real plan, status and management options.
+  useEffect(() => {
+    if (!isLoaded || !user) return;
+    let cancelled = false;
+    fetch("/api/stripe/subscription")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { plan?: string; status?: string | null } | null) => {
+        if (cancelled || !data) return;
+        setUserPlan(data.plan ?? null);
+        setSubStatus(data.status ?? null);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isLoaded, user]);
+
   // Load current user subscription from the server (source of truth).
   // When returning from Stripe Checkout (?checkout=success) we do NOT trust the
   // URL: poll the server until an active paid subscription is confirmed, then

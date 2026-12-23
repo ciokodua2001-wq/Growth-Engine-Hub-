@@ -53,7 +53,7 @@ const packEvent = () =>
     created: Math.floor(Date.now() / 1000), livemode: false,
     data: { object: {
       id: SESSION_PACK, object: "checkout.session", mode: "payment", status: "complete",
-      payment_status: "paid", amount_total: 4500, customer: PACK_CUS,
+      payment_status: "paid", amount_total: 4500, currency: "usd", customer: PACK_CUS,
       metadata: { type: "video_seconds", userId: PACK_USER, seconds: "300", plan: "starter" },
     } },
   });
@@ -120,6 +120,27 @@ describe("webhook fulfillment recovery (database-backed HTTP)", () => {
     expect(bad.status).toBe(400);
   });
 
+  it("refuses to credit when currency, price or customer ownership does not match", async () => {
+    const before = await db.select().from(videoSecondLogsTable).where(eq(videoSecondLogsTable.userId, PACK_USER));
+    const base = () => JSON.parse(packEvent());
+    const variants: Array<[string, (e: ReturnType<typeof base>) => void]> = [
+      ["presentment currency is not commercial USD", (e) => { e.data.object.currency = "cad"; }],
+      ["amount does not match catalogue price", (e) => { e.data.object.amount_total = 100; }],
+      ["session customer is not the account's billing customer", (e) => { e.data.object.customer = "cus_someone_else"; }],
+    ];
+    for (const [, mutate] of variants) {
+      const event = base();
+      event.data.object.id = `cs_test_wfr_bad_${crypto.randomUUID().slice(0, 8)}`;
+      mutate(event);
+      const payload = JSON.stringify(event);
+      const res = await request(app).post("/api/stripe/webhook").set("Content-Type", "application/json")
+        .set("Stripe-Signature", sign(payload)).send(payload);
+      expect(res.status).toBe(503);
+    }
+    const after = await db.select().from(videoSecondLogsTable).where(eq(videoSecondLogsTable.userId, PACK_USER));
+    expect(after).toHaveLength(before.length);
+  });
+
   it("returns 503 when activation cannot complete, then activates exactly once on redelivery", async () => {
     const payload = subEvent();
     retrieve.mockRejectedValueOnce(new Error("simulated Stripe outage"));
@@ -145,7 +166,7 @@ describe("webhook fulfillment recovery (database-backed HTTP)", () => {
     const [wallet] = await db.select().from(videoWalletsTable).where(eq(videoWalletsTable.userId, SUB_USER));
     expect(wallet.monthlyVideoSeconds).toBe(750);
     expect(wallet.purchasedBlueprints).toBe(0);
-    expect(wallet.monthlyBlueprints ?? wallet.purchasedBlueprints).toBeDefined();
+    expect(wallet.purchasedVideoSeconds).toBe(0);
     const logs = await db.select().from(videoSecondLogsTable).where(eq(videoSecondLogsTable.userId, SUB_USER));
     expect(logs.filter((l) => l.type === "monthly_reset" && l.secondsChanged === 750)).toHaveLength(1);
   });
