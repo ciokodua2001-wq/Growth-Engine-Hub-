@@ -2,8 +2,8 @@
 
 > **Deadline (UTC):** 2026-12-21T05:54:53Z  (countdown started 2026-12-20T19:54:53Z)
 > **Time remaining:** ~9h45m at last update.
-> **HEAD:** `845ee4d` (concierge booking lifecycle + serializer + server TZ + centralised confirmation).
-> **Last updated:** 2026-12-21 (launch-completion mode).
+> **HEAD:** `42903b5` (server-authoritative subscription management + browser acceptance).
+> **Last updated:** 2026-12-23 (subscription billing integrity + browser acceptance).
 
 ## Status legend
 - [x] Done + verified this programme
@@ -139,3 +139,39 @@
 
 ## Deployment history (this programme)
 `46c11bd` wallet idempotency+seats+dialogue → `a0759e2` billing period → `7c6d2c3` Instagram fixture → `4c72e77` remove calendar resets + DB tests → `f0f2bca` Better Auth seats → `697ea0c` period-keyed quotas.
+
+
+## Subscription billing integrity + browser acceptance (2026-12-23)
+
+### A. Duplicate subscriptions prevented permanently (P0) — DONE
+- [x] Per-account DB mutex `subscription_checkout_locks` (atomic claim, TTL, token-checked release) — concurrent Checkout/plan-change requests get 409 instead of creating duplicates.
+- [x] `subscription_pending_checkouts` reuses the in-flight Checkout session on repeated clicks/retries; abandoned open sessions are expired.
+- [x] Server checks live Stripe subscriptions before creating any Checkout; never creates a second subscription.
+- [x] Upgrades/downgrades modify the EXISTING subscription via `POST /stripe/subscription/change` (same `sub_...` id preserved).
+- [x] Proration defined + displayed before confirmation (Stripe invoice preview; `plans.tsx` confirmation modal; `create_prorations`, no immediate charge).
+- [x] Delayed webhooks/payment retries safe (immediate server reconciliation + idempotent webhook, item-level `current_period_*` support).
+- [x] One-time video packs remain `mode: "payment"`, independent of subscriptions.
+- [x] Purchased credits preserved on plan change; monthly allowance reconciled (verified 120s purchased kept, monthly -> 750s).
+- [x] DB-backed integration tests prove concurrent requests cannot produce duplicate subscriptions (12 cases).
+- [x] Prospective evidence on live DEV test-mode: existing Starter -> Growth returns `change_plan` preview (no new subscription); Stripe live subscription count unchanged at 2.
+
+### B. Browser acceptance (authenticated ordinary customers) — DONE
+- [x] Starter: project 122 displays Starter; Starter features unlock; Settings/Studio/usage agree.
+- [x] Get-Going: campaign creation + social scheduling unlocked (draft post shows "Schedule for later").
+- [x] Growth: white-label branding (`/settings/branding`) + reports (`Generate Report`) unlocked.
+- [x] No incorrect upgrade prompts (fixed "Start Free Trial" CTA for paid users; active tier shows "Current plan").
+- [x] Entitlements persist after logout, login and refresh.
+- [x] Dashboard, Settings, Studio, usage indicators agree (`/api/auth/me`, `/api/stripe/subscription`, project plan).
+- [x] Existing paid customer upgrading to Growth gets the proration modal — no premature success banner; cancel leaves plan unchanged.
+
+### C. Checkout verification strengthened — DONE
+- [x] Requires explicit ownership (`metadata.userId`) — missing -> 400; conflicting -> 403.
+- [x] Requires subscription mode, matching Stripe customer, matching subscription id, intended tier.
+- [x] Exact purchased price validated against the approved catalogue (`metadata.plan`, active, monthly, USD).
+- [x] Access must reflect the applicable subscription status (effective plan == intended tier, subscription active/trialing).
+
+### D. Release closure
+- [x] Focused test suite: 12/12 passed.
+- [x] Full regression: 708 passed / 3 skipped / 0 failed.
+- [x] API + frontend typechecks clean; API + frontend builds clean; DEV deployment at `42903b5`.
+- [x] No subscription cancellations, payments, production modifications or test-account deletions performed.
