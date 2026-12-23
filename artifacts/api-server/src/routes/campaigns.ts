@@ -489,7 +489,7 @@ router.get("/projects/:id/reports/:reportId/pdf", async (req, res): Promise<void
     const reportTitle = `${(report.type ?? "Campaign").charAt(0).toUpperCase() + (report.type ?? "Campaign").slice(1)} Performance Report`;
     const periodLabel = report.period ?? "Monthly";
 
-    let y = await pdfHeader(doc, reportTitle, `Period: ${periodLabel} · Generated ${generated}`, branding, undefined, palette);
+    let y = await pdfHeader(doc, reportTitle, `${req.project!.name} · Period: ${periodLabel} · Generated ${generated}`, branding, undefined, palette);
 
     const section = (label: string) => {
       if (y + 40 > doc.page.height - 55) { doc.addPage(); y = 55; }

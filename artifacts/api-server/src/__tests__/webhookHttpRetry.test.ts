@@ -9,7 +9,25 @@ import crypto from "node:crypto";
 import { eq } from "drizzle-orm";
 import { db, usersTable } from "@workspace/db";
 
-const SECRET = process.env.STRIPE_WEBHOOK_SECRET ?? "";
+const SECRET = "whsec_local_webhook_recovery_fixture";
+const { fulfill } = vi.hoisted(() => ({ fulfill: vi.fn() }));
+vi.mock("../stripeClient.js", async () => {
+  const { default: Stripe } = await import("stripe");
+  const stripe = new Stripe("sk_test_local_fixture_no_network");
+  return {
+    getStripeSync: async () => ({ processWebhook: (payload: Buffer, signature: string) =>
+      stripe.webhooks.constructEvent(payload, signature, SECRET) }),
+    getUncachableStripeClient: () => ({
+      webhooks: stripe.webhooks,
+      invoices: { retrieve: async () => ({ status: "paid", metadata: {}, billing_reason: "subscription_cycle" }) },
+      subscriptions: { retrieve: async () => ({ status: "active", items: { data: [{ price: {
+        id: "price_fixture", product: { id: "prod_fixture", metadata: { plan: "growth" } },
+      } }] } }) },
+    }),
+  };
+});
+vi.mock("../routes/index.js", async () => ({ default: (await import("express")).default.Router() }));
+vi.mock("../lib/betterAuth.js", () => ({ auth: { handler: () => new Response(null, { status: 404 }) } }));
 const CUS = `cus_whr_${crypto.randomUUID().slice(0, 8)}`;
 const SUB = `sub_whr_${crypto.randomUUID().slice(0, 8)}`;
 const USER = `__whr_${crypto.randomUUID().slice(0, 8)}__`;
@@ -19,7 +37,7 @@ vi.mock("../lib/renewalFulfillments.js", async (importOriginal) => {
   return {
     ...actual,
     // simulate the database being unavailable before the durable intent exists
-    fulfilRenewal: async () => ({ fulfilled: false, error: "simulated_db_outage" }),
+    fulfilRenewal: fulfill,
     renewalIntentExists: async () => false,
   };
 });
@@ -43,7 +61,7 @@ const sign = (payload: string) => {
   return `t=${t},v1=${v1}`;
 };
 
-describe.skipIf(!SECRET)("webhook HTTP retry propagation", () => {
+describe("webhook HTTP retry propagation", () => {
   let app: typeof import("../app.js").default;
   beforeAll(async () => {
     app = (await import("../app.js")).default;
@@ -58,12 +76,19 @@ describe.skipIf(!SECRET)("webhook HTTP retry propagation", () => {
   });
 
   it("returns a RETRYABLE 503 when the obligation cannot be persisted", async () => {
+    fulfill.mockResolvedValueOnce({ fulfilled: false, error: "simulated_db_outage" });
     const payload = invoiceEvent();
-    const res = await request(app).post("/api/stripe/webhook")
+    const res= await request(app).post("/api/stripe/webhook")
       .set("Content-Type", "application/json")
       .set("Stripe-Signature", sign(payload))
       .send(payload);
     expect(res.status).toBe(503);
+    expect(fulfill).toHaveBeenCalledTimes(1);
+    fulfill.mockResolvedValueOnce({ fulfilled: true });
+    await request(app).post("/api/stripe/webhook")
+      .set("Content-Type", "application/json").set("Stripe-Signature", sign(payload))
+      .send(payload).expect(200);
+    expect(fulfill).toHaveBeenCalledTimes(2);
   });
 
   it("keeps 400 for an invalid signature", async () => {
