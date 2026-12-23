@@ -23,6 +23,25 @@ import {
   buildAdjustmentIntent, persistAdjustmentIntent, settlePaidAdjustment,
 } from "../lib/subscriptionUpgrade.js";
 import { fulfilRenewal } from "../lib/renewalFulfillments.js";
+import * as videoConfig from "../lib/videoConfig.js";
+
+/**
+ * Commercial pricing comes from the AUTHORITATIVE production bundle catalogue,
+ * never from literals in the harness. (A previous harness revision charged
+ * 4500 cents while crediting the 120s/8-blueprint Starter Boost bundle - that
+ * transaction is preserved as historical evidence and is NOT rewritten here.)
+ */
+type Bundle = { label: string; seconds: number; blueprints: number; priceUsd: number };
+const CATALOGUE: Bundle[] = Object.values(videoConfig as Record<string, unknown>)
+  .flatMap((v) => (Array.isArray(v) ? v : []))
+  .filter((b): b is Bundle =>
+    !!b && typeof (b as Bundle).label === "string" &&
+    typeof (b as Bundle).seconds === "number" && typeof (b as Bundle).priceUsd === "number");
+const bundleFor = (label: string): Bundle => {
+  const b = CATALOGUE.find((x) => x.label === label);
+  if (!b) throw new Error(`bundle not in production catalogue: ${label}`);
+  return b;
+};
 
 const ENABLED = process.env.GF_ACCEPTANCE === "1";
 const KEY = process.env.STRIPE_SECRET_KEY ?? "";
@@ -111,11 +130,14 @@ describe.skipIf(!ENABLED)("application-linked customer journey", () => {
     expect(b.seconds).toBe(30);
 
     // 8-9. Starter Boost purchase (real Stripe payment intent, real credit service)
+    const boost = bundleFor("Starter Boost");
+    expect(boost).toMatchObject({ seconds: 120, blueprints: 8, priceUsd: 19 });
     const pi = await api("POST", "payment_intents", {
-      amount: "4500", currency: "usd", customer: customer.id, payment_method: pm.id,
+      amount: String(Math.round(boost.priceUsd * 100)), currency: "usd",
+      customer: customer.id, payment_method: pm.id,
       confirm: "true", "automatic_payment_methods[enabled]": "true", "automatic_payment_methods[allow_redirects]": "never",
     });
-    await creditPurchasedSeconds(userId, 120, `cs_accept_${tag}`, 45, "starter", 8);
+    await creditPurchasedSeconds(userId, boost.seconds, `cs_accept_${tag}`, boost.priceUsd, "starter", boost.blueprints);
     b = await balances(userId);
     console.log("STAGE after Starter Boost:", JSON.stringify(b.raw), "pi:", pi.id);
     expect(b.seconds).toBe(150);
