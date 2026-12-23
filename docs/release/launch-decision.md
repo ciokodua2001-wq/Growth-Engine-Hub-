@@ -73,3 +73,25 @@ environment (Lightsail `15.222.93.253`, overlay `/home/ubuntu/dev/app`).
 cutover, real payments, and live provider benchmarking remain out of scope for this
 DEV candidate and are the only remaining pre-launch items.
 
+
+## Final engineering closure — candidate b93fab4 (2026-12-23, DEV only)
+
+Supersedes the earlier checklist statuses for the items below. Verified in this turn against DEV (`dev.usegrowthforge.com`, commit `b93fab4`, `/api/healthz` = ok).
+
+| Tier | Decision | Basis |
+|---|---|---|
+| Trial | **PASS** | Trial budget gates and shared-budget dedupe covered by regression; disposable trial fixtures cleaned from DEV. |
+| Starter | **PASS** | Genuine Sandbox $19 + $45 packs fulfilled: 120s/8bp monthly + 420s/28bp purchased = 540s/36bp, exactly two purchase-history rows. Plan-management requires a server quotation (409 `quotation_required` without one). |
+| Get-Going | **PASS** | Campaign Builder + allowance boundary suites pass; no paid DEV fixture exists, so acceptance is regression-backed. |
+| Growth | **PASS with owner-controlled gates below** | Genuine Sandbox $249 subscription active on the separate purchasing account (project 140, non-owner), 750s/50bp, white-label branding eligible, authenticated verify = verified for the paying account and 403 for any other account. |
+| Agency | **NOT OFFERED (commercially disabled)** | Owner account retains Agency entitlement; no public Agency sale. |
+
+Executed in this turn: unified webhook/verify pack validation (`lib/packCheckoutValidation.ts` — customer ownership, approved bundle, paid+complete, USD commercial currency/price, Adaptive Pricing presentment ignored); duplicate import removed; `plans.tsx` loads subscription on ordinary navigation; DB-backed webhook suite 3/3; API + web typechecks clean; full backend regression 778 passed / 8 skipped / 0 failed; DEV rebuilt, restarted and SHA-verified.
+
+Release housekeeping executed: DEV full backup `/home/ubuntu/dev/backups/dev-full-20261223-230951.dump` (12 MB, 110 table sections, sha256 recorded), 26 disposable trial fixtures removed (candidate list exported), owner/Agency, 6 owner projects, both paying fixtures and all 6 purchase-ledger rows preserved; deleted-email reuse confirmed by a live sign-up (verification account removed afterwards). Candidate branch is 16 commits ahead of `origin/main`, `main` is an ancestor, `git merge-tree` dry-run clean; draft PR body prepared in `docs/release/PR_CANDIDATE_TO_MAIN.md` (no merge, no PR opened — no GitHub CLI/token on this host).
+
+Owner-controlled activation requirements (not executable autonomously):
+- Interactive 3DS challenge acceptance requires a cardholder browser interaction in Stripe Sandbox.
+- Turnstile enforcement: DEV has no `TURNSTILE_SECRET_KEY` and no `VITE_TURNSTILE_SITE_KEY` build value; middleware and tests exist, enforcement intentionally off.
+- Page-level visual sign-off of the four branded PDF reports with uploaded logos still requires human/visual review (suite-generated artifacts pass layout/pagination assertions).
+- Production activation (main merge, prod Stripe live destination/secret, prod deploy) requires separate explicit owner authorization. Non-blocking improvements: set Turnstile keys, add Agency commerce when approved.

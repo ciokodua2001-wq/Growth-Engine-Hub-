@@ -57,3 +57,24 @@ DEV only. No production modifications, real payments, customer communications or
 - [ ] Verify business smoke gates: hosted Growth activation, pack history and balances, app-linked billing boundaries, 3DS, and PDF page-level visual sign-off. No paid providers and no production credentials.
 - [ ] During rollout, check health/version, login, projects, four exports, webhook signature errors, paid events without ledger entries, duplicate credits, job error rate and backup age. Halt on any bad SHA, authentication lockout, financial event rejection, missing paid entitlement, or repeat credit.
 - **Rollback:** Stop further rollout, keep the webhook backlog intact, restore prior paired API/web artifacts by SHA, and verify health/version/auth and persistence. For Turnstile lockout turn off enforcement in DEV first. Do not roll back Stripe records, delete ledger rows or replay without checking idempotency. Database restore requires a separately approved incident plan, paused writers, and Stripe-to-ledger reconciliation for all events after the snapshot.
+
+## Final DEV verification and production promotion path (candidate b93fab4)
+
+Verified this turn: DEV `growthforge-dev-api` restarted via `scripts/deploy-dev.sh`; `/api/version` returned `{"commit":"b93fab4",...}`; `/api/healthz` returned `{"status":"ok"}`; full backend regression 778 passed / 8 skipped / 0 failed; API and web `tsc --noEmit` clean.
+
+### Production promotion (only after explicit owner authorization; never merged into main here)
+1. Preserve current prod: `scripts/backup-prod-db.sh` (or the AWS prod backup path) — verify restore list and checksum before any deploy. Keep the previous API and web artifacts + systemd unit.
+2. Confirm prod Stripe live destination URL, subscribed events, and that the running service verifies that exact signing secret (`STRIPE_WEBHOOK_SECRET` / secondary). Never reuse a Sandbox secret in production and never bypass signature checks.
+3. Deploy with the same sequence as DEV (build API, build web, restart service, poll `/api/version` for the candidate SHA and `/api/healthz` = ok). Capture both outputs as the deploy record.
+4. Post-deploy smoke (read-only, no live payment): login, owner projects intact, plan/status/wallet for known paid accounts, four PDF exports, webhook journal for signature errors, paid Stripe events without ledger rows, duplicate credits, job error rate, backup age.
+5. Halt on: wrong SHA, authentication lockout, financial event rejection, missing paid entitlement, repeated credit.
+
+### Monitoring
+- `/api/version` SHA matches the approved candidate; `/api/healthz` OK; journald for `Stripe webhook retryable failure`, `failed authoritative validation`, `verified event not applied`, `Activation: ... failed`.
+- Ledger reconciliation: `GET /api/stripe/reconciliation`; DB check of `purchased_credit` duplicates by `stripe_session_id` and `monthly_reset` duplicates per period.
+- Backups: `scripts/check-backups.sh`; confirm newest dump age and checksum.
+
+### Rollback
+- Stop rollout; keep webhook backlog intact; restore previous paired API/web artifacts by SHA; restart; verify `/api/version`, health, login and persisted plans.
+- Do not edit Stripe records or delete ledger rows to "fix" state; replay only idempotent webhook events after confirming the validator matches.
+- Database restore needs a separately approved incident plan (pause writers, restore snapshot, reconcile Stripe-to-ledger for all events after the snapshot). DEV restore rehearsal is verified from `dev-full-20261223-230951.dump` (pg_restore --list = 110 table sections, sha256 recorded beside the dump).
