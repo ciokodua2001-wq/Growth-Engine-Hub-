@@ -166,15 +166,43 @@ export async function preflightSubscriptionChange(params: {
   }
 
   // Outstanding invoices: never credit time that has not been paid for.
+  // FAIL CLOSED: if authoritative verification is unavailable we refuse the
+  // upgrade rather than risk crediting time that has not actually been paid.
   let outstandingInvoiceId: string | null = null;
   let hostedUrl: string | null = null;
   try {
-    const invoices = await stripe.invoices.list({ customer: customerId, status: "open", limit: 10 });
-    const open = (invoices.data ?? []).filter((i) => {
-      const inv = i as unknown as { subscription?: string | { id: string } | null; status?: string | null };
-      const subId = typeof inv.subscription === "string" ? inv.subscription : inv.subscription?.id ?? null;
-      return (inv.status ?? "open") === "open" && (subId === subscription.id || !subId);
-    });
+    const open: Array<{ id: string; hosted_invoice_url?: string | null }> = [];
+    // Subscription-specific filtering, paginated, supporting BOTH the legacy
+    // top-level `subscription` reference and the current
+    // `parent.subscription_details.subscription` structure.
+    let startingAfter: string | undefined;
+    for (let page = 0; page < 5; page++) {
+      const res = await stripe.invoices.list({
+        customer: customerId,
+        status: "open",
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      });
+      const batch = (res.data ?? []) as Array<unknown>;
+      for (const raw of batch) {
+        const inv = raw as {
+          id: string;
+          hosted_invoice_url?: string | null;
+          subscription?: string | { id: string } | null;
+          parent?: { subscription_details?: { subscription?: string | null } | null } | null;
+        };
+        const subRef =
+          typeof inv.subscription === "string"
+            ? inv.subscription
+            : inv.subscription?.id ??
+              inv.parent?.subscription_details?.subscription ??
+              null;
+        if (subRef === subscription.id || subRef === null) open.push(inv);
+      }
+      if (!(res as { has_more?: boolean }).has_more) break;
+      startingAfter = batch.length ? (batch[batch.length - 1] as { id: string }).id : undefined;
+      if (!startingAfter) break;
+    }
     if (open.length > 0) {
       outstandingInvoiceId = open[0].id;
       hostedUrl = open[0].hosted_invoice_url ?? null;
@@ -186,7 +214,17 @@ export async function preflightSubscriptionChange(params: {
       });
     }
   } catch (err) {
-    logger.warn({ err, customerId }, "Preflight: could not list open invoices - continuing");
+    logger.error({ err, customerId }, "Preflight: outstanding-invoice verification unavailable - upgrade blocked (fail closed)");
+    return {
+      ok: false,
+      problems: [
+        {
+          code: "invoice_verification_unavailable",
+          message:
+            "We could not verify your billing status with our payment provider just now, so the upgrade has not been started. Nothing was charged - please try again in a few minutes.",
+        },
+      ],
+    };
   }
 
   return {
@@ -576,48 +614,179 @@ export async function recoverAdjustment(
  * pending_update_applied). Resolves the adjustment either by invoice id or by
  * the deterministic operation id, then applies the stored intent exactly once.
  */
+/**
+ * Apply a paid adjustment reported by a webhook (invoice.paid /
+ * pending_update_applied).
+ *
+ * STRICT correlation. A payment may only ever fulfil the adjustment it actually
+ * paid for. The incoming invoice is re-fetched from Stripe and verified against
+ * the adjustment: same customer, same subscription, same currency, same amount,
+ * the same billing period, the intended destination price actually applied on
+ * the subscription, and a settled invoice status. There is NO fallback that
+ * picks "the newest unapplied adjustment on this subscription" - an unrelated
+ * invoice can never fulfil a different upgrade, and a previously bound invoice
+ * id is never overwritten.
+ */
 export async function settlePaidAdjustment(params: {
-  invoiceId?: string | null;
+  stripe: Stripe;
+  invoiceId: string | null;
   subscriptionId?: string | null;
   paymentIntentId?: string | null;
   amountPaid?: number | null;
-}): Promise<{ found: boolean; applied: boolean; alreadyApplied: boolean }> {
-  let row: typeof subscriptionAdjustmentsTable.$inferSelect | undefined;
+}): Promise<{ found: boolean; applied: boolean; alreadyApplied: boolean; reason?: string }> {
+  const { stripe, invoiceId } = params;
+  if (!invoiceId) return { found: false, applied: false, alreadyApplied: false, reason: "no_invoice_id" };
 
-  if (params.invoiceId) {
-    [row] = await db
-      .select()
-      .from(subscriptionAdjustmentsTable)
-      .where(eq(subscriptionAdjustmentsTable.stripeInvoiceId, params.invoiceId));
+  // 1. authoritative invoice from Stripe
+  let invoice: Record<string, unknown>;
+  try {
+    invoice = (await stripe.invoices.retrieve(invoiceId)) as unknown as Record<string, unknown>;
+  } catch (err) {
+    logger.warn({ err, invoiceId }, "settlePaidAdjustment: invoice could not be retrieved - refusing to settle");
+    return { found: false, applied: false, alreadyApplied: false, reason: "invoice_unavailable" };
   }
-  if (!row && params.subscriptionId) {
-    const rows = await db
+  if (!invoiceIsSettled(invoice)) {
+    return { found: false, applied: false, alreadyApplied: false, reason: "invoice_not_settled" };
+  }
+
+  const inv = invoice as {
+    customer?: string | null;
+    currency?: string | null;
+    amount_paid?: number | null;
+    billing_reason?: string | null;
+    subscription?: string | { id: string } | null;
+    parent?: { subscription_details?: { subscription?: string | null } | null } | null;
+    lines?: {
+      data?: Array<{
+        period?: { start?: number | null; end?: number | null } | null;
+        price?: { id?: string } | null;
+        pricing?: { price_details?: { price?: string | null } | null } | null;
+      }>;
+    } | null;
+  };
+  // Prices referenced by this invoice's lines - independent Stripe evidence of
+  // WHAT was actually charged for.
+  const invPriceIds = new Set<string>();
+  for (const line of inv.lines?.data ?? []) {
+    const pid = line?.price?.id ?? line?.pricing?.price_details?.price ?? null;
+    if (pid) invPriceIds.add(pid);
+  }
+  const customerId = inv.customer ?? null;
+  const subId =
+    typeof inv.subscription === "string"
+      ? inv.subscription
+      : inv.subscription?.id ?? inv.parent?.subscription_details?.subscription ?? null;
+  if (!subId) return { found: false, applied: false, alreadyApplied: false, reason: "invoice_not_subscription" };
+  if (params.subscriptionId && params.subscriptionId !== subId) {
+    return { found: false, applied: false, alreadyApplied: false, reason: "subscription_mismatch" };
+  }
+  const invPeriodStart = inv.lines?.data?.[0]?.period?.start ?? null;
+
+  // 2. candidate adjustments: an exact invoice binding, otherwise rows created
+  //    before the invoice id could be persisted (interrupted write).
+  let rows = await db
+    .select()
+    .from(subscriptionAdjustmentsTable)
+    .where(eq(subscriptionAdjustmentsTable.stripeInvoiceId, invoiceId))
+    .limit(1);
+  let boundByExactId = rows.length > 0;
+
+  if (rows.length === 0) {
+    rows = await db
       .select()
       .from(subscriptionAdjustmentsTable)
       .where(
         and(
-          eq(subscriptionAdjustmentsTable.stripeSubscriptionId, params.subscriptionId),
+          eq(subscriptionAdjustmentsTable.stripeSubscriptionId, subId),
+          isNull(subscriptionAdjustmentsTable.stripeInvoiceId),
           isNull(subscriptionAdjustmentsTable.entitlementAppliedAt),
+          sql`${subscriptionAdjustmentsTable.status} in ('executing','payment_required','payment_confirmed')`,
         ),
       )
       .orderBy(sql`${subscriptionAdjustmentsTable.createdAt} desc`)
-      .limit(1);
-    row = rows[0];
+      .limit(5);
   }
-  if (!row) return { found: false, applied: false, alreadyApplied: false };
+  if (rows.length === 0) return { found: false, applied: false, alreadyApplied: false, reason: "no_matching_adjustment" };
+
+  // 3. the subscription must authoritatively be on the destination price
+  let sub: Stripe.Subscription | null = null;
+  try {
+    sub = await stripe.subscriptions.retrieve(subId);
+  } catch (err) {
+    logger.warn({ err, subscriptionId: subId }, "settlePaidAdjustment: subscription unavailable - waiting");
+    return { found: false, applied: false, alreadyApplied: false, reason: "subscription_unavailable" };
+  }
+  const pendingUpdate = (sub as unknown as { pending_update?: unknown }).pending_update ?? null;
+
+  let matched: typeof subscriptionAdjustmentsTable.$inferSelect | null = null;
+  for (const row of rows) {
+    // never overwrite a different invoice binding
+    if (row.stripeInvoiceId && row.stripeInvoiceId !== invoiceId) continue;
+    if (customerId && row.stripeCustomerId && row.stripeCustomerId !== customerId) continue;
+    if (row.stripeSubscriptionId !== subId) continue;
+    if (row.currency && inv.currency && row.currency !== inv.currency) continue;
+    // amount must match the quoted expectation (a genuinely $0 quoted upgrade
+    // settles at $0; anything else must match exactly)
+    if (
+      typeof inv.amount_paid === "number" &&
+      typeof row.amountPreviewed === "number" &&
+      inv.amount_paid !== row.amountPreviewed
+    ) {
+      continue;
+    }
+    // billing period must be the period the adjustment was calculated for
+    if (invPeriodStart !== null && row.billingPeriodStart) {
+      if (Math.floor(new Date(row.billingPeriodStart).getTime() / 1000) !== invPeriodStart) continue;
+    }
+    // Stripe must have actually applied the intended change (and not still be
+    // waiting on a pending update) before payment can entitle it
+    if (pendingUpdate) continue;
+    if (!subscriptionNowOnPrice(sub, row.toPriceId)) continue;
+
+    if (!boundByExactId) {
+      // Interrupted write before the invoice id was persisted: the invoice must
+      // independently prove it IS this adjustment's invoice - it must be a
+      // mid-cycle update invoice, it must be the subscription's latest invoice,
+      // and it must charge for the destination price. Subscription identity and
+      // matching numbers alone are NOT enough.
+      const latestId =
+        ((sub as unknown as { latest_invoice?: unknown }).latest_invoice as { id?: string } | null)?.id ?? null;
+      if (inv.billing_reason !== "subscription_update") continue;
+      if (latestId !== invoiceId) continue;
+      if (!invPriceIds.has(row.toPriceId)) continue;
+    }
+
+    matched = row;
+    break;
+  }
+
+  if (!matched) {
+    logger.warn(
+      { invoiceId, subscriptionId: subId, candidates: rows.length, pendingUpdate: !!pendingUpdate },
+      "settlePaidAdjustment: invoice does not correlate with any adjustment - refused",
+    );
+    return { found: false, applied: false, alreadyApplied: false, reason: "no_correlated_adjustment" };
+  }
+
+  if (matched.entitlementAppliedAt) {
+    return { found: true, applied: true, alreadyApplied: true };
+  }
 
   await db
     .update(subscriptionAdjustmentsTable)
     .set({
-      paymentConfirmedAt: row.paymentConfirmedAt ?? new Date(),
-      stripeInvoiceId: params.invoiceId ?? row.stripeInvoiceId,
-      stripePaymentIntentId: params.paymentIntentId ?? row.stripePaymentIntentId,
-      amountCharged: params.amountPaid ?? row.amountCharged,
+      paymentConfirmedAt: matched.paymentConfirmedAt ?? new Date(),
+      stripeInvoiceId: boundByExactId ? matched.stripeInvoiceId : invoiceId,
+      stripePaymentIntentId:
+        typeof invoice.payment_intent === "string"
+          ? invoice.payment_intent
+          : (invoice.payment_intent as { id?: string } | null)?.id ?? matched.stripePaymentIntentId,
+      amountCharged: typeof inv.amount_paid === "number" ? inv.amount_paid : matched.amountCharged,
       updatedAt: new Date(),
     })
-    .where(eq(subscriptionAdjustmentsTable.id, row.id));
+    .where(eq(subscriptionAdjustmentsTable.id, matched.id));
 
-  const res = await applyAdjustmentEntitlements(row.operationId);
+  const res = await applyAdjustmentEntitlements(matched.operationId);
   return { found: true, applied: res.applied, alreadyApplied: res.alreadyApplied };
 }
 

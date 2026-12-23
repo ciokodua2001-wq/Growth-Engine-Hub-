@@ -8,6 +8,7 @@ import { getBundleBySeconds } from "./lib/videoConfig.js";
 import { applyOwnerPlanToProjects } from "./lib/planLimits.js";
 import { clearStalePeriodEntitlements } from "./lib/periodEntitlements.js";
 import { settlePaidAdjustment } from "./lib/subscriptionUpgrade.js";
+import { claimRenewalFulfillment, isFullRenewalBillingReason } from "./lib/renewalFulfillments.js";
 import {
   activateFromSubscriptionCheckout,
   resolveAccountForStripeIdentity,
@@ -267,10 +268,9 @@ async function handleInvoicePaid(event: StripeEvent): Promise<void> {
   // 1. paid upgrade adjustment (proration invoice) -> apply stored intent once
   try {
     const settled = await settlePaidAdjustment({
+      stripe: await getUncachableStripeClient(),
       invoiceId,
       subscriptionId: subId,
-      paymentIntentId: typeof inv.payment_intent === "string" ? inv.payment_intent : inv.payment_intent?.id ?? null,
-      amountPaid: inv.amount_paid ?? null,
     });
     if (settled.found) {
       logger.info(
@@ -283,9 +283,19 @@ async function handleInvoicePaid(event: StripeEvent): Promise<void> {
     logger.error({ err, invoiceId }, "Stripe: settling paid adjustment from invoice.paid failed (worker will retry)");
   }
 
-  // 2. confirmed renewal -> replenish full monthly allowances exactly once
+  // 2. confirmed renewal -> replenish full monthly allowances exactly once.
+  //
+  // ONLY a genuine RENEWAL invoice qualifies: `subscription_cycle`. A proration
+  // invoice from a mid-cycle upgrade is `subscription_update` and must never be
+  // mistaken for a full monthly renewal. Replenishment is gated by a durable,
+  // unique marker (subscription, period_start), NOT by comparing against
+  // Stripe's reported subscription period - so both webhook orderings and
+  // duplicate deliveries converge on exactly one replenishment.
   const reason = inv.billing_reason ?? null;
-  if (reason !== "subscription_cycle" && reason !== "subscription_update") return;
+  if (!isFullRenewalBillingReason(reason)) {
+    logger.info({ invoiceId, billingReason: reason }, "Stripe: invoice settled but not a full renewal - no monthly replenishment");
+    return;
+  }
   if (!customerId) return;
 
   try {
@@ -319,16 +329,22 @@ async function handleInvoicePaid(event: StripeEvent): Promise<void> {
     if (!periodStartSec || !periodEndSec) return;
     const periodStart = new Date(periodStartSec * 1000);
     const periodEnd = new Date(periodEndSec * 1000);
+    if (!invoiceId) return;
 
-    // Replenish only for a period NEWER than the one already credited. The
-    // wallet reset is additionally period-keyed + row-locked, so a duplicate
-    // delivery of the same invoice cannot replenish twice.
-    const recordedStart = account.subscriptionPeriodStart ? new Date(account.subscriptionPeriodStart) : null;
-    const isNewerPeriod = !recordedStart || periodStart.getTime() > recordedStart.getTime();
-    if (!isNewerPeriod) {
+    const { claimed } = await claimRenewalFulfillment({
+      userId: account.id,
+      stripeSubscriptionId: subId!,
+      stripeInvoiceId: invoiceId,
+      billingReason: reason,
+      periodStart,
+      periodEnd,
+      plan,
+      amountPaid: inv.amount_paid ?? null,
+    });
+    if (!claimed) {
       logger.info(
         { invoiceId, userId: account.id, periodStart },
-        "Stripe: renewal already credited for this period - skipping duplicate replenishment",
+        "Stripe: renewal period already fulfilled - skipping duplicate replenishment",
       );
       return;
     }
@@ -362,12 +378,50 @@ async function handleInvoicePaymentProblem(event: StripeEvent): Promise<void> {
     id?: string;
     customer?: string | null;
     subscription?: string | { id: string } | null;
+    billing_reason?: string | null;
+    status?: string | null;
     attempt_count?: number | null;
     next_payment_attempt?: number | null;
   };
   const subId = typeof inv.subscription === "string" ? inv.subscription : inv.subscription?.id ?? null;
   const customerId = inv.customer ?? null;
+
+  // Only a RECURRING RENEWAL obligation puts an account into delinquency.
+  // An unsuccessful mid-cycle UPGRADE must leave the previous paid plan,
+  // its access and its remaining allowances exactly as they were.
+  if (!isFullRenewalBillingReason(inv.billing_reason)) {
+    logger.warn(
+      { eventType: event.type, invoiceId: inv.id, billingReason: inv.billing_reason },
+      "Stripe: non-renewal invoice payment problem - previous paid plan retained (no delinquency)",
+    );
+    return;
+  }
+
   try {
+    // A stale failure webhook arriving AFTER the customer recovered payment
+    // must not re-open delinquency.
+    const stripe = await getUncachableStripeClient();
+    if (inv.id) {
+      try {
+        const fresh = await stripe.invoices.retrieve(inv.id);
+        if (fresh.status === "paid") {
+          logger.info({ invoiceId: inv.id }, "Stripe: stale payment-failure webhook ignored - invoice already paid");
+          return;
+        }
+      } catch {
+        /* fall through to the conservative path below */
+      }
+    }
+
+    const sub = subId ? await stripe.subscriptions.retrieve(subId) : null;
+    if (sub && ["active", "trialing"].includes(sub.status)) {
+      logger.info(
+        { invoiceId: inv.id, subscriptionId: subId, status: sub.status },
+        "Stripe: subscription is still payable - not marking the account delinquent",
+      );
+      return;
+    }
+
     const account = await resolveAccountForStripeIdentity({ customerId, subscriptionId: subId });
     if (!account?.id) return;
     await db
@@ -506,7 +560,7 @@ export class WebhookHandlers {
             const full = await stripe.subscriptions.retrieve(sub.id, { expand: ["latest_invoice"] });
             if (event.type === "customer.subscription.pending_update_applied") {
               const inv = (full as unknown as { latest_invoice?: { id?: string } }).latest_invoice ?? null;
-              await settlePaidAdjustment({ invoiceId: inv?.id ?? null, subscriptionId: full.id });
+              await settlePaidAdjustment({ stripe, invoiceId: inv?.id ?? null, subscriptionId: full.id });
             } else {
               await db
                 .update(subscriptionAdjustmentsTable)

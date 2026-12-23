@@ -33,7 +33,7 @@ export function subscriptionPeriod(sub: Stripe.Subscription): { start: number | 
 }
 import type Stripe from "stripe";
 import { eq, sql, and, gt } from "drizzle-orm";
-import { db, usersTable, subscriptionPendingCheckoutsTable } from "@workspace/db";
+import { db, videoWalletsTable, usersTable, subscriptionPendingCheckoutsTable } from "@workspace/db";
 import { logger } from "./logger.js";
 import { applyOwnerPlanToProjects } from "./planLimits.js";
 import { resetMonthlySecondsForUser } from "./videoWallet.js";
@@ -581,7 +581,29 @@ export async function syncUserEntitlementFromSubscription(
         "Generic subscription sync skipped wallet replenishment: a paid adjustment is awaiting reconciliation",
       );
     } else {
-      await resetMonthlySecondsForUser(userId, planSlug, pStart ?? undefined);
+      // A subscription timestamp never establishes that monthly capacity was
+      // granted. Generic sync may only create the wallet for a FIRST activation;
+      // renewals are replenished exclusively by invoice.paid once a durable
+      // renewal-fulfillment marker is claimed.
+      let walletExists = false;
+      try {
+        const [w] = await db
+          .select({ id: videoWalletsTable.userId })
+          .from(videoWalletsTable)
+          .where(eq(videoWalletsTable.userId, userId))
+          .limit(1);
+        walletExists = !!w;
+      } catch {
+        walletExists = false;
+      }
+      if (!walletExists) {
+        await resetMonthlySecondsForUser(userId, planSlug, pStart ?? undefined);
+      } else {
+        logger.info(
+          { userId, plan: planSlug },
+          "Generic subscription sync did not replenish allowances (renewal replenishment is invoice-gated)",
+        );
+      }
     }
   } catch (err) {
     logger.warn({ err, userId, planSlug }, "Monthly allowance reconcile failed after plan change");

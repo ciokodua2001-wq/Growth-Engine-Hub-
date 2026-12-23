@@ -16,7 +16,7 @@
  * structured logging for every attempt.
  */
 import { and, asc, eq, isNull, lte, or, sql } from "drizzle-orm";
-import { db, subscriptionAdjustmentsTable, usersTable } from "@workspace/db";
+import { db, pool, subscriptionAdjustmentsTable, usersTable, adminNotificationsTable } from "@workspace/db";
 import { logger } from "./logger.js";
 import { getUncachableStripeClient } from "../stripeClient.js";
 import { recoverAdjustment } from "./subscriptionUpgrade.js";
@@ -30,15 +30,58 @@ const SWEEP_LIMIT = Number(process.env.RECONCILIATION_SWEEP_LIMIT ?? 3);
 let timer: NodeJS.Timeout | null = null;
 let running = false;
 
-/** Postgres advisory lock: only one worker instance processes a tick. */
+/**
+ * Session-level Postgres advisory locks belong to a CONNECTION, not to the
+ * pool: acquiring and releasing on different pooled sessions would leak the
+ * lock and make concurrency protection meaningless. We therefore check out ONE
+ * dedicated client for the whole tick and always release + return it.
+ */
+let lockedClient: { query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>; release: () => void } | null = null;
+
 async function acquireWorkerLock(): Promise<boolean> {
-  const res = await db.execute(sql`select pg_try_advisory_lock(${ADVISORY_LOCK_KEY}) as ok`);
-  const rows = (res as unknown as { rows?: Array<{ ok: boolean }> }).rows ?? [];
-  return rows[0]?.ok === true;
+  const client = await pool.connect();
+  try {
+    const res = await client.query("select pg_try_advisory_lock($1) as ok", [ADVISORY_LOCK_KEY]);
+    const ok = res.rows?.[0]?.ok === true;
+    if (!ok) {
+      client.release();
+      return false;
+    }
+    lockedClient = client as unknown as typeof lockedClient;
+    return true;
+  } catch (err) {
+    client.release();
+    throw err;
+  }
 }
 
 async function releaseWorkerLock(): Promise<void> {
-  await db.execute(sql`select pg_advisory_unlock(${ADVISORY_LOCK_KEY})`);
+  const client = lockedClient;
+  lockedClient = null;
+  if (!client) return;
+  try {
+    await client.query("select pg_advisory_unlock($1)", [ADVISORY_LOCK_KEY]);
+  } catch (err) {
+    logger.warn({ err }, "Reconciliation worker: failed to release advisory lock explicitly (connection close releases it)");
+  } finally {
+    try { client.release(); } catch { /* already released */ }
+  }
+}
+
+/** Retry exhaustion must be visible to the owner, not only in the log. */
+async function raiseOwnerAlert(row: { operationId: string; userId: string; toPlan: string; amountCharged: number | null }) {
+  try {
+    await db.insert(adminNotificationsTable).values({
+      type: "reconciliation_needs_attention",
+      title: "Subscription payment needs manual reconciliation",
+      body: `Paid plan change ${row.operationId} for account ${row.userId} (target plan: ${row.toPlan}${
+        row.amountCharged != null ? `, charged ${(row.amountCharged / 100).toFixed(2)}` : ""
+      }) exhausted automatic recovery after 12 attempts. The customer keeps their existing access; no new charge was made. Manual reconciliation is required.`,
+      link: "/admin/reconciliation",
+    });
+  } catch (err) {
+    logger.error({ err, operationId: row.operationId }, "Reconciliation worker: failed to raise owner alert");
+  }
 }
 
 export interface ReconciliationTickSummary {
@@ -92,6 +135,14 @@ async function processUnresolvedAdjustments(): Promise<{
       } else {
         failed += 1;
         logger.warn({ operationId: row.operationId, outcome: outcome.outcome }, "Reconciliation worker: adjustment closed");
+        if (outcome.outcome === "abandoned" && outcome.reason === "max_recovery_attempts") {
+          await raiseOwnerAlert({
+            operationId: row.operationId,
+            userId: row.userId,
+            toPlan: row.toPlan,
+            amountCharged: row.amountCharged ?? null,
+          });
+        }
       }
     } catch (err) {
       failed += 1;

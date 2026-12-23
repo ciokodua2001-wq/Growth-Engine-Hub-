@@ -155,3 +155,29 @@ export const subscriptionQuotationsTable = pgTable(
     index("subscription_quotations_expiry_idx").on(t.expiresAt),
   ],
 );
+
+/**
+ * Durable record that a specific renewal period was financially fulfilled
+ * (settled renewal invoice). Unique on (subscription, period_start) so the two
+ * possible webhook orderings and duplicate invoice deliveries all converge on
+ * exactly one allowance replenishment.
+ */
+export const subscriptionRenewalFulfillmentsTable = pgTable(
+  "subscription_renewal_fulfillments",
+  {
+    id: serial("id").primaryKey(),
+    userId: text("user_id").notNull().references(() => usersTable.id, { onDelete: "cascade" }),
+    stripeSubscriptionId: text("stripe_subscription_id").notNull(),
+    stripeInvoiceId: text("stripe_invoice_id").notNull(),
+    billingReason: text("billing_reason"),
+    periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+    periodEnd: timestamp("period_end", { withTimezone: true }),
+    plan: text("plan").notNull(),
+    amountPaid: integer("amount_paid"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("subscription_renewal_fulfillments_unique").on(t.stripeSubscriptionId, t.periodStart),
+    index("subscription_renewal_fulfillments_user_idx").on(t.userId),
+  ],
+);
