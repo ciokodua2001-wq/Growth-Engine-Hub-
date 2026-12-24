@@ -1,0 +1,309 @@
+import sharp from "sharp";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import {
+  composeStudioCreative,
+  estimateTextWidth,
+  extractStudioCommercialText,
+  planStudioOverlay,
+  renderStudioOverlaySvg,
+  StudioCompositionError,
+  validateStudioLayout,
+} from "../studioOverlay.js";
+import { buildStudioPrompt } from "../studioImagePrompt.js";
+import type { GroundingContext } from "../projectContext.js";
+
+function ctx(overrides: Partial<{ name: string; websiteUrl: string | null; logoUrl: string | null }> = {}): GroundingContext {
+  return {
+    project: {
+      id: 1,
+      name: overrides.name ?? "Quantivarian",
+      websiteUrl: overrides.websiteUrl === undefined ? "https://ng.quantivarian.com" : overrides.websiteUrl,
+      logoUrl: overrides.logoUrl ?? null,
+      description: "Educational technology platform",
+    },
+    analysis: {
+      industry: "EdTech",
+      products: "Interactive science lessons",
+      services: null,
+      uniqueValueProposition: "Visual science lessons for Nigerian secondary school students",
+      targetCustomers: "Nigerian secondary school students and their parents",
+      targetMarkets: "Nigeria",
+      operatingLocations: "Lagos, Nigeria",
+      brandVoice: "Encouraging, bright, trustworthy",
+      brandPositioning: null,
+      customerBenefits: null,
+      businessSummary: "EdTech platform",
+    },
+    personas: [],
+    strategy: null,
+    competitors: [],
+  } as unknown as GroundingContext;
+}
+
+const QUANTIVARIAN_PROMPT =
+  "A high-end, cinematic promotional photograph for an educational technology platform. " +
+  "In a bright, modern home study space bathed in warm golden-hour sunlight, an enthusiastic Nigerian " +
+  "secondary school student and a supportive parent smile together while looking at a sleek laptop. " +
+  "Integrated cleanly into the negative space on the right side of the frame is bold, modern sans-serif " +
+  "graphic design typography: a clean badge at the top reading 'QUANTIVARIAN', followed by a prominent, " +
+  "vibrant call-to-action button that says 'SIGN UP FOR FREE TODAY', and a crisp, clearly legible URL bar " +
+  "directly beneath it reading 'ng.quantivarian.com'. High contrast, balanced layout, professional digital ad banner style.";
+
+const NO_TEXT_PHOTO_PROMPT =
+  "A barista pouring latte art in a sunlit neighbourhood cafe, shallow depth of field, 35mm film look.";
+
+async function solidBackground(width: number, height: number): Promise<Buffer> {
+  return sharp({ create: { width, height, channels: 3, background: { r: 205, g: 120, b: 60 } } })
+    .jpeg()
+    .toBuffer();
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("Layer A - dedicated Creative Image Studio prompt", () => {
+  it("preserves explicit customer instructions and never injects the social no-text template", () => {
+    const prompt = buildStudioPrompt({ userPrompt: QUANTIVARIAN_PROMPT, style: "photorealistic", orientation: "landscape", ctx: ctx() });
+    expect(prompt).toContain("QUANTIVARIAN");
+    expect(prompt).toContain("SIGN UP FOR FREE TODAY");
+    expect(prompt).toContain("ng.quantivarian.com");
+    expect(prompt).toContain("Creative Image Studio".split(" ")[0]); // brief header present
+    expect(prompt).not.toMatch(/No text, lettering, typography/i);
+    expect(prompt).not.toContain("social feed");
+    expect(prompt).not.toMatch(/\.\. Brand/); // punctuation artifact fixed
+  });
+
+  it("grounds prompts in authoritative project intelligence including website, products, market, personas and strategy", () => {
+    const c = ctx();
+    (c.personas as unknown as Array<Record<string, unknown>>).push({ name: "Tolu", occupation: "Parent" });
+    (c as unknown as { strategy: Record<string, unknown> }).strategy = {
+      positioningStatement: "Nigeria's most engaging science revision tool",
+      messagingFramework: "Bright, visual, exam-ready",
+    };
+    const prompt = buildStudioPrompt({ userPrompt: "Create a brand awareness graphic", style: "minimal", orientation: "square", ctx: c });
+    expect(prompt).toContain("https://ng.quantivarian.com");
+    expect(prompt).toContain("Interactive science lessons");
+    expect(prompt).toContain("Nigeria");
+    expect(prompt).toContain("Tolu");
+    expect(prompt).toContain("Nigeria's most engaging science revision tool");
+    expect(prompt).toContain("highest priority");
+  });
+
+  it("reserves clean space and forbids model-rendered text when the deterministic overlay will compose it", () => {
+    const prompt = buildStudioPrompt({
+      userPrompt: QUANTIVARIAN_PROMPT, style: "photorealistic", orientation: "landscape", ctx: ctx(), reservedRegion: "right",
+    });
+    expect(prompt).toContain("right-hand side");
+    expect(prompt).toMatch(/Do NOT render any text/);
+    const portrait = buildStudioPrompt({
+      userPrompt: QUANTIVARIAN_PROMPT, style: "photorealistic", orientation: "portrait", ctx: ctx(), reservedRegion: "bottom",
+    });
+    expect(portrait).toContain("bottom band");
+  });
+
+  it("leaves standalone photography prompts free of any no-text ban", () => {
+    const prompt = buildStudioPrompt({ userPrompt: NO_TEXT_PHOTO_PROMPT, style: "photorealistic", orientation: "landscape", ctx: ctx(), reservedRegion: null });
+    expect(prompt).toContain(NO_TEXT_PHOTO_PROMPT);
+    expect(prompt).not.toMatch(/Do NOT render any text/);
+  });
+});
+
+describe("Text extraction - exact commercial strings", () => {
+  it("extracts exact brand, CTA and website from the acceptance prompt", () => {
+    const spec = extractStudioCommercialText(QUANTIVARIAN_PROMPT, ctx());
+    expect(spec.needsOverlay).toBe(true);
+    expect(spec.businessName).toBe("QUANTIVARIAN");
+    expect(spec.cta).toBe("SIGN UP FOR FREE TODAY");
+    expect(spec.website).toBe("ng.quantivarian.com"); // country subdomain preserved exactly
+    expect(spec.requiredTexts).toEqual(["QUANTIVARIAN", "SIGN UP FOR FREE TODAY", "ng.quantivarian.com"]);
+  });
+
+  it("does not force an overlay for standalone photography", () => {
+    const spec = extractStudioCommercialText(NO_TEXT_PHOTO_PROMPT, ctx());
+    expect(spec.needsOverlay).toBe(false);
+    expect(spec.requiredTexts).toEqual([]);
+  });
+
+  it("falls back to authoritative project name and website when branding/url is requested without wording", () => {
+    const spec = extractStudioCommercialText("A warm banner with the brand logo and a website URL on the right", ctx({ name: "Zuri Dental" }));
+    expect(spec.businessName).toBe("Zuri Dental");
+    expect(spec.website).toBe("https://ng.quantivarian.com");
+    expect(spec.logoRequested).toBe(true);
+  });
+
+  it("uses neutral CTA wording without inventing offers when only a CTA is requested", () => {
+    const spec = extractStudioCommercialText("Promotional banner with a strong call-to-action button, no price claims", ctx({ name: "Zuri Dental" }));
+    expect(spec.cta).toBe("Learn More");
+    const all = JSON.stringify(spec);
+    expect(all).not.toMatch(/discount|% off|free|guarantee|money.back/i);
+  });
+
+  it("deduplicates repeated critical strings and honours explicit overrides", () => {
+    const spec = extractStudioCommercialText("Poster with 'SHOP NOW' headline and 'SHOP NOW' button", ctx(), { website: "shop.example.co.ke/" });
+    expect(spec.website).toBe("shop.example.co.ke/");
+    expect(spec.requiredTexts.filter((t) => t.toLowerCase() === "shop now")).toHaveLength(1);
+  });
+
+  it("keeps explicit customer strings over project defaults (no hardcoded brand)", () => {
+    const spec = extractStudioCommercialText(
+      "Banner for 'Mombasa Fresh Fish' with button 'ORDER TODAY' and URL 'mombasafish.co.ke'",
+      ctx({ name: "Quantivarian" }),
+    );
+    expect(spec.businessName).toBe("Mombasa Fresh Fish");
+    expect(spec.cta).toBe("ORDER TODAY");
+    expect(spec.website).toBe("mombasafish.co.ke");
+  });
+});
+
+describe("Deterministic layout, wrapping and validation", () => {
+  it("wraps long business names and URLs while staying inside the canvas", () => {
+    const spec = extractStudioCommercialText(
+      "Branded ad with 'The International Association of Independent Renewable Energy Consultants' and 'https://subdomain.very-long-company-domain.example.co.uk/offers/spring?ref=poster' and button 'GET A FREE QUOTE NOW'",
+      ctx(),
+    );
+    const layout = planStudioOverlay(spec, { width: 1152, height: 648 }, false);
+    for (const box of layout.boxes) {
+      expect(box.x).toBeGreaterThanOrEqual(layout.inner.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(layout.inner.x + layout.inner.width + 0.51);
+      expect(box.y + box.height).toBeLessThanOrEqual(layout.inner.y + layout.inner.height + 0.51);
+      expect(box.lines.join(" ").replace(/\s+/g, "")).toBe(box.text.replace(/\s+/g, ""));
+      expect(box.fontSize).toBeGreaterThanOrEqual(12);
+    }
+    const urlBox = layout.boxes.find((b) => b.kind === "website")!;
+    expect(urlBox.lines.length).toBeGreaterThan(1);
+  });
+
+  it("supports special characters and international text without alteration", () => {
+    const spec = extractStudioCommercialText("Banner with 'Café Élégance & Co <Ltd>' and 'https://cafe.example.fr'", ctx());
+    expect(spec.businessName).toBe("Café Élégance & Co <Ltd>");
+    const layout = planStudioOverlay(spec, { width: 1024, height: 1024 }, false);
+    const svg = renderStudioOverlaySvg(layout);
+    const brandBox = layout.boxes.find((b) => b.kind === "businessName")!;
+    expect(brandBox.lines.join(" ")).toBe("Café Élégance & Co <Ltd>");
+    expect(svg).toContain("Café Élégance &amp; Co");
+    expect(svg).toContain("&lt;Ltd&gt;");
+    expect(svg).toContain("https://cafe.example.fr");
+    const cjk = extractStudioCommercialText("海报标题 '科学课程' 和 'https://example.cn'", ctx());
+    expect(cjk.needsOverlay).toBe(true);
+    expect(cjk.requiredTexts).toContain("科学课程");
+    expect(cjk.website).toBe("https://example.cn");
+    const cjkLayout = planStudioOverlay(cjk, { width: 1024, height: 1024 }, false);
+    expect(cjkLayout.boxes.some((b) => b.text === "科学课程")).toBe(true);
+  });
+
+  it("uses right panel for landscape and bottom band for portrait/square", () => {
+    const spec = extractStudioCommercialText(QUANTIVARIAN_PROMPT, ctx());
+    const land = planStudioOverlay(spec, { width: 1152, height: 648 }, false);
+    expect(land.panel.region).toBe("right");
+    expect(land.panel.x).toBe(1152 - land.panel.width);
+    const port = planStudioOverlay(spec, { width: 648, height: 1152 }, false);
+    expect(port.panel.region).toBe("bottom");
+    expect(port.panel.y).toBe(1152 - port.panel.height);
+  });
+
+  it("rejects overlapping boxes and out-of-bounds text deterministically", () => {
+    const spec = extractStudioCommercialText(QUANTIVARIAN_PROMPT, ctx());
+    const layout = planStudioOverlay(spec, { width: 1152, height: 648 }, false);
+    const tampered = { ...layout, boxes: layout.boxes.map((b, i) => (i === 1 ? { ...b, y: layout.boxes[0].y } : b)) };
+    expect(() => validateStudioLayout(tampered, spec)).toThrow(StudioCompositionError);
+    const clipped = { ...layout, boxes: layout.boxes.map((b, i) => (i === 0 ? { ...b, width: layout.inner.width + 500 } : b)) };
+    expect(() => validateStudioLayout(clipped, spec)).toThrow(StudioCompositionError);
+  });
+
+  it("rejects text that cannot fit legibly", () => {
+    const spec = extractStudioCommercialText("Banner with a single word", ctx());
+    spec.businessName = "Z".repeat(400);
+    spec.requiredTexts = [spec.businessName];
+    expect(() => planStudioOverlay(spec, { width: 648, height: 1152 }, false)).toThrow(StudioCompositionError);
+  });
+});
+
+describe("Layer B - deterministic raster composition", () => {
+  it("composes the exact requested text into the final JPEG and darkens the reserved panel", async () => {
+    const spec = extractStudioCommercialText(QUANTIVARIAN_PROMPT, ctx());
+    const background = await solidBackground(1152, 648);
+    const result = await composeStudioCreative({ background, spec, expected: { width: 1152, height: 648 } });
+
+    expect(result.mimeType).toBe("image/jpeg");
+    expect(result.width).toBe(1152);
+    expect(result.height).toBe(648);
+    expect(result.layout.boxes.map((b) => b.text)).toEqual(
+      expect.arrayContaining(["QUANTIVARIAN", "SIGN UP FOR FREE TODAY", "ng.quantivarian.com"]),
+    );
+
+    // Panel area must be visibly darkened in the final raster (proves compositing).
+    const panelSample = await sharp(result.buffer)
+      .extract({ left: result.layout.panel.x + 4, top: 10, width: 8, height: 8 })
+      .raw()
+      .toBuffer();
+    const avgR = panelSample[0];
+    expect(avgR).toBeLessThan(80); // background was ~205
+
+    // CTA pill must be present as bright cyan pixels in the final raster.
+    const cta = result.layout.boxes.find((b) => b.kind === "cta")!;
+    const ctaPixels = await sharp(result.buffer)
+      .extract({ left: Math.round(cta.x), top: Math.round(cta.y), width: Math.round(cta.width), height: Math.round(cta.height) })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    let cyan = 0;
+    let dark = 0;
+    for (let i = 0; i + 2 < ctaPixels.data.length; i += ctaPixels.info.channels) {
+      const r = ctaPixels.data[i];
+      const g = ctaPixels.data[i + 1];
+      const b = ctaPixels.data[i + 2];
+      if (r < 90 && g > 150 && b > 190) cyan++;
+      if (r < 60 && g < 70 && b < 80) dark++; // CTA text glyph pixels
+    }
+    expect(cyan).toBeGreaterThan(200);
+    expect(dark).toBeGreaterThan(30);
+  });
+
+  it("produces a final raster for portrait and square canvases with correct dimensions", async () => {
+    const spec = extractStudioCommercialText("Badge with 'NAIROBI DENTAL' and website 'nairobidental.co.ke'", ctx({ name: "Nairobi Dental" }));
+    for (const [w, h] of [[648, 1152], [1024, 1024]] as const) {
+      const background = await solidBackground(w, h);
+      const out = await composeStudioCreative({ background, spec, expected: { width: w, height: h } });
+      expect(out.width).toBe(w);
+      expect(out.height).toBe(h);
+    }
+  });
+
+  it("renders logo deterministically when requested and available", async () => {
+    const logoPng = await sharp({ create: { width: 120, height: 60, channels: 4, background: { r: 255, g: 255, b: 255, alpha: 1 } } })
+      .png()
+      .toBuffer();
+    const fetchMock = vi.fn(async () => new Response(logoPng, { status: 200, headers: { "content-type": "image/png" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const spec = extractStudioCommercialText("Ad with brand logo and 'ACME LABS'", ctx({ name: "Acme Labs", logoUrl: "https://cdn.example.test/logo.png" }));
+    const background = await solidBackground(1152, 648);
+    const out = await composeStudioCreative({ background, spec });
+    expect(out.layout.boxes.some((b) => b.kind === "logo")).toBe(true);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("fails transparently when a requested logo cannot be fetched", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("nope", { status: 404, headers: { "content-type": "text/plain" } })));
+    const spec = extractStudioCommercialText("Ad with brand logo", ctx({ name: "Acme Labs", logoUrl: "https://cdn.example.test/missing.png" }));
+    const background = await solidBackground(1152, 648);
+    await expect(composeStudioCreative({ background, spec })).rejects.toMatchObject({ name: "StudioCompositionError", code: "logo_unavailable" });
+  });
+
+  it("refuses composition when no overlay was requested (photography untouched)", async () => {
+    const spec = extractStudioCommercialText(NO_TEXT_PHOTO_PROMPT, ctx());
+    const background = await solidBackground(1152, 648);
+    await expect(composeStudioCreative({ background, spec })).rejects.toMatchObject({ code: "not_requested" });
+  });
+
+  it("rejects a background whose dimensions do not match the expected canvas", async () => {
+    const spec = extractStudioCommercialText(QUANTIVARIAN_PROMPT, ctx());
+    const background = await solidBackground(1024, 1024);
+    await expect(composeStudioCreative({ background, spec, expected: { width: 1152, height: 648 } })).rejects.toMatchObject({
+      code: "background_dimensions",
+    });
+  });
+
+  it("estimates widths conservatively (uppercase wider than lowercase)", () => {
+    expect(estimateTextWidth("WWWW", 40)).toBeGreaterThan(estimateTextWidth("iiii", 40) * 2);
+  });
+});

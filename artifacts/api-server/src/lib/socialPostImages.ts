@@ -68,12 +68,12 @@ async function pollWaveSpeed(taskId: string, key: string): Promise<string> {
   throw new Error(`WaveSpeed image task ${taskId} timed out; automatic resubmission is disabled.`);
 }
 
-async function generateWaveSpeedImage(imageBrief: string, platform: string, key: string): Promise<Buffer> {
+async function submitWaveSpeedPrompt(finalPrompt: string, size: string, key: string): Promise<Buffer> {
   const endpoint = getFalImageQueueUrl();
   const submit = await fetch(endpoint, {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt: buildSocialImagePrompt(imageBrief, platform), size: "1024*1024", num_images: 1, output_format: "jpeg" }),
+    body: JSON.stringify({ prompt: finalPrompt, size, num_images: 1, output_format: "jpeg" }),
     signal: AbortSignal.timeout(30_000),
   });
   const text = await submit.text();
@@ -144,12 +144,15 @@ async function finalizeImageAndRecordCredit(input: {
  * the same cumulative $0.09/$0.11/$0.14 ledger as trial text and persist results
  * for idempotent replay. Provider submission uncertainty is never auto-retried.
  */
-export async function generateAndUploadSocialImage(
-  imageBrief: string,
-  platform: string,
-  log: { warn: (obj: object, msg: string) => void },
-  variationKey?: string,
-): Promise<string> {
+async function runWavespeedImageOperation(input: {
+  operationKind: string;
+  contentHash: string;
+  prompt: string;
+  size: string;
+  platformLabel: string;
+  log: { warn: (obj: object, msg: string) => void };
+}): Promise<string> {
+  const { operationKind, contentHash, prompt, size, platformLabel, log } = input;
   const ctx = getGenerationContext();
   if (!ctx?.userId) throw new Error("Image generation requires an authenticated account context.");
   if (ctx.purpose !== "customer") throw new Error("Social image generation must be explicitly initiated by an authenticated customer request.");
@@ -159,8 +162,7 @@ export async function generateAndUploadSocialImage(
   if (!key) throw new Error("WaveSpeed image generation is unavailable (WAVESPEED_API_KEY missing); no fallback provider is permitted.");
   const price = getWavespeedSocialImageCostUsd();
   const projectId = ctx.projectId ?? null;
-  const contentHash = createHash("sha256").update(`${platform.toLowerCase()}\0${imageBrief.trim()}${variationKey ? `\0${variationKey}` : ""}`).digest("hex");
-  const operationKey = buildTrialOperationKey({ userId: ctx.userId, projectId, kind: "social-image", contentHash });
+  const operationKey = buildTrialOperationKey({ userId: ctx.userId, projectId, kind: operationKind, contentHash });
   const [existing] = await db.select().from(socialImageOperationsTable).where(eq(socialImageOperationsTable.operationKey, operationKey));
   if (existing) {
     if (existing.contentHash !== contentHash) throw new Error("This image operation identifier conflicts with different content.");
@@ -191,15 +193,15 @@ export async function generateAndUploadSocialImage(
       trialReserved = true;
     }
     providerStarted = true;
-    const bytes = await generateWaveSpeedImage(imageBrief, platform, key);
-    const url = await storeImage(bytes, platform);
+    const bytes = await submitWaveSpeedPrompt(prompt, size, key);
+    const url = await storeImage(bytes, platformLabel);
     await finalizeImageAndRecordCredit({ operationKey, url, amountUsd: price, projectId, userId: ctx.userId });
     if (trialReserved) await reconcileTrialTextSpend(ctx.userId, operationKey, price, price, { url, provider: "wavespeed", model: getWavespeedImageModel() });
     return url;
   } catch (err) {
     // The provider may have accepted a request before the connection failed.
     // Charge the reserved trial amount conservatively and keep the op blocked.
-    if (trialReserved && providerStarted) await reconcileTrialTextSpend(ctx.userId, operationKey, price, price).catch((reconcileErr) => log.warn({ err: reconcileErr, platform }, "Failed to reconcile uncertain WaveSpeed image charge"));
+    if (trialReserved && providerStarted) await reconcileTrialTextSpend(ctx.userId, operationKey, price, price).catch((reconcileErr) => log.warn({ err: reconcileErr, platform: platformLabel }, "Failed to reconcile uncertain WaveSpeed image charge"));
     if (!providerStarted) {
       if (trialReserved) await reconcileTrialTextSpend(ctx.userId, operationKey, price, 0).catch(() => undefined);
       await db.delete(socialImageOperationsTable).where(eq(socialImageOperationsTable.operationKey, operationKey)).catch(() => undefined);
@@ -208,4 +210,50 @@ export async function generateAndUploadSocialImage(
     }
     throw err;
   }
+}
+
+/** Social-post editorial image (unchanged behaviour: social prompt template, 1024x1024). */
+export async function generateAndUploadSocialImage(
+  imageBrief: string,
+  platform: string,
+  log: { warn: (obj: object, msg: string) => void },
+  variationKey?: string,
+): Promise<string> {
+  const contentHash = createHash("sha256")
+    .update(`${platform.toLowerCase()}\0${imageBrief.trim()}${variationKey ? `\0${variationKey}` : ""}`)
+    .digest("hex");
+  return runWavespeedImageOperation({
+    operationKind: "social-image",
+    contentHash,
+    prompt: buildSocialImagePrompt(imageBrief, platform),
+    size: "1024*1024",
+    platformLabel: platform,
+    log,
+  });
+}
+
+/**
+ * Creative Image Studio background (Trial / WaveSpeed FLUX Schnell). Uses the
+ * Studio-authored final prompt and canvas size verbatim (no social template),
+ * and the same trial ledger / idempotent operation cache so an identical retry
+ * (same finalPrompt + size + variationKey) reuses the stored background
+ * instead of submitting another paid provider request.
+ */
+export async function generateStudioImageAndUpload(
+  finalPrompt: string,
+  size: string,
+  log: { warn: (obj: object, msg: string) => void },
+  variationKey: string,
+): Promise<string> {
+  const contentHash = createHash("sha256")
+    .update(`studio\0${size}\0${finalPrompt.trim()}\0${variationKey}`)
+    .digest("hex");
+  return runWavespeedImageOperation({
+    operationKind: "studio-image",
+    contentHash,
+    prompt: finalPrompt,
+    size,
+    platformLabel: "studio",
+    log,
+  });
 }

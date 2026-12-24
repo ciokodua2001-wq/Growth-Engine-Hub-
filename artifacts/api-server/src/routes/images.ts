@@ -1,17 +1,55 @@
 import { Router } from "express";
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { db, assetsTable } from "@workspace/db";
-import { requireUserId, loadOwnedProject, requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
+import { requireUserId, requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { consumeQuota, getQuotaRemaining, releaseQuota, resolveSubscription } from "../lib/planLimits.js";
-import { generateAndUploadSocialImage } from "../lib/socialPostImages.js";
+import { generateStudioImageAndUpload } from "../lib/socialPostImages.js";
 import { TrialBudgetExceededError, TrialSoftRestrictedError } from "../lib/trialBudget.js";
 import { getGroundingContext } from "../lib/projectContext.js";
 import { generateImageBuffer } from "@workspace/integrations-google-genai/image";
 import { objectStorageClient, signObjectURL } from "../lib/objectStorage.js";
+import {
+  buildStudioPrompt,
+  geminiSizeFor,
+  normalizeStudioOrientation,
+  reservedRegionFor,
+  studioCanvasFor,
+  wavespeedSizeFor,
+  type StudioBusinessContext,
+  type StudioOrientation,
+} from "../lib/studioImagePrompt.js";
+import {
+  composeStudioCreative,
+  downloadImageBytes,
+  extractStudioCommercialText,
+  StudioCompositionError,
+  type StudioTextSpec,
+} from "../lib/studioOverlay.js";
 
 const router = Router();
 
 router.param("id", requireProjectOwnershipParam());
+
+const MAX_TEXT_LEN = { businessName: 120, headline: 160, cta: 80, website: 160 } as const;
+
+function sanitizeOverrides(raw: unknown): {
+  businessName?: string;
+  headline?: string;
+  cta?: string;
+  website?: string;
+} {
+  if (!raw || typeof raw !== "object") return {};
+  const src = raw as Record<string, unknown>;
+  const out: { businessName?: string; headline?: string; cta?: string; website?: string } = {};
+  for (const key of ["businessName", "headline", "cta", "website"] as const) {
+    const v = src[key];
+    if (typeof v === "string") {
+      const trimmed = v.replace(/\s+/g, " ").trim();
+      if (trimmed) out[key] = trimmed.slice(0, MAX_TEXT_LEN[key]);
+    }
+  }
+  return out;
+}
 
 // ── Generate AI image ─────────────────────────────────────────────────────────
 router.post("/projects/:id/images/generate", requireActiveSubscription, async (req, res) => {
@@ -27,14 +65,17 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
   const {
     prompt,
     style = "photorealistic",
-    orientation = "landscape",
+    orientation: orientationRaw = "landscape",
     count = 1,
+    overlay: overlayRaw,
   } = req.body as {
     prompt?: string;
     style?: string;
-    orientation?: "landscape" | "portrait" | "square";
+    orientation?: StudioOrientation;
     count?: number;
+    overlay?: unknown;
   };
+  const orientation: StudioOrientation = normalizeStudioOrientation(orientationRaw);
 
   const requested = Math.min(Math.max(1, Math.floor(count ?? 1)), 4);
   const sub = await resolveSubscription(projectId);
@@ -65,34 +106,75 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
     return;
   }
 
-  // Load business context to ground the prompt
-  const ctx = await getGroundingContext(projectId);
+  // Load business context to ground the prompt and the commercial text layer.
+  // If the project's analysis has not completed, still ground with the
+  // authoritative project identity (name, website, logo) from req.project.
+  const fullCtx = await getGroundingContext(projectId);
+  const reqProject = (req as unknown as {
+    project?: { name: string; websiteUrl?: string | null; logoUrl?: string | null; description?: string | null };
+  }).project;
+  const ctx: StudioBusinessContext | null = fullCtx ?? (reqProject ? { project: reqProject } : null);
 
-  const sizeMap: Record<string, "1024x1024" | "1536x1024" | "1024x1536"> = {
-    square: "1024x1024",
-    landscape: "1536x1024",
-    portrait: "1024x1536",
+  // Layer B: extract exact requested commercial text (or authoritative business
+  // values for elements the customer asked for without wording). Standalone
+  // photography/artwork prompts resolve to needsOverlay=false and stay untouched.
+  const textSpec: StudioTextSpec = extractStudioCommercialText(prompt, ctx, sanitizeOverrides(overlayRaw));
+  const reserveForText = textSpec.needsOverlay ? reservedRegionFor(orientation) : null;
+
+  // Layer A: dedicated Studio prompt (no social-post "no text" template),
+  // explicit customer instructions first, full business grounding incl. URL.
+  const finalPrompt = buildStudioPrompt({
+    userPrompt: prompt,
+    style,
+    orientation,
+    ctx,
+    reservedRegion: reserveForText,
+  });
+
+  const trialCanvas = studioCanvasFor(orientation, "trial");
+  const wavespeedSize = wavespeedSizeFor(trialCanvas);
+  const geminiSize = geminiSizeFor(orientation);
+
+  const compositionSummary = {
+    applied: textSpec.needsOverlay,
+    businessName: textSpec.businessName ?? null,
+    headline: textSpec.headline ?? null,
+    cta: textSpec.cta ?? null,
+    website: textSpec.website ?? null,
+    logo: Boolean(textSpec.logoRequested && textSpec.logoUrl),
   };
-  const size = sizeMap[orientation] ?? "1536x1024";
 
-  // Build an enriched prompt grounded in real business context
-  const groundedPrompt = buildGroundedPrompt(prompt, style, ctx);
+  type StoredImage = { url: string; mimeType: string };
+  let stored: StoredImage[];
 
-  let urls: string[];
   if (isTrial) {
     // Trial images use the owner-approved WaveSpeed FLUX Schnell model; each
     // image reserves/reconciles against the trial USD ledger inside the helper.
-    const results: string[] = [];
+    const results: StoredImage[] = [];
     let failure: unknown = null;
     for (let i = 0; i < safeCount; i++) {
       try {
-        const url = await generateAndUploadSocialImage(
-          `${groundedPrompt}\n\nVariation ${i + 1} of ${safeCount}.`,
-          orientation,
-          req.log,
-          randomUUID(),
-        );
-        results.push(url);
+        // Deterministic variation key: an identical retry (e.g. after a
+        // composition failure) reuses the completed background from the
+        // operation cache instead of submitting another paid provider call.
+        const briefHash = createHash("sha256")
+          .update(`${projectId}\0${orientation}\0${style}\0${String(prompt ?? "").trim()}\0${JSON.stringify(sanitizeOverrides(overlayRaw))}`)
+          .digest("hex")
+          .slice(0, 20);
+        const variationKey = `studio-v1:${briefHash}:i${i}`;
+        const backgroundUrl = await generateStudioImageAndUpload(finalPrompt, wavespeedSize, req.log, variationKey);
+        if (!textSpec.needsOverlay) {
+          results.push({ url: backgroundUrl, mimeType: "image/jpeg" });
+          continue;
+        }
+        const background = await downloadImageBytes(backgroundUrl);
+        const composed = await composeStudioCreative({
+          background,
+          spec: textSpec,
+          expected: { width: trialCanvas.width, height: trialCanvas.height },
+        });
+        const composedUrl = await uploadGeneratedImage(composed.buffer, "image/jpeg", "jpg");
+        results.push({ url: composedUrl, mimeType: composed.mimeType });
       } catch (err) {
         failure = err;
         break;
@@ -102,22 +184,25 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
     if (unused > 0) await releaseQuota(projectId, "image_generation", unused);
     if (results.length === 0) {
       req.log.error({ err: failure }, "Trial image generation failed");
+      const compositionFailure = failure instanceof StudioCompositionError;
       const softOrBudget = failure instanceof TrialSoftRestrictedError || failure instanceof TrialBudgetExceededError;
       res.status(softOrBudget ? 403 : 502).json({
-        error: "Image generation failed",
-        message: failure instanceof Error && softOrBudget
-          ? failure.message
-          : "Image generation is temporarily unavailable. Please try again later or contact support if this persists.",
+        error: compositionFailure ? "Commercial text composition failed" : "Image generation failed",
+        message: compositionFailure
+          ? `${(failure as StudioCompositionError).message} The generated background is retained, so retrying the same brief reuses it without another image credit or provider request.`
+          : softOrBudget
+            ? (failure as Error).message
+            : "Image generation is temporarily unavailable. Please try again later or contact support if this persists.",
       });
       return;
     }
-    urls = results;
+    stored = results;
   } else {
-    // Paid plans: existing Gemini image path, unchanged.
+    // Paid plans: existing Gemini image path, plus deterministic text layer when requested.
     let buffers: Buffer[];
     try {
       const imagePromises = Array.from({ length: safeCount }, () =>
-        generateImageBuffer(groundedPrompt, size)
+        generateImageBuffer(finalPrompt, geminiSize)
       );
       buffers = await Promise.all(imagePromises);
     } catch (err: unknown) {
@@ -131,17 +216,37 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
       return;
     }
     try {
-      urls = await Promise.all(buffers.map((buf) => uploadImageToStorage(buf)));
+      const uploaded: StoredImage[] = [];
+      for (const buf of buffers) {
+        if (!textSpec.needsOverlay) {
+          uploaded.push({ url: await uploadGeneratedImage(buf, "image/png", "png"), mimeType: "image/png" });
+          continue;
+        }
+        const composed = await composeStudioCreative({
+          background: buf,
+          spec: textSpec,
+          expected: paidCanvasFor(orientation),
+        });
+        uploaded.push({ url: await uploadGeneratedImage(composed.buffer, "image/jpeg", "jpg"), mimeType: composed.mimeType });
+      }
+      stored = uploaded;
     } catch (err: unknown) {
       await releaseQuota(projectId, "image_generation", safeCount);
+      if (err instanceof StudioCompositionError) {
+        req.log.warn({ err, projectId }, "Commercial text composition failed");
+        res.status(502).json({
+          error: "Commercial text composition failed",
+          message: `${err.message} No charge was applied; rephrase or shorten the requested text and try again.`,
+        });
+        return;
+      }
       req.log.error({ err }, "Image upload failed");
       res.status(502).json({ error: "Failed to upload generated image" });
       return;
     }
   }
 
-  // Keep the response count truthful for clamped trial batches.
-  safeCount = urls.length;
+  const urls = stored.map((s) => s.url);
 
   // Register each generated image in the Asset Library. Non-fatal: the images
   // are already generated and the user should still receive them even if the
@@ -149,13 +254,13 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
   try {
     const imageName = prompt?.trim() ? prompt.trim().slice(0, 80) : "AI-generated image";
     await db.insert(assetsTable).values(
-      urls.map((url) => ({
+      stored.map((s) => ({
         projectId,
         type: "image",
         name: imageName,
-        url,
-        thumbnailUrl: url,
-        mimeType: "image/png",
+        url: s.url,
+        thumbnailUrl: s.url,
+        mimeType: s.mimeType,
       }))
     );
   } catch (err: unknown) {
@@ -164,54 +269,30 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
 
   res.json({
     urls,
-    prompt: groundedPrompt,
+    prompt: finalPrompt,
     style,
     orientation,
-    count: safeCount,
+    count: urls.length,
+    composition: compositionSummary,
   });
 });
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function buildGroundedPrompt(
-  userPrompt: string | undefined,
-  style: string,
-  ctx: Awaited<ReturnType<typeof getGroundingContext>>,
-): string {
-  const stylePrefix: Record<string, string> = {
-    photorealistic: "Photorealistic professional marketing photo",
-    illustration: "Clean modern digital illustration",
-    "3d": "3D render, professional product visualization",
-    minimal: "Minimalist flat design marketing image",
-    cinematic: "Cinematic marketing shot, dramatic lighting",
-  };
-
-  const prefix = stylePrefix[style] ?? "Professional marketing image";
-
-  if (userPrompt) {
-    const businessSuffix = ctx
-      ? `. Brand context: ${ctx.project.name}, ${ctx.analysis.uniqueValueProposition ?? ""}${ctx.analysis.targetMarkets ? `, target market: ${ctx.analysis.targetMarkets}` : ""}`
-      : "";
-    return `${prefix}: ${userPrompt}${businessSuffix}`;
-  }
-
-  // Auto-generate from business context
-  if (ctx) {
-    return `${prefix} for ${ctx.project.name}. ${ctx.analysis.uniqueValueProposition ?? ctx.analysis.industry ?? ""}.${ctx.analysis.targetMarkets ? ` Target market: ${ctx.analysis.targetMarkets}.` : ""} Professional, high quality, suitable for marketing.`;
-  }
-
-  return `${prefix}. Professional, high quality, suitable for marketing.`;
+function paidCanvasFor(orientation: StudioOrientation): { width: number; height: number } {
+  const c = studioCanvasFor(orientation, "paid");
+  return { width: c.width, height: c.height };
 }
 
-async function uploadImageToStorage(buffer: Buffer): Promise<string> {
+async function uploadGeneratedImage(buffer: Buffer, contentType: string, ext: string): Promise<string> {
   const bucketId = process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID;
   if (!bucketId) {
     throw new Error("Object storage not configured (DEFAULT_OBJECT_STORAGE_BUCKET_ID not set)");
   }
 
-  const objectName = `images/generated-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`;
+  const objectName = `images/generated-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
   const bucket = objectStorageClient.bucket(bucketId);
-  await bucket.file(objectName).save(buffer, { metadata: { contentType: "image/png" } });
+  await bucket.file(objectName).save(buffer, { metadata: { contentType } });
 
   // 30-day signed URL - long-lived enough for marketing use
   return signObjectURL({ bucketName: bucketId, objectName, method: "GET", ttlSec: 60 * 60 * 24 * 30 });

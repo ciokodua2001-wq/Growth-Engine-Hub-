@@ -13,6 +13,7 @@ vi.mock("../lib/supabaseAuth.js", () => ({
 const providerImage = vi.fn(async (..._args: unknown[]) => "https://example.test/generated.jpg");
 vi.mock("../lib/socialPostImages.js", () => ({
   generateAndUploadSocialImage: (...args: unknown[]) => providerImage(...args),
+  generateStudioImageAndUpload: (...args: unknown[]) => providerImage(...args),
 }));
 
 import imagesRouter from "../routes/images.js";
