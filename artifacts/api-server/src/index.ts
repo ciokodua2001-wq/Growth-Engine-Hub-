@@ -378,10 +378,20 @@ async function initStripe(): Promise<void> {
 
     const stripeSync = await getStripeSync();
 
+    // Stripe webhook provisioning is deliberate and manual: the endpoint is
+    // created with a curated event set and its signing secret is stored in
+    // STRIPE_WEBHOOK_SECRET(_SECONDARY). Letting stripe-replit-sync auto-create
+    // its own "managed" endpoint created a second, all-events destination with
+    // a different signing secret, so every event was delivered twice and the
+    // duplicate's deliveries failed verification (400) and retried for days.
+    // Opt in only if a managed endpoint is actually wanted.
     const domain = process.env.REPLIT_DOMAINS?.split(",")[0];
-    if (domain) {
+    const managedWebhookOptIn = (process.env.STRIPE_SYNC_MANAGED_WEBHOOK ?? "").trim().toLowerCase() === "true";
+    if (domain && managedWebhookOptIn) {
       await stripeSync.findOrCreateManagedWebhook(`https://${domain}/api/stripe/webhook`);
       logger.info("Stripe managed webhook configured");
+    } else if (domain) {
+      logger.info("Stripe managed webhook auto-provisioning disabled (manual endpoint only)");
     }
 
     // Backfill runs in the background - don't block startup
