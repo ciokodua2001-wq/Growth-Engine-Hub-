@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { eq, desc, and, isNull } from "drizzle-orm";
 import { db } from "@workspace/db";
-import { competitorsTable, businessAnalysisTable, projectsTable, activityTable, competitorReportTable } from "@workspace/db";
+import { competitorsTable, businessAnalysisTable, projectsTable, activityTable, competitorReportTable, analysisSourcesTable } from "@workspace/db";
 import { projectIdentityLabel } from "../lib/projectContext.js";
 import {
   ListCompetitorsParams,
@@ -17,6 +17,12 @@ import { resolveReportBranding } from "../lib/reportBranding.js";
 import { buildPdfBuffer, pdfHeader, stampFooters, PDF_W } from "../lib/reportPdf.js";
 import { getAccountBranding } from "../lib/accountBranding.js";
 import { recordGeneratedBatch, recordGenerated, hashContent } from "../lib/contentIntegrity.js";
+import {
+  buildCompetitorDiscoveryPrompt,
+  COMPETITOR_CLASSES,
+  COMPETITOR_SCORE_BASIS,
+} from "../lib/businessIntelligence.js";
+import { verifyCompetitorSite, type EvidenceStatus } from "../lib/competitorVerifier.js";
 
 const router: IRouter = Router();
 
@@ -25,6 +31,9 @@ router.param("id", requireProjectOwnershipParam());
 interface CompetitorResult {
   name: string;
   websiteUrl: string;
+  market?: string;
+  competitorClass?: string;
+  relevanceExplanation?: string;
   industry: string;
   description: string;
   strengths: string;
@@ -32,9 +41,26 @@ interface CompetitorResult {
   marketGaps: string;
   pricingInsights: string;
   messagingInsights: string;
-  hookStrength: number;
-  conversionPotential: number;
-  differentiationScore: number;
+  evidenceNotes?: string;
+  confidence?: string;
+  hookStrength: number | null;
+  conversionPotential: number | null;
+  differentiationScore: number | null;
+}
+
+function normalizeClass(value: unknown): string | null {
+  const v = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return (COMPETITOR_CLASSES as readonly string[]).includes(v) ? v : null;
+}
+
+function normalizeConfidence(value: unknown): "high" | "medium" | "low" {
+  const v = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return v === "high" || v === "medium" || v === "low" ? v : "low";
+}
+
+function normalizeScore(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.min(100, Math.round(value)));
 }
 
 router.get("/projects/:id/competitors", async (req, res): Promise<void> => {
@@ -73,57 +99,95 @@ router.post("/projects/:id/competitors", requireActiveSubscription, async (req, 
     return;
   }
 
-  let competitorResults: CompetitorResult[];
-  try {
-    const response = await generateJson<{ competitors: CompetitorResult[] }>({
-      system:
-        "You are a competitive intelligence researcher. You identify REAL, currently-operating companies " +
-        "(with real names and real website URLs you know to be accurate) that genuinely compete with the " +
-        "business described. Never invent fictional companies. If you are not confident a company is real " +
-        "and its URL correct, do not include it. Respond with ONLY a single JSON object, no prose.",
-      prompt: `Business to find competitors for: ${project.name} (${projectIdentityLabel(project)})
-Industry: ${analysis.industry}
-Summary: ${analysis.businessSummary}
-Products: ${analysis.products}
-Services: ${analysis.services}
-Unique value proposition: ${analysis.uniqueValueProposition}
-Target customers: ${analysis.targetCustomers}
+  // Ground competitor discovery in the project's own website evidence + the
+  // authoritative target market captured by the business analysis.
+  const sourceRows = await db
+    .select({ content: analysisSourcesTable.snapshotContent })
+    .from(analysisSourcesTable)
+    .where(eq(analysisSourcesTable.analysisId, analysis.id));
+  const websiteEvidence =
+    sourceRows
+      .map((r) => r.content ?? "")
+      .sort((a, b) => b.length - a.length)[0] ?? null;
 
-Identify up to 5 real, well-known companies that compete with this specific business in this specific
-industry. Return JSON:
-{
-  "competitors": [
-    {
-      "name": "real company name",
-      "websiteUrl": "https://real-domain.com",
-      "industry": "their industry category",
-      "description": "what they actually do, 1-2 sentences",
-      "strengths": "their real competitive strengths",
-      "weaknesses": "their real weaknesses relative to this business",
-      "marketGaps": "gaps this company leaves open that ${project.name} could exploit",
-      "pricingInsights": "what is publicly known/estimated about their pricing",
-      "messagingInsights": "how they position/message themselves",
-      "hookStrength": 0-100 integer estimate of their marketing hook strength,
-      "conversionPotential": 0-100 integer estimate,
-      "differentiationScore": 0-100 integer estimate of how differentiated ${project.name} could be from them
-    }
-  ]
-}`,
+  let rawCompetitors: CompetitorResult[];
+  try {
+    const { system, prompt } = buildCompetitorDiscoveryPrompt({
+      projectName: project.name,
+      identityLabel: projectIdentityLabel(project),
+      analysis,
+      websiteEvidence,
+      requestedCount: 5,
     });
-    competitorResults = response.competitors.slice(0, 5);
+    const response = await generateJson<{ competitors: CompetitorResult[] }>({
+      label: "competitors",
+      system,
+      prompt,
+    });
+    rawCompetitors = Array.isArray(response?.competitors) ? response.competitors.slice(0, 5) : [];
   } catch (err) {
     req.log.error({ err }, "Competitor discovery failed");
     res.status(502).json({ error: "Failed to discover competitors" });
     return;
   }
 
+  // Verify each proposed competitor's website (SSRF-safe, bounded, no paid API).
+  // Unverifiable candidates are disclosed, not silently presented as fact, and
+  // receive no numeric scores (insufficient evidence).
+  const verification = await Promise.all(
+    rawCompetitors.map((c) => verifyCompetitorSite(c.websiteUrl ?? "")),
+  );
+
+  const now = new Date();
+  const persistable: Array<typeof competitorsTable.$inferInsert> = [];
+  for (let i = 0; i < rawCompetitors.length; i++) {
+    const c = rawCompetitors[i];
+    const v = verification[i];
+    if (!c?.name?.trim() || v.status === "invalid_url") continue;
+    const verified = v.status === "verified";
+    const competitionClass = normalizeClass(c.competitorClass);
+    const confidence = verified ? normalizeConfidence(c.confidence) : "low";
+    const hookScore = verified ? normalizeScore(c.hookStrength) : null;
+    const conversionScore = verified ? normalizeScore(c.conversionPotential) : null;
+    const diffScore = verified ? normalizeScore(c.differentiationScore) : null;
+    const anyScore = hookScore !== null || conversionScore !== null || diffScore !== null;
+    persistable.push({
+      projectId,
+      name: c.name.trim().slice(0, 200),
+      websiteUrl: (v.url || c.websiteUrl || "").slice(0, 500),
+      market: (c.market ?? analysis.targetMarkets ?? "unknown").slice(0, 300),
+      competitorClass: competitionClass,
+      relevanceExplanation: (c.relevanceExplanation ?? "").slice(0, 1000) || null,
+      industry: (c.industry ?? analysis.industry ?? "").slice(0, 200),
+      description: (c.description ?? "").slice(0, 1000),
+      strengths: (c.strengths ?? "").slice(0, 1000),
+      weaknesses: (c.weaknesses ?? "").slice(0, 1000),
+      marketGaps: (c.marketGaps ?? "").slice(0, 1000),
+      pricingInsights: (c.pricingInsights ?? "unknown").slice(0, 1000),
+      messagingInsights: (c.messagingInsights ?? "unknown").slice(0, 1000),
+      evidenceUrl: (v.url || c.websiteUrl || "").slice(0, 500),
+      evidenceSummary: (v.summary ?? c.evidenceNotes ?? null)?.slice(0, 500) ?? null,
+      evidenceStatus: v.status as EvidenceStatus,
+      confidence,
+      scoreBasis: anyScore ? COMPETITOR_SCORE_BASIS : "Insufficient verified evidence — scores not assessed",
+      hookStrength: hookScore,
+      conversionPotential: conversionScore,
+      differentiationScore: diffScore,
+    });
+  }
+
+  if (persistable.length === 0) {
+    res.status(502).json({
+      error: "Could not find verifiable competitors for this business's target market. Try correcting the target market in your business context and retry.",
+    });
+    return;
+  }
+
   // Replace (not append) the current competitor set: mark prior active rows
   // superseded so stale intelligence can never appear as if it were current.
-  await db.update(competitorsTable).set({ supersededAt: new Date() }).where(and(eq(competitorsTable.projectId, projectId), isNull(competitorsTable.supersededAt)));
+  await db.update(competitorsTable).set({ supersededAt: now }).where(and(eq(competitorsTable.projectId, projectId), isNull(competitorsTable.supersededAt)));
 
-  const inserted = await db.insert(competitorsTable).values(
-    competitorResults.map(c => ({ ...c, projectId }))
-  ).returning();
+  const inserted = await db.insert(competitorsTable).values(persistable).returning();
 
   await recordGeneratedBatch({
     userId: req.project!.ownerId!,
@@ -139,7 +203,7 @@ industry. Return JSON:
   await db.insert(activityTable).values({
     projectId,
     type: "competitors",
-    description: `Discovered ${inserted.length} competitors in your market`,
+    description: `Discovered ${inserted.length} competitors for ${analysis.targetMarkets ?? "the target market"}`,
   });
 
   res.json(inserted.map(c => ({ ...c, createdAt: c.createdAt.toISOString() })));
@@ -190,9 +254,13 @@ async function generateReportInsights(
       prompt: `Business: ${project.name} (${projectIdentityLabel(project)})
 Industry: ${analysis.industry}
 Unique value proposition: ${analysis.uniqueValueProposition}
+Target markets (geography): ${analysis.targetMarkets ?? "unknown"}
+Languages: ${analysis.languages ?? "unknown"}
 
-Competitors analyzed:
-${competitors.map(c => `- ${c.name}: strengths="${c.strengths}", weaknesses="${c.weaknesses}"`).join("\n")}
+Competitors analyzed (current set):
+${competitors.map(c => `- ${c.name} [${c.competitorClass ?? "unclassified"}; market: ${c.market ?? "unknown"}; evidence: ${c.evidenceStatus ?? "unverified"}]: strengths="${c.strengths}", weaknesses="${c.weaknesses}", relevance="${c.relevanceExplanation ?? ""}"`).join("\n")}
+
+All insights, hooks and CTAs must fit the target market and its languages above.
 
 Return JSON:
 {
@@ -314,17 +382,30 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
       if (y + 60 > doc.page.height - 55) { doc.addPage(); y = 55; }
       section(`COMPETITOR ${i + 1}: ${c.name.toUpperCase()}`);
 
+      field("Classification", c.competitorClass ?? "unclassified");
+      field("Market served", c.market ?? "unknown");
+      if (c.relevanceExplanation) field("Competitive relevance", c.relevanceExplanation);
+      if (c.evidenceSummary) field("Evidence (retrieved from competitor site)", c.evidenceSummary);
+      field("Evidence status", `${c.evidenceStatus ?? "unverified"}${c.confidence ? ` — confidence: ${c.confidence}` : ""}`);
+
       const scores: [string, number | null][] = [
         ["Hook Strength", c.hookStrength],
-        ["Conversion", c.conversionPotential],
+        ["Conversion Potential", c.conversionPotential],
         ["Differentiation Gap", c.differentiationScore],
       ];
       scores.forEach(([label, val]) => {
-        if (val == null) return;
         doc.font("Helvetica").fontSize(8).fillColor(palette.muted).text(`${label}: `, 60, y, { continued: true });
-        doc.font("Helvetica-Bold").fillColor(branding.primary).text(`${val}/100`);
+        if (val == null) {
+          doc.font("Helvetica-Bold").fillColor(palette.text).text("insufficient evidence");
+        } else {
+          doc.font("Helvetica-Bold").fillColor(branding.primary).text(`${val}/100 (AI qualitative estimate)`);
+        }
         y = doc.y + 2;
       });
+      if (c.scoreBasis) {
+        doc.font("Helvetica-Oblique").fontSize(7).fillColor(palette.muted).text(c.scoreBasis, 60, y, { width: PDF_W - 8 });
+        y = doc.y + 2;
+      }
       y += 4;
 
       field("Website", c.websiteUrl);

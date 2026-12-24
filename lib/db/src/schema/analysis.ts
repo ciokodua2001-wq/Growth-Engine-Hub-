@@ -21,6 +21,22 @@ export const businessAnalysisTable = pgTable("business_analysis", {
   purchaseTriggers: text("purchase_triggers"),
   marketOpportunities: text("market_opportunities"),
   growthOpportunities: text("growth_opportunities"),
+  /** Authoritative geography: primary/secondary target markets the business is
+   *  actually selling into (countries/regions + segment). Never inferred from a
+   *  domain extension, IP address or billing currency. */
+  targetMarkets: text("target_markets"),
+  /** Where the business physically operates / is registered. */
+  operatingLocations: text("operating_locations"),
+  languages: text("languages"),
+  currencies: text("currencies"),
+  /** Unresolved information and assumptions the model had to make. */
+  contextAssumptions: text("context_assumptions"),
+  contextConfidence: text("context_confidence"),
+  /** Retrieval limitations (thin SPA content, unreachable source, truncation). */
+  sourceLimitations: text("source_limitations"),
+  /** Set when the customer explicitly confirmed/corrected the business context.
+   *  Confirmed values must never be silently overwritten by a later model run. */
+  contextConfirmedAt: timestamp("context_confirmed_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
   /**

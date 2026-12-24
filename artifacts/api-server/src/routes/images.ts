@@ -130,14 +130,14 @@ function buildGroundedPrompt(
 
   if (userPrompt) {
     const businessSuffix = ctx
-      ? `. Brand context: ${ctx.project.name}, ${ctx.analysis.uniqueValueProposition ?? ""}`
+      ? `. Brand context: ${ctx.project.name}, ${ctx.analysis.uniqueValueProposition ?? ""}${ctx.analysis.targetMarkets ? `, target market: ${ctx.analysis.targetMarkets}` : ""}`
       : "";
     return `${prefix}: ${userPrompt}${businessSuffix}`;
   }
 
   // Auto-generate from business context
   if (ctx) {
-    return `${prefix} for ${ctx.project.name}. ${ctx.analysis.uniqueValueProposition ?? ctx.analysis.industry ?? ""}. Professional, high quality, suitable for marketing.`;
+    return `${prefix} for ${ctx.project.name}. ${ctx.analysis.uniqueValueProposition ?? ctx.analysis.industry ?? ""}.${ctx.analysis.targetMarkets ? ` Target market: ${ctx.analysis.targetMarkets}.` : ""} Professional, high quality, suitable for marketing.`;
   }
 
   return `${prefix}. Professional, high quality, suitable for marketing.`;

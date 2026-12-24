@@ -43,6 +43,7 @@ describe("businessSourceIngestor", () => {
       title: "Example Shop",
       metaDescription: "Quality goods",
       text: "We sell quality goods for every home.",
+      thinContent: false,
     });
 
     const source = await ingestSource({

@@ -34,6 +34,10 @@ router.get("/projects/:id/website-analysis/pdf", async (req, res): Promise<void>
     ["SERVICES", analysis.services],
     ["UNIQUE VALUE PROPOSITION", analysis.uniqueValueProposition],
     ["TARGET CUSTOMERS", analysis.targetCustomers],
+    ["TARGET MARKETS (GEOGRAPHY)", analysis.targetMarkets],
+    ["OPERATING LOCATIONS", analysis.operatingLocations],
+    ["LANGUAGES", analysis.languages],
+    ["CURRENCIES", analysis.currencies],
     ["IDEAL CUSTOMER PROFILE", analysis.idealCustomerProfile],
     ["CUSTOMER PAIN POINTS", analysis.customerPainPoints],
     ["BRAND VOICE", analysis.brandVoice],
@@ -42,6 +46,9 @@ router.get("/projects/:id/website-analysis/pdf", async (req, res): Promise<void>
     ["PURCHASE TRIGGERS", analysis.purchaseTriggers],
     ["MARKET OPPORTUNITIES", analysis.marketOpportunities],
     ["GROWTH OPPORTUNITIES", analysis.growthOpportunities],
+    ["CONTEXT CONFIDENCE", analysis.contextConfidence],
+    ["CONTEXT ASSUMPTIONS", analysis.contextAssumptions && analysis.contextAssumptions !== "none" ? analysis.contextAssumptions : null],
+    ["SOURCE LIMITATIONS", analysis.sourceLimitations],
   ] as Array<[string, string | null]>).filter(([, v]) => typeof v === "string" && v.trim().length > 0);
 
   if (sections.length === 0) {

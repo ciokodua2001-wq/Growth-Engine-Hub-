@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, and, isNull } from "drizzle-orm";
+import { eq, desc, and, isNull, isNotNull } from "drizzle-orm";
 import { db } from "@workspace/db";
 import {
   businessAnalysisTable,
@@ -50,6 +50,7 @@ import {
 } from "../lib/businessSourceIngestor.js";
 import { retrieveMetaSourcesForProject } from "../lib/metaProfileRetrieval.js";
 import { detectCrossBusinessMismatch } from "../lib/sourceIdentityGuard.js";
+import { MARKET_CONTEXT_SEMANTICS, UNTRUSTED_CONTENT_NOTICE } from "../lib/businessIntelligence.js";
 
 const router: IRouter = Router();
 
@@ -70,6 +71,13 @@ interface BusinessAnalysisResult {
   purchaseTriggers: string;
   marketOpportunities: string;
   growthOpportunities: string;
+  targetMarkets: string;
+  operatingLocations: string;
+  languages: string;
+  currencies: string;
+  contextAssumptions: string;
+  contextConfidence: string;
+  sourceLimitations?: string | null;
 }
 
 type OperatingModel = "business" | "creator" | "hybrid";
@@ -125,6 +133,12 @@ const FIELD_SEMANTICS: Record<OperatingModel, string> = {
 }`,
 };
 
+function fullFieldSemantics(model: OperatingModel): string {
+  // The geography/context fields are mandatory in every operating model: without
+  // them downstream modules had no market anchor and defaulted to global priors.
+  return FIELD_SEMANTICS[model].replace(/\}\s*$/, `,\n  ${MARKET_CONTEXT_SEMANTICS}\n}`);
+}
+
 async function analyzeBusinessWithAi(params: {
   identity: string;
   title: string | null;
@@ -133,6 +147,7 @@ async function analyzeBusinessWithAi(params: {
   extraPrompt?: string;
   operatingModel: OperatingModel;
   locale?: string;
+  sourceLimitations?: string | null;
 }): Promise<BusinessAnalysisResult> {
   const model = params.operatingModel;
   const kind = model === "creator" ? "content creator" : model === "hybrid" ? "creator-business" : "business";
@@ -150,13 +165,18 @@ Identity: ${params.identity}
 Page title: ${params.title ?? "(none)"}
 Meta description: ${params.metaDescription ?? "(none)"}
 
+${UNTRUSTED_CONTENT_NOTICE}
+
 Content (from the live source or the owner's manual description):
 """
 ${params.text}
 """
 ${params.extraPrompt ? `\nAdditional context from the owner: ${params.extraPrompt}\n` : ""}
+${params.sourceLimitations ? `Source limitations (be transparent about these): ${params.sourceLimitations}\n` : ""}
+Geography rules: extract targetMarkets, operatingLocations, languages and currencies ONLY from explicit statements or clear offer signals in the content above. NEVER infer the target market from a domain extension, URL subdomain, IP/server location or billing currency. Where the content does not establish a fact, return "unknown" for that field and record what is unresolved in contextAssumptions. Do not fabricate.
+
 Return a JSON object with exactly these string fields, each 1-3 sentences, specific to THIS ${kind} (do not use generic boilerplate):
-${FIELD_SEMANTICS[model]}`,
+${fullFieldSemantics(model)}`,
     locale: params.locale,
   });
 }
@@ -266,9 +286,37 @@ router.post("/projects/:id/analyze", requireActiveSubscription, async (req, res)
   const grounding = buildGroundingText(allSources);
   grounding.text = capGroundingText(grounding.text);
   if (!isSufficientGrounding(grounding.text)) {
-    res.status(400).json({ error: "Not enough information to analyze. Provide a website, connect an authorized social profile, or add a longer business description." });
+    res.status(400).json({
+      error:
+        "Not enough information to analyze. Provide a website, connect an authorized social profile, or add a longer business description.",
+      ...(primary.retrievalError ? { sourceError: primary.retrievalError } : {}),
+    });
     return;
   }
+
+  // Disclose retrieval limitations instead of silently analysing thin content
+  // (a JS-rendered site previously produced a 320-char context with no market).
+  const sourceLimitations: string[] = [];
+  if (primary.retrievalError) {
+    sourceLimitations.push(`Primary source could not be retrieved (${primary.retrievalError}).`);
+  }
+  if (primary.thinContent) {
+    sourceLimitations.push(
+      `The website returned very little readable text (${primary.text.trim().length} characters) — it may be JavaScript-rendered, so the target market and offer details could not be fully verified.`,
+    );
+  }
+  if (grounding.text.includes("[content truncated at limit]")) {
+    sourceLimitations.push("Source content was truncated at the analysis limit.");
+  }
+  const sourceLimitationsText = sourceLimitations.length ? sourceLimitations.join(" ") : null;
+
+  // Customer-confirmed context is authoritative and must survive a regeneration.
+  const [priorConfirmed] = await db
+    .select()
+    .from(businessAnalysisTable)
+    .where(and(eq(businessAnalysisTable.projectId, projectId), isNotNull(businessAnalysisTable.contextConfirmedAt)))
+    .orderBy(desc(businessAnalysisTable.createdAt))
+    .limit(1);
 
   const quota = await consumeQuota(projectId, "analysis");
   if (!quota.allowed) {
@@ -288,6 +336,7 @@ router.post("/projects/:id/analyze", requireActiveSubscription, async (req, res)
       extraPrompt: parsed.data.prompt,
       operatingModel,
       locale: project.detectedLocale ?? undefined,
+      sourceLimitations: sourceLimitationsText,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "unknown error";
@@ -314,10 +363,39 @@ router.post("/projects/:id/analyze", requireActiveSubscription, async (req, res)
     return;
   }
 
+  // Preserve customer-confirmed market context (never silently overwritten by
+  // a later model assumption); the confirmation is carried onto the new version.
+  let confirmedCarried = false;
+  if (priorConfirmed) {
+    const carry = <K extends "targetMarkets" | "operatingLocations" | "languages" | "currencies">(key: K) => {
+      const v = priorConfirmed[key];
+      if (v && v.trim() && v.trim().toLowerCase() !== "unknown") {
+        result[key] = v;
+        confirmedCarried = true;
+      }
+    };
+    carry("targetMarkets");
+    carry("operatingLocations");
+    carry("languages");
+    carry("currencies");
+  }
+  result.sourceLimitations = sourceLimitationsText ?? null;
+  if (confirmedCarried) {
+    result.contextAssumptions =
+      [result.contextAssumptions && result.contextAssumptions !== "none" ? result.contextAssumptions : null,
+       "Customer-confirmed market context from the previous version was preserved."]
+        .filter(Boolean).join(" ");
+  }
+
   // Append-only: every successful analysis creates a NEW version.
   const [analysis] = await db
     .insert(businessAnalysisTable)
-    .values({ projectId, status: "complete", ...result })
+    .values({
+      projectId,
+      status: "complete",
+      ...result,
+      contextConfirmedAt: confirmedCarried ? priorConfirmed!.contextConfirmedAt : null,
+    })
     .returning();
 
   // Persist every grounding source into the ledger and link an immutable
@@ -427,6 +505,67 @@ router.get("/projects/:id/analysis", async (req, res): Promise<void> => {
   });
 });
 
+/**
+ * Customer-confirmed business context.
+ *
+ * Target-market facts the customer states here are authoritative: regenerating
+ * the analysis preserves them (see priorConfirmed handling above) instead of
+ * letting a model assumption silently overwrite them.
+ */
+router.patch("/projects/:id/analysis/context", async (req, res): Promise<void> => {
+  const params = GetBusinessAnalysisParams.safeParse(req.params);
+  if (!params.success) {
+    res.status(400).json({ error: params.error.message });
+    return;
+  }
+  const projectId = params.data.id;
+  const body = req.body as Record<string, unknown>;
+  const allowed = ["targetMarkets", "operatingLocations", "languages", "currencies"] as const;
+  const updates: Record<string, string> = {};
+  for (const key of allowed) {
+    const value = body[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string" || value.length > 500) {
+      res.status(400).json({ error: `${key} must be a string up to 500 characters` });
+      return;
+    }
+    updates[key] = value.trim();
+  }
+  if (Object.keys(updates).length === 0) {
+    res.status(400).json({ error: "Provide at least one of targetMarkets, operatingLocations, languages, currencies" });
+    return;
+  }
+
+  const [latest] = await db
+    .select()
+    .from(businessAnalysisTable)
+    .where(eq(businessAnalysisTable.projectId, projectId))
+    .orderBy(desc(businessAnalysisTable.createdAt))
+    .limit(1);
+  if (!latest) {
+    res.status(404).json({ error: "No analysis found" });
+    return;
+  }
+
+  const [updated] = await db
+    .update(businessAnalysisTable)
+    .set({ ...updates, editedAt: new Date(), contextConfirmedAt: new Date() })
+    .where(eq(businessAnalysisTable.id, latest.id))
+    .returning();
+
+  await db.insert(activityTable).values({
+    projectId,
+    type: "analysis",
+    description: "Business market context confirmed by customer",
+  });
+
+  res.json({
+    ...updated,
+    createdAt: updated.createdAt.toISOString(),
+    updatedAt: updated.updatedAt.toISOString(),
+  });
+});
+
 router.get("/projects/:id/personas", async (req, res): Promise<void> => {
   const params = ListPersonasParams.safeParse(req.params);
   if (!params.success) {
@@ -493,8 +632,12 @@ Services: ${analysis.services}
 Target customers: ${analysis.targetCustomers}
 Ideal customer profile: ${analysis.idealCustomerProfile}
 Customer pain points: ${analysis.customerPainPoints}
+Target markets (geography): ${analysis.targetMarkets ?? "unknown"}
+Operating locations: ${analysis.operatingLocations ?? "unknown"}
+Languages: ${analysis.languages ?? "unknown"}
+Currencies: ${analysis.currencies ?? "unknown"}
 
-Generate exactly 3 distinct, realistic buyer personas for this specific business. Return JSON:
+Generate exactly 3 distinct, realistic buyer personas for this specific business. Every persona's location, income, currency, language and buyingJourney must fit the target market above (use "unknown" aspects only when the context is genuinely unknown — never default to the US or another unstated market). Return JSON:
 {
   "personas": [
     {
@@ -691,8 +834,15 @@ router.post("/projects/:id/strategy", requireActiveSubscription, async (req, res
     return;
   }
 
-  const personas = await db.select().from(personasTable).where(eq(personasTable.projectId, projectId));
-  const competitors = await db.select().from(competitorsTable).where(eq(competitorsTable.projectId, projectId));
+  // Only the current (non-superseded) intelligence may ground a new strategy.
+  const personas = await db
+    .select()
+    .from(personasTable)
+    .where(and(eq(personasTable.projectId, projectId), isNull(personasTable.supersededAt)));
+  const competitors = await db
+    .select()
+    .from(competitorsTable)
+    .where(and(eq(competitorsTable.projectId, projectId), isNull(competitorsTable.supersededAt)));
 
   const strategyQuota = await consumeQuota(projectId, "strategy");
   if (!strategyQuota.allowed) {
@@ -715,11 +865,16 @@ Summary: ${analysis.businessSummary}
 Unique value proposition: ${analysis.uniqueValueProposition}
 Brand positioning: ${analysis.brandPositioning}
 Target customers: ${analysis.targetCustomers}
+Target markets (geography): ${analysis.targetMarkets ?? "unknown"}
+Operating locations: ${analysis.operatingLocations ?? "unknown"}
+Languages: ${analysis.languages ?? "unknown"}
+Currencies: ${analysis.currencies ?? "unknown"}
 Market opportunities: ${analysis.marketOpportunities}
 Growth opportunities: ${analysis.growthOpportunities}
 
 Personas: ${personas.length > 0 ? personas.map(p => `${p.name} (${p.occupation})`).join("; ") : "none generated yet"}
-Known competitors: ${competitors.length > 0 ? competitors.map(c => c.name).join(", ") : "none discovered yet"}
+Known competitors (current set): ${competitors.length > 0 ? competitors.map(c => `${c.name} [${c.competitorClass ?? "unclassified"}, ${c.market ?? "market unknown"}]`).join("; ") : "none discovered yet"}
+All strategy must serve the target market above: channels, examples, keywords, pricing references, currencies and campaign timing must fit that geography and its languages. Never default to the US market.
 
 Return a JSON object with exactly these string fields, specific to THIS business (no generic filler):
 {

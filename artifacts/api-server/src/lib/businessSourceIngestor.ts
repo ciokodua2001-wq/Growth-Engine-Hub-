@@ -40,6 +40,10 @@ export interface RetrievedSource {
   title: string | null;
   metaDescription: string | null;
   text: string;
+  /** Retrieved content was too thin to support reliable intelligence. */
+  thinContent?: boolean;
+  /** Why retrieval produced no content (never silently swallowed). */
+  retrievalError?: string | null;
 }
 
 export function detectSocialPlatformUrl(url: string): SourceType | null {
@@ -78,8 +82,10 @@ export async function ingestSource(input: SourceInput): Promise<RetrievedSource>
         title: site.title,
         metaDescription: site.metaDescription,
         text: site.text,
+        thinContent: site.thinContent,
+        retrievalError: null,
       };
-    } catch {
+    } catch (err) {
       return {
         sourceType: detectedType,
         sourceUrl: input.websiteUrl,
@@ -90,6 +96,8 @@ export async function ingestSource(input: SourceInput): Promise<RetrievedSource>
         title: null,
         metaDescription: null,
         text: input.declaredContent ?? "",
+        thinContent: false,
+        retrievalError: err instanceof Error ? err.message : "Website retrieval failed",
       };
     }
   }
@@ -117,6 +125,10 @@ export function buildGroundingText(sources: RetrievedSource[]): {
   title: string | null;
   metaDescription: string | null;
   text: string;
+  /** Retrieved content was too thin to support reliable intelligence. */
+  thinContent?: boolean;
+  /** Why retrieval produced no content (never silently swallowed). */
+  retrievalError?: string | null;
 } {
   const withText = sources.filter((s) => s.text && s.text.trim().length > 0);
   const title = withText.find((s) => s.title)?.title ?? null;

@@ -1,11 +1,26 @@
+import { assertPublicHttpUrl } from "./urlSafety.js";
 const FETCH_TIMEOUT_MS = 12_000;
 const MAX_HTML_BYTES = 1_500_000;
 const MAX_TEXT_CHARS = 12_000;
 const MIN_TEXT_CHARS = 10;
+/** Below this many extracted characters the page is disclosed as "thin" so the
+ *  analysis tells the customer (and the model) that context was limited. */
+const THIN_TEXT_CHARS = 500;
 const BLOCK_PAGE_RETRIES = 2;
 const BLOCK_PAGE_RETRY_DELAY_MS = 1_500;
 
 const FALLBACK_PATHS = ["/about", "/company", "/services", "/product", "/home", "/about-us"];
+
+/** Same-origin links whose path suggests real business/offer content. Used to
+ *  recover substance from JavaScript-rendered sites instead of stopping at the
+ *  meta description (previously a 320-char SPA snapshot lost the whole market). */
+const KEY_PAGE_PATTERN =
+  /(about|who-we-are|company|service|services|product|products|solution|solutions|platform|pricing|plans|curriculum|courses?|programs?|features)/i;
+const MAX_DISCOVERED_PAGES = 4;
+
+/** JSON-LD keys that carry real business/market facts (not boilerplate). */
+const STRUCTURED_KEY_PATTERN =
+  /^(name|legalName|alternateName|description|slogan|areaServed|address|addressCountry|addressRegion|addressLocality|streetAddress|postalCode|telephone|email|knowsAbout|knowsLanguage|serviceType|educationalLevel|audience|audienceType|offers|price|priceRange|priceCurrency|provider|brand|industry|category|keywords|curriculum|availableLanguage)$/i;
 
 const SOCIAL_DOMAINS = [
   "facebook.com",
@@ -97,14 +112,114 @@ function htmlToText(html: string): string {
     .trim();
 }
 
+function decodeEntities(s: string): string {
+  return s
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Structured data (schema.org JSON-LD) is real, machine-readable business copy
+ * that sites publish for search engines. For SPAs it is often the ONLY place
+ * geography (areaServed) and the offer description survive in the raw HTML, so
+ * it must be read rather than stripped with the other <script> tags.
+ */
+export function extractStructuredData(html: string): string {
+  const facts: string[] = [];
+  const scriptRe = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = scriptRe.exec(html)) !== null) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(m[1].trim());
+    } catch {
+      continue;
+    }
+    const walk = (node: unknown, depth: number, inheritedKey?: string): void => {
+      if (depth > 6 || facts.length > 60) return;
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item, depth + 1, inheritedKey);
+        return;
+      }
+      if (typeof node === "string" || typeof node === "number") {
+        if (inheritedKey && STRUCTURED_KEY_PATTERN.test(inheritedKey) && String(node).trim()) {
+          facts.push(`${inheritedKey}: ${String(node).trim()}`);
+        }
+        return;
+      }
+      if (node && typeof node === "object") {
+        for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+          if (typeof value === "string" || typeof value === "number") {
+            if (STRUCTURED_KEY_PATTERN.test(key) && String(value).trim()) {
+              facts.push(`${key}: ${String(value).trim()}`);
+            }
+          } else {
+            // Arrays of primitives keep the matching parent key (e.g. knowsAbout: [...]).
+            walk(value, depth + 1, STRUCTURED_KEY_PATTERN.test(key) ? key : undefined);
+          }
+        }
+      }
+    };
+    walk(parsed, 0);
+  }
+  const unique = [...new Set(facts)];
+  return unique.length ? `Structured data: ${unique.join("; ")}` : "";
+}
+
+/** <noscript> content is static fallback copy for JS-heavy sites - real text. */
+export function extractNoscriptText(html: string): string {
+  const blocks: string[] = [];
+  const re = /<noscript[^>]*>([\s\S]*?)<\/noscript>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null) {
+    const text = decodeEntities(m[1].replace(/<[^>]+>/g, " "));
+    if (text.length > 20) blocks.push(text);
+  }
+  return blocks.join(" ").slice(0, 1500);
+}
+
+/** Same-origin links likely to hold products/services/about content. */
+export function discoverKeyPages(html: string, origin: string): string[] {
+  const found: string[] = [];
+  const hrefRe = /href=["']([^"'#]+)["']/gi;
+  let m: RegExpExecArray | null;
+  while ((m = hrefRe.exec(html)) !== null) {
+    let abs: URL;
+    try {
+      abs = new URL(m[1], origin);
+    } catch {
+      continue;
+    }
+    if (abs.origin !== origin) continue;
+    if (!KEY_PAGE_PATTERN.test(abs.pathname)) continue;
+    if (abs.pathname === "/") continue;
+    const clean = `${abs.origin}${abs.pathname}`;
+    if (!found.includes(clean)) found.push(clean);
+    if (found.length >= MAX_DISCOVERED_PAGES) break;
+  }
+  return found;
+}
+
 async function fetchHtml(url: string): Promise<string | null> {
-  try {
+  let current = url;
+  for (let hop = 0; hop <= 3; hop++) {
+    try {
+      await assertPublicHttpUrl(current);
+    } catch {
+      return null;
+    }
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await fetch(url, {
-        redirect: "follow",
+      response = await fetch(current, {
+        redirect: "manual",
         signal: controller.signal,
         headers: {
           "User-Agent":
@@ -113,17 +228,32 @@ async function fetchHtml(url: string): Promise<string | null> {
           "Accept-Language": "en-US,en;q=0.5",
         },
       });
+    } catch {
+      return null;
     } finally {
       clearTimeout(timeout);
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (!location) return null;
+      try {
+        current = new URL(location, current).toString();
+      } catch {
+        return null;
+      }
+      continue;
     }
     if (!response.ok) return null;
     const ct = response.headers.get("content-type") ?? "";
     if (!ct.includes("text/html") && !ct.includes("application/xhtml")) return null;
-    const buffer = await response.arrayBuffer();
-    return Buffer.from(buffer.slice(0, MAX_HTML_BYTES)).toString("utf-8");
-  } catch {
-    return null;
+    try {
+      const buffer = await response.arrayBuffer();
+      return Buffer.from(buffer.slice(0, MAX_HTML_BYTES)).toString("utf-8");
+    } catch {
+      return null;
+    }
   }
+  return null;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -135,6 +265,9 @@ export interface FetchedWebsite {
   title: string | null;
   metaDescription: string | null;
   text: string;
+  /** True when the extracted context is too small to support reliable
+   *  intelligence (e.g. an SPA exposing only a meta description). */
+  thinContent: boolean;
 }
 
 export async function fetchWebsiteContent(rawUrl: string): Promise<FetchedWebsite> {
@@ -155,7 +288,9 @@ export async function fetchWebsiteContent(rawUrl: string): Promise<FetchedWebsit
   const siteName = extractMeta(html, "og:site_name");
 
   const bodyMatch = html.match(/<body[\s\S]*?>([\s\S]*)<\/body>/i);
-  let bodyText = htmlToText(bodyMatch ? bodyMatch[1] : html);
+  const structuredData = [extractStructuredData(html), extractNoscriptText(html)].filter(Boolean).join(" ");
+  let bodyText = [structuredData, htmlToText(bodyMatch ? bodyMatch[1] : html)].filter(Boolean).join(" ").trim();
+  const discoveredPages = discoverKeyPages(html, origin);
 
   // ── Anti-bot / queue / maintenance recovery ───────────────────────────
   if (isBlockPage(title, bodyText.slice(0, 2000))) {
@@ -208,15 +343,16 @@ export async function fetchWebsiteContent(rawUrl: string): Promise<FetchedWebsit
   // If body text is thin (JS SPA), try a few fallback pages and accumulate text
   if (bodyText.length < 300 && !isSocialDomain(origin)) {
     const extras: string[] = [];
-    for (const path of FALLBACK_PATHS) {
+    for (const target of [...discoveredPages, ...FALLBACK_PATHS.map((path) => `${origin}${path}`)]) {
       if (extras.join(" ").length > 3000) break;
-      const fallbackHtml = await fetchHtml(`${origin}${path}`);
+      const fallbackHtml = await fetchHtml(target);
       if (!fallbackHtml) continue;
       const fb = fallbackHtml.match(/<body[\s\S]*?>([\s\S]*)<\/body>/i);
-      const fbText = htmlToText(fb ? fb[1] : fallbackHtml);
+      const fbStructured = [extractStructuredData(fallbackHtml), extractNoscriptText(fallbackHtml)].filter(Boolean).join(" ");
+      const fbText = [fbStructured, htmlToText(fb ? fb[1] : fallbackHtml)].filter(Boolean).join(" ").trim();
       if (fbText.length > 100) {
         extras.push(fbText.slice(0, 2000));
-        usedUrl = `${origin}${path}`;
+        usedUrl = target;
       }
     }
     if (extras.length) {
@@ -253,5 +389,6 @@ export async function fetchWebsiteContent(rawUrl: string): Promise<FetchedWebsit
     title,
     metaDescription,
     text,
+    thinContent: text.length < THIN_TEXT_CHARS,
   };
 }

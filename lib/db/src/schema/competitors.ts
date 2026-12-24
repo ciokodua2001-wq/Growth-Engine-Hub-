@@ -18,6 +18,22 @@ export const competitorsTable = pgTable("competitors", {
   hookStrength: integer("hook_strength"),
   conversionPotential: integer("conversion_potential"),
   differentiationScore: integer("differentiation_score"),
+  /** Market the competitor actually serves (must overlap the target market). */
+  market: text("market"),
+  /** direct | indirect | regional | international_benchmark */
+  competitorClass: text("competitor_class"),
+  /** Why this company is relevant to THIS business and market. */
+  relevanceExplanation: text("relevance_explanation"),
+  /** URL of the supporting evidence (the competitor's own verified page). */
+  evidenceUrl: text("evidence_url"),
+  /** Short factual snippet retrieved from the evidence URL. */
+  evidenceSummary: text("evidence_summary"),
+  /** verified | unreachable | invalid_url | unverified */
+  evidenceStatus: text("evidence_status"),
+  /** high | medium | low — confidence in the competitive relevance claim. */
+  confidence: text("confidence"),
+  /** How the numeric scores were produced (AI qualitative estimate vs measured). */
+  scoreBasis: text("score_basis"),
   supersededAt: timestamp("superseded_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
