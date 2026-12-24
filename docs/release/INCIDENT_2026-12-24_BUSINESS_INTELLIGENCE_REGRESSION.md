@@ -146,3 +146,25 @@ No new paid provider calls were made for this work. Competitor verification uses
 outbound HTTP only (free). Trial financial policy unchanged: $0.09 target, $0.11 soft
 restriction, $0.14 hard ceiling, WaveSpeed routing, transactional reservations,
 idempotency, reconciliation.
+
+## 10. DEV deployment evidence
+
+- Commit: `c6c315f` (pushed to `origin`).
+- `scripts/deploy-dev.sh` → `/api/version` = `{"commit":"c6c315f", ..., "env":"development"}`,
+  `/api/healthz` = `{"status":"ok"}`, `/api/readyz` = ready (wavespeed trial, gemini paid,
+  token encryption, turnstile all ok).
+- Migration `0029_business_intelligence_context.sql` applied (8 new `business_analysis`
+  columns, 8 new `competitors` columns confirmed present on DEV).
+- Project 141 before-correction evidence preserved: analysis 623 intact, five
+  pre-correction competitor rows still active until the next discovery run supersedes them.
+- Trial quota for project 141 reset for `analysis` and `competitors` only (both were
+  1/1 consumed), so the owner can re-run the corrected pipeline. Trial spend to date
+  for the account: $0.001054 (ceiling $0.14 unchanged).
+
+### Owner retest sequence (project 141)
+1. Re-run Business Analysis → expect `target_markets` to state Nigeria, operating
+   location, languages, currencies, confidence and any source limitations.
+2. Run Competitor Discovery → expect Nigerian-market competitors classified
+   direct/regional, each with market, relevance explanation, evidence status and
+   confidence; scores labelled as AI qualitative estimates.
+3. Optional: confirm/correct market context via `PATCH /api/projects/141/analysis/context`.
