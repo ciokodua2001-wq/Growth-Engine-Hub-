@@ -100,3 +100,11 @@ Exact secure configuration:
 - Fixed by re-provisioning the DEV webhook endpoint cleanly (same URL, same 10 events, fresh secret) and installing the new secret as the **primary**; secondary removed. Old endpoint `we_1UpyJK…` deleted; new endpoint `we_1Uq20l…`.
 - Verified with genuine Stripe events (metadata probes on fixture subscription `sub_1UpxLuGf…`): `pending_webhooks = 0`; no "alternate secret"/signature errors after the swap; the `stripe.subscriptions` mirror updated (`_updated_at` advanced, metadata synced) — sync now processes deliveries; probe metadata cleaned up.
 - Boundary acceptance on the same fixture via `/api/auth/me`: baseline growth/active; cancel → growth active `cancelAtPeriodEnd true`; withdraw → `false`; past_due within 72 h → growth; past_due beyond grace → `ineligible`; restore → growth; scheduled cancel at period end reached → `ineligible`; restore → growth; `cancelled` → `ineligible`; restored → growth. Ledger rows unchanged (1), wallet 0; fixture restored to active/`cancel_at_period_end=false`.
+
+## 10. Final regression + deploy evidence (candidate `c67dc0c`, DEV)
+
+- Three consecutive full API suite runs: **785 passed / 8 skipped / 0 failed** each (81 files passed / 7 skipped of 88), durations 109.3 s, 105.5 s, 102.9 s.
+- 8 skipped tests are env-gated and intentional: `textProviderBenchmark` (2, `RUN_TEXT_PROVIDER_BENCHMARK=1` — live paid providers), `stripeSimulatedAccounting.acceptance` (1, `STRIPE_ACCEPTANCE=1`), `src/acceptance/*` (5, `GF_ACCEPTANCE=1` — live journey scripts on named fixtures).
+- First run after the fix surfaced 11 failures in 3 files, all caused by tests asserting the *old* internal error strings; they were updated to assert the customer-safe contract (generic `message` + `internalReason` diagnostic), after which all runs are clean.
+- Typechecks: API `tsc --noEmit` clean; web `tsc --noEmit` clean.
+- DEV deploy of `c67dc0c` verified: `/api/version` commit matches, `/api/healthz` ok, `/api/readyz` `{"status":"ready"}`.
