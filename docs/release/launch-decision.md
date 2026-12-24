@@ -99,3 +99,10 @@ Owner-controlled activation requirements (not executable autonomously):
 ## Pre-launch sign-off update — candidate 68c2602
 
 Pack validation hardened (strict integer bundle metadata, explicit `status=complete`, malformed financial fields never credit) and a withdraw-pending sync defect fixed (post-withdrawal subscription re-retrieved so `cancelAtPeriodEnd` clears). Full regression 780 passed / 8 skipped / 0 failed; API and web typechecks clean; DEV deployed and verified at `68c2602`. Details, PDF geometry inspection, 24-account protected inventory, Turnstile configuration and the exact owner 3DS browser steps: `docs/release/PRELAUNCH_SIGNOFF.md` and `docs/release/DEV_ACCOUNT_INVENTORY.md`.
+
+## Update 2026-12-24 — webhook provisioning fix, Turnstile activation, privacy cleanup (29da75d)
+
+- Stripe managed-webhook auto-provisioning disabled (duplicate all-events endpoint deleted, 0 signature errors after deploy); curated endpoint `we_1UpyJKGfF1AjsQ4BF37dBx63` remains.
+- Turnstile credentials mapped and enforcement ON on DEV; widget renders (closed shadow root); interactive verification does not complete in this automated browser, so owner browser acceptance is still required for valid-token flows.
+- Privacy cleanup executed: 6 disposable trial fixtures and their 9 projects removed; 18 DEV accounts remain; protected owner/paid data intact.
+- Full regression 780 passed / 8 skipped / 0 failed; typechecks clean; DEV `29da75d` healthy.
