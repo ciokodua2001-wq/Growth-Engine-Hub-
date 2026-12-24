@@ -2,7 +2,7 @@ import { Router, type IRouter } from "express";
 import { ne, eq, desc, and, sql, inArray } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { campaignsTable, assetsTable, reportsTable, agentMessagesTable, activityTable, competitorsTable, socialPostsTable, emailCampaignsTable, adCreativesTable, videosTable, projectsTable, contentTable, connectedAdAccountsTable, adPlatformActionsTable, campaignReservationsTable } from "@workspace/db";
-import { consumeQuota, releaseQuota, getQuotaRemaining, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
+import { consumeQuota, getQuotaRemaining, releaseQuota, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
 import { reserveCampaignQuota, releaseCampaignReservation, heartbeatCampaignReservation, type CampaignDeliverableIds } from "../lib/campaignReservation.js";
 import { buildTrialOperationKey, hashRequestContent } from "../lib/operationKey.js";
 import { aggregateCampaignMetrics, hasVerifiedData, type CampaignMetricRow } from "../lib/campaignMetrics.js";
@@ -839,18 +839,29 @@ router.post("/projects/:id/agent/chat", requireActiveSubscription, async (req, r
     // Every action intent consumes its own feature quota on top of the flat agent_messages
     // cap, closing off unlimited generation via chat once the message cap alone is spent.
     const feature = ACTION_FEATURES[classification.intent];
-    const actionQuota = await consumeQuota(projectId, feature, classification.quotaAmount);
-    if (!actionQuota.allowed) {
-      responseContent = `I can do that, but ${actionQuota.message}`;
+    // Forge must never bypass plan restrictions: never spend more action units
+    // than remain (trial allowances are 0 for excluded features), and release
+    // the reservation if the delegated generation fails.
+    const remaining = await getQuotaRemaining(projectId, feature);
+    const actionUnits = Math.min(classification.quotaAmount, remaining);
+    if (actionUnits <= 0) {
+      const denied = await consumeQuota(projectId, feature, 1);
+      responseContent = `I can do that, but ${denied.allowed ? "that feature is not included in your current plan. Upgrade to unlock it." : denied.message}`;
     } else {
-      try {
-        const outcome = await performAgentAction(classification, ctx as GroundingContext, projectId, req);
-        actionType = outcome.actionType;
-        actionResult = outcome.actionResult;
-        responseContent = classification.responseMessage;
-      } catch (err) {
-        req.log.error({ err }, "Agent action generation failed");
-        responseContent = "I ran into an issue generating that just now - mind trying again in a moment?";
+      const actionQuota = await consumeQuota(projectId, feature, actionUnits);
+      if (!actionQuota.allowed) {
+        responseContent = `I can do that, but ${actionQuota.message}`;
+      } else {
+        try {
+          const outcome = await performAgentAction(classification, ctx as GroundingContext, projectId, req);
+          actionType = outcome.actionType;
+          actionResult = outcome.actionResult;
+          responseContent = classification.responseMessage;
+        } catch (err) {
+          await releaseQuota(projectId, feature, actionUnits);
+          req.log.error({ err }, "Agent action generation failed");
+          responseContent = "I ran into an issue generating that just now - mind trying again in a moment?";
+        }
       }
     }
   }

@@ -835,7 +835,7 @@ export default function ProjectSocial() {
     ? Infinity
     : Math.max(0, usage.limits.socialPosts - usage.socialPosts);
   const socialLockedMessage = isTrial && usage && socialRemaining <= 0
-    ? "You've used all 5 social posts included in your trial. Upgrade to keep generating platform-native content."
+    ? "Social Media generation isn't included in the trial. Upgrade to unlock platform-native content."
     : null;
 
   // Auto-fetch stats on page load for published posts that have never had stats pulled,

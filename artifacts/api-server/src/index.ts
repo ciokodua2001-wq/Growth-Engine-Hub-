@@ -163,18 +163,23 @@ All plans are billed monthly. Every plan includes a **7-day free trial** - no cr
 
 Extra video credits can be purchased in Video Studio: 45 seconds for $10, or 90 seconds for $20. Purchased seconds never expire.
 
-## Free Trial Limits
-The 7-day trial includes (per project):
+## Free Trial Limits (owner-approved final Trial Pack, $0, 7 days, no card)
+The trial includes (cumulative across the 7 days, per project):
+- 1 Project
 - 1 Business Analysis
-- 1 Competitor Discovery
-- 1 Persona Generation
-- 1 Marketing Strategy
+- 1 Competitor Discovery (up to 5 competitors)
 - 1 Competitor Deep-Dive Report
-- 5 Social Posts (total, across all platforms)
-- 10 Forge AI Agent messages
-- 1 SEO Watchdog check-in
+- 2 individual Customer Personas (total — one batch of two, then no more)
+- 1 Marketing Strategy
+- 2 Creative Image Studio images (total, including batch images)
+- 10 Forge AI Assistant messages
+- Manual Content Calendar planning
+- Asset Library: view and download trial-generated assets
+- Commercial Video Studio: preview only (0 blueprints, 0 rendering)
 
-**Not available on trial (paid plans only):** Email campaign generation, Video generation, Ad creative generation, AI image generation, SEO Strategy Builder, SEO Blog Post generation, Campaign Performance Reports.
+**Not available on trial (paid plans only):** Social Media generation, Email Marketing, Ad Creatives, AI calendar generation, SEO Strategy, SEO Coach, Content Engine, Campaign Management, video blueprints/rendering, custom uploads, team members, white-label.
+
+All consumable allowances are cumulative: they never reset daily, on login, on project regeneration, or after deletions/regeneration.
 
 To start a trial: go to /plans and click "Start Free Trial". Signing up alone does not start it - you must click that button first.
 
@@ -199,7 +204,7 @@ Generates a 30-day content calendar with posts tailored for: LinkedIn, X (Twitte
 
 **Direct publishing** to Facebook and Instagram via Meta OAuth integration.
 - X (Twitter), TikTok, and LinkedIn: share buttons pre-fill the caption - no direct API publishing for those platforms.
-- Trial: 5 social posts total across all platforms.
+- Trial: Social Media generation is NOT included. Do not offer to generate social posts on trial.
 
 ### Connecting Facebook/Instagram for Publishing
 1. Go to your project's Social tab.

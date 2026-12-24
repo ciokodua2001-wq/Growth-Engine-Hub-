@@ -1087,7 +1087,10 @@ router.post("/projects/:id/social-posts/:postId/publish", async (req, res): Prom
   };
 
   const [conn] = await db.select().from(metaConnectionsTable).where(eq(metaConnectionsTable.projectId, projectId));
-  if (!conn || (platform === "facebook" && !conn.facebookEnabled) || platform !== post.platform) {
+  // Only block when the requested platform is not actually connected. A post
+  // created for one platform may still be published to the other connected
+  // platform (pre-existing behaviour, preserved by f84572c follow-up).
+  if (!conn || (platform === "facebook" && !conn.facebookEnabled)) {
     await rollbackToDraft();
     res.status(404).json({ error: "No Meta account connected. Connect Facebook first." });
     return;

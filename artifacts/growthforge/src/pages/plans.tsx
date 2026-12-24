@@ -17,14 +17,14 @@ import { InfoTip } from "@/components/ui/info-tip";
 const TRIAL_FEATURES = [
   "1 Project",
   "1 Website Analysis",
-  "1 Competitor Report",
-  "1 Marketing Strategy",
+  "1 Competitor Discovery (up to 5 competitors) + 1 Competitor Report",
   "2 AI Customer Personas",
-  "5 Social Posts",
-  "1 Email Campaign",
-  "No video blueprints or rendering",
-  "10 Forge AI Chats",
-  "Full Dashboard Access",
+  "1 Marketing Strategy",
+  "2 Creative Image Studio Images",
+  "10 Forge AI Assistant Messages",
+  "Manual Content Calendar Planning",
+  "Asset Library: view & download generated assets",
+  "Preview only: Commercial Video Studio (no blueprints or rendering)",
 ];
 
 type StatItem = { value: string; label: string; explain?: FeatureKey };

@@ -9,6 +9,7 @@ export interface TrialUsage {
   socialPosts: number;
   emailCampaigns: number;
   videoBlueprints: number;
+  images?: number;
   agentMessages: number;
   limits: {
     analyses: number;
@@ -19,18 +20,21 @@ export interface TrialUsage {
     socialPosts: number;
     emailCampaigns: number;
     videoBlueprints: number;
+    images?: number;
     agentMessages: number;
   };
 }
 
+// Final approved Trial Pack (must mirror artifacts/api-server/src/lib/trialLimits.ts).
 export const TRIAL_LIMITS = {
   analyses: 1,
   competitors: 1,
   personas: 2,
   strategies: 1,
-  socialPosts: 5,
-  emailCampaigns: 1,
+  socialPosts: 0,
+  emailCampaigns: 0,
   videoBlueprints: 0,
+  images: 2,
   agentMessages: 10,
 };
 

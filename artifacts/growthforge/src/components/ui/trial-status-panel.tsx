@@ -10,13 +10,14 @@ interface TrialStatusPanelProps {
   collapsed?: boolean;
 }
 
+// Approved Trial Pack meters. Limits come from the backend usage API so the
+// displayed allowance can never drift from enforcement (2 personas, 2 images).
 const METERS = [
   { key: "analyses" as const, label: "Analyses", limit: 1 },
   { key: "competitors" as const, label: "Competitors", limit: 1 },
   { key: "personas" as const, label: "Personas", limit: 2 },
   { key: "strategies" as const, label: "Strategy", limit: 1 },
-  { key: "socialPosts" as const, label: "Social Posts", limit: 5 },
-  { key: "emailCampaigns" as const, label: "Emails", limit: 1 },
+  { key: "images" as const, label: "Images", limit: 2 },
   { key: "agentMessages" as const, label: "AI Messages", limit: 10 },
 ];
 
@@ -25,8 +26,7 @@ const CHECKLIST = [
   { key: "competitors" as const, label: "Competitors Reviewed" },
   { key: "personas" as const, label: "Personas Generated" },
   { key: "strategies" as const, label: "Strategy Generated" },
-  { key: "socialPosts" as const, label: "Social Content Created" },
-  { key: "emailCampaigns" as const, label: "Email Campaign Created" },
+  { key: "images" as const, label: "Image Generated" },
   { key: "agentMessages" as const, label: "Forge AI Used" },
 ];
 
@@ -78,15 +78,16 @@ export function TrialStatusPanel({ projectId, trialEndsAt, subscriptionStatus, c
         {usage && (
           <div className="px-3 pt-2.5 pb-2 flex flex-col gap-2">
             {METERS.map(({ key, label, limit }) => {
+              const effectiveLimit = ((usage.limits as Record<string, number | undefined>)[key]) ?? limit;
               const used = usage[key] ?? 0;
-              const pct = Math.min(100, (used / limit) * 100);
-              const full = used >= limit;
+              const pct = Math.min(100, (used / effectiveLimit) * 100);
+              const full = used >= effectiveLimit;
               return (
                 <div key={key}>
                   <div className="flex justify-between items-center mb-0.5">
                     <span className="text-[10px] text-white/50">{label}</span>
                     <span className={`text-[10px] font-semibold ${full ? "text-amber-400" : "text-white/60"}`}>
-                      {used}/{limit}
+                      {used}/{effectiveLimit}
                     </span>
                   </div>
                   <div className="h-1 rounded-full bg-white/8 overflow-hidden">

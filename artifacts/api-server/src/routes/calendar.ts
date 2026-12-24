@@ -3,6 +3,7 @@ import { eq, desc, asc } from "drizzle-orm";
 import { db, calendarActivitiesTable } from "@workspace/db";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { generateJsonFast } from "../lib/aiJson.js";
+import { meetsMinPlan } from "../lib/planLimits.js";
 import { getGroundingContext, renderGroundingBlock } from "../lib/projectContext.js";
 
 // Content Calendar planning workspace. Manual activities + AI-assisted
@@ -177,6 +178,13 @@ router.delete("/projects/:id/calendar/activities/:activityId", async (req, res):
 
 // ── AI-assisted weekly/monthly planning ──────────────────────────────────────
 router.post("/projects/:id/calendar/plan", requireActiveSubscription, async (req, res): Promise<void> => {
+  // AI calendar generation is NOT included in the Trial Pack. Manual planning
+  // (POST activities, drag/drop, edits) stays fully available on trial.
+  if (!req.isPlatformOwner && !meetsMinPlan(req.project?.plan ?? "trial", "starter")) {
+    res.status(403).json({ error: "AI calendar generation is available on paid plans. Manual content planning is available on your trial." });
+    return;
+  }
+
   const projectId = parseInt(req.params.id as string, 10);
   const body = (req.body ?? {}) as Record<string, unknown>;
   const horizon = body.horizon === "month" ? "month" : "week";

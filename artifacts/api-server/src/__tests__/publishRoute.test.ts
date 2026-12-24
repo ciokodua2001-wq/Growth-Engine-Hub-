@@ -235,6 +235,7 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
         pageId: "page_abc",
         pageAccessToken: encryptedToken,
         pageName: "Test Page",
+        facebookEnabled: true,
         instagramAccountId: null,
       };
 
@@ -297,6 +298,7 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
         pageId: "page_abc",
         pageAccessToken: encryptedWithOtherKey,
         pageName: "Test Page",
+        facebookEnabled: true,
         instagramAccountId: null,
       };
 
@@ -327,6 +329,7 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
         pageId: "page_xyz",
         pageAccessToken: plaintextToken, // raw plaintext in DB
         pageName: "My Page",
+        facebookEnabled: true,
         instagramAccountId: null,
       };
 
@@ -384,6 +387,7 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
         pageId: "page_xyz",
         pageAccessToken: plaintextToken,
         pageName: "My Page",
+        facebookEnabled: true,
         instagramAccountId: null,
       };
 
@@ -434,6 +438,7 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
         pageId: "page_lifecycle",
         pageAccessToken: encryptedToken,
         pageName: "Lifecycle Page",
+        facebookEnabled: true,
         instagramAccountId: null,
       };
 
@@ -493,6 +498,7 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
         pageId: "page_rb",
         pageAccessToken: encryptedWithOtherKey,
         pageName: "Rollback Page",
+        facebookEnabled: true,
         instagramAccountId: null,
       };
 
@@ -539,6 +545,7 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
         pageId: "page_ig",
         pageAccessToken: encryptedToken,
         pageName: "IG Page",
+        facebookEnabled: true,
         instagramAccountId: "ig_account_99",
       };
 
@@ -588,6 +595,7 @@ describe("POST /api/projects/:id/social-posts/:postId/publish", () => {
         pageId: "page_ig",
         pageAccessToken: plaintextToken, // plaintext
         pageName: "IG Page",
+        facebookEnabled: true,
         instagramAccountId: "ig_account_88",
       };
 

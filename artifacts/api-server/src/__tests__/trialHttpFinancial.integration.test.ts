@@ -56,7 +56,10 @@ const wavespeedSpy = vi.fn(async (args: { system?: string; prompt?: string }) =>
   } else if (/senior performance ad copywriter/i.test(blob)) {
     text = JSON.stringify({ ads: [{ headline: "Better mornings", description: "Local roast", cta: "Visit", type: "traffic", hookStrength: 8, conversionPotential: 7 }] });
   } else if (/customer research strategist/i.test(blob)) {
-    text = JSON.stringify({ personas: [{ name: "Alex", age: "30", occupation: "PM", goals: "caffeine", frustrations: "queues", preferredChannels: "ig" }] });
+    text = JSON.stringify({ personas: [
+      { name: "Alex", age: "30", occupation: "PM", goals: "caffeine", frustrations: "queues", preferredChannels: "ig" },
+      { name: "Sam", age: "35", occupation: "Designer", goals: "quiet", frustrations: "noise", preferredChannels: "ig" },
+    ] });
   }
   return {
     provider: "wavespeed", model: "qwen/qwen3.7-flash", text,
@@ -187,28 +190,26 @@ describe("authenticated trial HTTP financial gate", () => {
     expect(wavespeedSpy).toHaveBeenCalled();
   });
 
-  it("trial social content uses WaveSpeed and its image route never uses fal.ai", async () => {
+  it("trial social content is excluded from the Trial Pack (no provider spend)", async () => {
+    wavespeedSpy.mockClear();
+    falSpy.mockClear();
     const res = await request(app)
       .post(`/projects/${trialProject}/social-posts`)
       .set("x-test-user", USER)
       .send({ platforms: ["instagram"], count: 1 });
-    expect([200, 201]).toContain(res.status);
-    expect(geminiSpy).not.toHaveBeenCalled();
-    expect(wavespeedSpy).toHaveBeenCalledTimes(1);
-    expect(falSpy).toHaveBeenCalledTimes(1);
-    const posts = await db.select().from(socialPostsTable).where(eq(socialPostsTable.projectId, trialProject));
-    expect(posts.length).toBeGreaterThan(0);
-    expect(posts[0]?.caption).toBeTruthy();
+    expect(res.status).toBe(403);
+    expect(wavespeedSpy).not.toHaveBeenCalled();
+    expect(falSpy).not.toHaveBeenCalled();
   });
 
-  it("trial email generation uses WaveSpeed", async () => {
+  it("trial email generation is excluded from the Trial Pack (no provider spend)", async () => {
+    wavespeedSpy.mockClear();
     const res = await request(app)
       .post(`/projects/${trialProject}/emails`)
       .set("x-test-user", USER)
       .send({ type: "welcome" });
-    expect([200, 201]).toContain(res.status);
-    expect(geminiSpy).not.toHaveBeenCalled();
-    expect(wavespeedSpy).toHaveBeenCalled();
+    expect(res.status).toBe(403);
+    expect(wavespeedSpy).not.toHaveBeenCalled();
   });
 
   it("Forge AI conversations use WaveSpeed", async () => {
@@ -267,22 +268,19 @@ describe("authenticated trial HTTP financial gate", () => {
     expect(spend[0]?.spentUsd ?? 0).toBeGreaterThan(0);
   });
 
-  it("identical replay does not execute the provider twice", async () => {
+  it("identical replay does not execute the provider twice (cumulative trial allowance)", async () => {
     wavespeedSpy.mockClear();
     falSpy.mockClear();
-    const body = { platforms: ["instagram"], count: 1, prompt: `replay-${USER}` };
-    const a = await request(app).post(`/projects/${trialProject}/social-posts`).set("x-test-user", USER).send(body);
-    expect(a.status).toBe(200);
-    expect(wavespeedSpy).toHaveBeenCalledTimes(1);
-    const firstCaption = Array.isArray(a.body) ? a.body[0]?.caption : a.body?.caption ?? a.body?.[0]?.caption;
-    const b = await request(app).post(`/projects/${trialProject}/social-posts`).set("x-test-user", USER).send(body);
-    expect(b.status).toBeLessThan(500);
-    expect(wavespeedSpy).toHaveBeenCalledTimes(1);
-    expect(falSpy).toHaveBeenCalledTimes(2);
-    if (b.status === 200) {
-      const secondCaption = Array.isArray(b.body) ? b.body[0]?.caption : b.body?.caption ?? b.body?.[0]?.caption;
-      if (firstCaption && secondCaption) expect(secondCaption).toEqual(firstCaption);
-    }
+    const first = await request(app).post(`/projects/${trialProject}/personas`).set("x-test-user", USER).send({});
+    expect(first.status).toBe(200);
+    expect(Array.isArray(first.body)).toBe(true);
+    // Trial Pack: 2 INDIVIDUAL personas total — the batch is clamped to 2.
+    expect(first.body).toHaveLength(2);
+    const callsAfterFirst = wavespeedSpy.mock.calls.length;
+    expect(callsAfterFirst).toBe(1);
+    const second = await request(app).post(`/projects/${trialProject}/personas`).set("x-test-user", USER).send({});
+    expect(second.status).toBe(403);
+    expect(wavespeedSpy.mock.calls.length).toBe(callsAfterFirst);
   });
 
   it("concurrent identical social submissions execute the provider at most once", async () => {

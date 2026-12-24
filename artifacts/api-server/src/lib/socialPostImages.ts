@@ -148,6 +148,7 @@ export async function generateAndUploadSocialImage(
   imageBrief: string,
   platform: string,
   log: { warn: (obj: object, msg: string) => void },
+  variationKey?: string,
 ): Promise<string> {
   const ctx = getGenerationContext();
   if (!ctx?.userId) throw new Error("Image generation requires an authenticated account context.");
@@ -158,7 +159,7 @@ export async function generateAndUploadSocialImage(
   if (!key) throw new Error("WaveSpeed image generation is unavailable (WAVESPEED_API_KEY missing); no fallback provider is permitted.");
   const price = getWavespeedSocialImageCostUsd();
   const projectId = ctx.projectId ?? null;
-  const contentHash = createHash("sha256").update(`${platform.toLowerCase()}\0${imageBrief.trim()}`).digest("hex");
+  const contentHash = createHash("sha256").update(`${platform.toLowerCase()}\0${imageBrief.trim()}${variationKey ? `\0${variationKey}` : ""}`).digest("hex");
   const operationKey = buildTrialOperationKey({ userId: ctx.userId, projectId, kind: "social-image", contentHash });
   const [existing] = await db.select().from(socialImageOperationsTable).where(eq(socialImageOperationsTable.operationKey, operationKey));
   if (existing) {

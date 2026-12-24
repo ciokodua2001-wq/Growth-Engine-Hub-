@@ -1360,7 +1360,7 @@ function SeoCoachTab({ projectId, plan }: { projectId: number; plan: string }) {
           <Zap className="w-5 h-5 text-[#00E676] shrink-0" />
           <div>
             <p className="text-sm font-bold text-[#00E676]">Free Trial Session</p>
-            <p className="text-xs text-[#00E676]/70 mt-1">You get 1 free AI SEO Coaching session on your trial plan. Upgrade to receive weekly tailored action plans.</p>
+            <p className="text-xs text-[#00E676]/70 mt-1">SEO Coach is available on paid plans. Upgrade to unlock weekly tailored action plans.</p>
           </div>
         </div>
       )}

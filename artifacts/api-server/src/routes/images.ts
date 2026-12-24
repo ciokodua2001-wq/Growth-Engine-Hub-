@@ -1,7 +1,10 @@
 import { Router } from "express";
+import { randomUUID } from "node:crypto";
 import { db, assetsTable } from "@workspace/db";
 import { requireUserId, loadOwnedProject, requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
-import { consumeQuota } from "../lib/planLimits.js";
+import { consumeQuota, getQuotaRemaining, releaseQuota, resolveSubscription } from "../lib/planLimits.js";
+import { generateAndUploadSocialImage } from "../lib/socialPostImages.js";
+import { TrialBudgetExceededError, TrialSoftRestrictedError } from "../lib/trialBudget.js";
 import { getGroundingContext } from "../lib/projectContext.js";
 import { generateImageBuffer } from "@workspace/integrations-google-genai/image";
 import { objectStorageClient, signObjectURL } from "../lib/objectStorage.js";
@@ -33,9 +36,29 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
     count?: number;
   };
 
-  const safeCount = Math.min(Math.max(1, count ?? 1), 4);
+  const requested = Math.min(Math.max(1, Math.floor(count ?? 1)), 4);
+  const sub = await resolveSubscription(projectId);
+  const isTrial = sub?.effectivePlan === "trial";
 
-  // Enforce trial quota
+  // Trial: cumulative 2-image allowance. Clamp the batch to what remains; block
+  // with the limit message (even at 0) before any provider is contacted.
+  let safeCount = requested;
+  if (isTrial) {
+    const remaining = await getQuotaRemaining(projectId, "image_generation");
+    if (remaining <= 0) {
+      const denied = await consumeQuota(projectId, "image_generation", 1);
+      res.status(403).json({
+        error: "Trial limit reached",
+        message: denied.allowed
+          ? "Trial limit reached: AI image generation is limited to 2 images during your trial. Upgrade your plan to continue."
+          : denied.message,
+      });
+      return;
+    }
+    safeCount = Math.min(requested, remaining);
+  }
+
+  // Reserve up-front so concurrent requests cannot exceed the allowance.
   const quotaResult = await consumeQuota(projectId, "image_generation", safeCount);
   if (!quotaResult.allowed) {
     res.status(403).json({ error: quotaResult.message });
@@ -55,33 +78,70 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
   // Build an enriched prompt grounded in real business context
   const groundedPrompt = buildGroundedPrompt(prompt, style, ctx);
 
-  // Generate images in parallel
-  let buffers: Buffer[];
-  try {
-    const imagePromises = Array.from({ length: safeCount }, () =>
-      generateImageBuffer(groundedPrompt, size)
-    );
-    buffers = await Promise.all(imagePromises);
-  } catch (err: unknown) {
-    // Full error (may reference internal providers/billing) stays server-side only.
-    req.log.error({ err }, "Image generation failed");
-    const rawMessage = err instanceof Error ? err.message : String(err);
-    const clientMessage = /safety filter/i.test(rawMessage)
-      ? "Your prompt may have been blocked by our content safety filters. Try rephrasing it and generating again."
-      : "Image generation is temporarily unavailable. Please try again later or contact support if this persists.";
-    res.status(502).json({ error: "Image generation failed", message: clientMessage });
-    return;
+  let urls: string[];
+  if (isTrial) {
+    // Trial images use the owner-approved WaveSpeed FLUX Schnell model; each
+    // image reserves/reconciles against the trial USD ledger inside the helper.
+    const results: string[] = [];
+    let failure: unknown = null;
+    for (let i = 0; i < safeCount; i++) {
+      try {
+        const url = await generateAndUploadSocialImage(
+          `${groundedPrompt}\n\nVariation ${i + 1} of ${safeCount}.`,
+          orientation,
+          req.log,
+          randomUUID(),
+        );
+        results.push(url);
+      } catch (err) {
+        failure = err;
+        break;
+      }
+    }
+    const unused = safeCount - results.length;
+    if (unused > 0) await releaseQuota(projectId, "image_generation", unused);
+    if (results.length === 0) {
+      req.log.error({ err: failure }, "Trial image generation failed");
+      const softOrBudget = failure instanceof TrialSoftRestrictedError || failure instanceof TrialBudgetExceededError;
+      res.status(softOrBudget ? 403 : 502).json({
+        error: "Image generation failed",
+        message: failure instanceof Error && softOrBudget
+          ? failure.message
+          : "Image generation is temporarily unavailable. Please try again later or contact support if this persists.",
+      });
+      return;
+    }
+    urls = results;
+  } else {
+    // Paid plans: existing Gemini image path, unchanged.
+    let buffers: Buffer[];
+    try {
+      const imagePromises = Array.from({ length: safeCount }, () =>
+        generateImageBuffer(groundedPrompt, size)
+      );
+      buffers = await Promise.all(imagePromises);
+    } catch (err: unknown) {
+      await releaseQuota(projectId, "image_generation", safeCount);
+      req.log.error({ err }, "Image generation failed");
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const clientMessage = /safety filter/i.test(rawMessage)
+        ? "Your prompt may have been blocked by our content safety filters. Try rephrasing it and generating again."
+        : "Image generation is temporarily unavailable. Please try again later or contact support if this persists.";
+      res.status(502).json({ error: "Image generation failed", message: clientMessage });
+      return;
+    }
+    try {
+      urls = await Promise.all(buffers.map((buf) => uploadImageToStorage(buf)));
+    } catch (err: unknown) {
+      await releaseQuota(projectId, "image_generation", safeCount);
+      req.log.error({ err }, "Image upload failed");
+      res.status(502).json({ error: "Failed to upload generated image" });
+      return;
+    }
   }
 
-  // Upload each to object storage and collect public URLs
-  let urls: string[];
-  try {
-    urls = await Promise.all(buffers.map((buf) => uploadImageToStorage(buf)));
-  } catch (err: unknown) {
-    req.log.error({ err }, "Image upload failed");
-    res.status(502).json({ error: "Failed to upload generated image" });
-    return;
-  }
+  // Keep the response count truthful for clamped trial batches.
+  safeCount = urls.length;
 
   // Register each generated image in the Asset Library. Non-fatal: the images
   // are already generated and the user should still receive them even if the

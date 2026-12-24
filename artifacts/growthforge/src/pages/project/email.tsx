@@ -416,7 +416,7 @@ export default function ProjectEmail() {
   const { usage, refetch: refetchUsage } = useTrialUsage(projectId);
   const isTrial = isTrialPlan(project?.plan, currentUserData);
   const emailLockedMessage = isTrial && usage && usage.emailCampaigns >= usage.limits.emailCampaigns
-    ? "You've used your 1 email campaign included in the trial. Upgrade to keep generating campaigns."
+    ? "Email Marketing isn't included in the trial. Upgrade to unlock campaign generation."
     : null;
 
   const showToast = (type: Toast["type"], message: string) => {

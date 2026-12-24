@@ -1,49 +1,44 @@
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import { db } from "@workspace/db";
-import { projectsTable, trialUsageTable } from "@workspace/db";
+import { projectsTable, trialUsageTable, personasTable, assetsTable } from "@workspace/db";
 
-// Limits are sized to keep the theoretical worst-case AI spend for a single trial
-// project at or below $0.45 (see cost-per-unit table in the trial-spend-cap memory
-// note / replit.md). Every limit below participates in that budget — do not add a
-// new AI-costing feature without a matching entry here and a re-check of the total.
+// Owner-finalized Trial Pack (7 days, $0, no credit card). Every allowance is
+// cumulative across the trial - never daily reset, login reset, or restored by
+// regeneration/deletion. Keep frontend copy (plans.tsx / landing FAQ /
+// images.tsx / use-trial-usage.ts) in lockstep with these numbers:
 //
-// Trial marketing copy (plans.tsx / landing FAQ) must stay in lockstep with these
-// numbers: 2 personas, 5 social posts, 1 email, 0 video blueprints, 10 chats,
-// no video rendering. Ads / images / SEO / campaign reports stay paid-only.
+//   Projects 1 · Business Analysis 1 · Competitor discovery 1 (up to 5
+//   competitors) · Competitor report 1 · Customer personas 2 individuals ·
+//   Marketing strategy 1 · Creative Image Studio 2 images · Commercial Video
+//   Studio preview only (0 blueprints, 0 render seconds) · Forge AI 10
+//   messages · Manual content calendar only.
+//   NOT included: SEO Strategy, SEO Coach, Content Engine, Social Media
+//   generation, Email Marketing, Ad Creatives, AI calendar generation,
+//   Campaign Management, Team, White-label, custom uploads.
 //
-// NOTE: Forge AI chat runs on Claude Haiku ($0.0023/msg). Trial limit is 10 messages
-// — enough to demonstrate the agent without meaningful extraction risk.
-//
-// Content Engine (blog/whitepaper/case-study etc.): NOT on trial — excluded from this
-// budget because a single 3-piece generation call costs ~$0.030-0.060 (long-form body
-// text). Gated behind meetsMinPlan(..., "get-going") in routes/content.ts instead.
-//
-// Video renders are NOT available on trial — they are exclusively a paid feature.
-// Any new AI-costing feature must get its own TRIAL_LIMITS entry and be re-checked
-// against the $0.45 budget before shipping.
+// Financial safeguards (target $0.09 / soft $0.11 / ceiling $0.14) live in
+// trialBudget.ts + textProviderConfig.ts and MUST NOT be raised here.
 export const TRIAL_LIMITS = {
   analysis: 1,
   competitors: 1,
+  // Individual personas (not batches): a generation is clamped to remaining.
   personas: 2,
   strategy: 1,
   competitor_report: 1,
-  social_posts: 5,
-  email_campaigns: 1,
-  // Video is paid-only on trial (no blueprints, no rendering).
+  // Social / email / ads are NOT part of the Trial Pack.
+  social_posts: 0,
+  email_campaigns: 0,
   video_blueprints: 0,
   ads: 0,
-  image_generation: 0,
+  // Creative Image Studio: 2 images total (individual images, incl. batches).
+  image_generation: 2,
   agent_messages: 10,
-  // SEO Strategy Builder is a paid-only feature; trial quota = 0 blocks it entirely.
+  // Paid-only features: quota 0 blocks trial entirely.
   seo_strategy: 0,
-  // Campaign reports are paid-only (requireActiveSubscription gate); quota = 0 blocks trial entirely.
   campaign_reports: 0,
-  // Long-form AI content (blog/whitepaper/case study) — Get-Going+ only; trial = 0.
   long_form_content: 0,
-  // SEO blog posts, meta tags, schema markup — paid-only; trial = 0.
   seo_blog_posts: 0,
-  // SEO Watchdog coach — allow 1 on trial so users can see what it does.
-  seo_watchdog: 1,
+  seo_watchdog: 0,
 } as const;
 
 export type TrialFeature = keyof typeof TRIAL_LIMITS;
@@ -51,7 +46,7 @@ export type TrialFeature = keyof typeof TRIAL_LIMITS;
 const FEATURE_LABELS: Record<TrialFeature, string> = {
   analysis: "website analysis",
   competitors: "competitor discovery",
-  personas: "persona generation",
+  personas: "customer persona generation",
   strategy: "marketing strategy generation",
   competitor_report: "competitor report generation",
   social_posts: "social post generation",
@@ -64,13 +59,13 @@ const FEATURE_LABELS: Record<TrialFeature, string> = {
   campaign_reports: "AI campaign report",
   long_form_content: "long-form AI content",
   seo_blog_posts: "SEO blog post generation",
-  seo_watchdog: "SEO Coach weekly check-in",
+  seo_watchdog: "SEO Coach check-in",
 };
 
 const FEATURE_UNITS: Record<TrialFeature, string> = {
   analysis: "time",
   competitors: "time",
-  personas: "time",
+  personas: "persona",
   strategy: "time",
   competitor_report: "time",
   social_posts: "post",
@@ -100,12 +95,60 @@ export type TrialQuotaResult =
   | { allowed: true }
   | { allowed: false; message: string };
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 /**
- * Checks whether a project (still on the trial plan) has remaining quota for an
- * AI-costing (or otherwise trial-capped) feature, and if so, atomically consumes
- * `amount` units of quota. Use `amount` > 1 for features where a single request
- * can produce a variable-size batch (e.g. generating N social posts at once).
- * Paid plans (anything other than "trial") always pass.
+ * Actual consumption evidence that predates or bypassed the counter. Counting the
+ * real generated rows means users who already consumed the allowance (e.g. under
+ * the former "5 images" / batch-persona rules) can never regain capacity, and
+ * deleting/superseding rows cannot restore consumed quota once persisted.
+ */
+async function legacyConsumed(tx: Tx, projectId: number, feature: TrialFeature): Promise<number> {
+  if (feature === "personas") {
+    const [row] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(personasTable)
+      .where(eq(personasTable.projectId, projectId));
+    return row?.n ?? 0;
+  }
+  if (feature === "image_generation") {
+    const [row] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(assetsTable)
+      .where(and(eq(assetsTable.projectId, projectId), eq(assetsTable.type, "image")));
+    return row?.n ?? 0;
+  }
+  return 0;
+}
+
+/** Remaining trial allowance for a feature (never negative). */
+export async function getTrialRemaining(projectId: number, feature: TrialFeature): Promise<number> {
+  const limit = TRIAL_LIMITS[feature];
+  const [row] = await db
+    .select({ count: trialUsageTable.count })
+    .from(trialUsageTable)
+    .where(and(eq(trialUsageTable.projectId, projectId), eq(trialUsageTable.feature, feature)));
+  const legacy = await db.transaction((tx) => legacyConsumed(tx, projectId, feature));
+  const consumed = Math.max(row?.count ?? 0, legacy);
+  return Math.max(0, limit - consumed);
+}
+
+/** Baseline-aware usage snapshot for the trial usage API. */
+export async function getTrialUsage(projectId: number): Promise<Map<string, number>> {
+  const rows = await db.select().from(trialUsageTable).where(eq(trialUsageTable.projectId, projectId));
+  const map = new Map(rows.map((r) => [r.feature, r.count] as const));
+  for (const feature of ["personas", "image_generation"] as const) {
+    const legacy = await db.transaction((tx) => legacyConsumed(tx, projectId, feature));
+    const current = map.get(feature) ?? 0;
+    if (legacy > current) map.set(feature, legacy);
+  }
+  return map;
+}
+
+/**
+ * Atomically checks and consumes `amount` trial units. The row is created with
+ * ON CONFLICT DO NOTHING and then locked FOR UPDATE, so concurrent requests
+ * serialize on the same row and can never exceed the cumulative limit.
  */
 export async function consumeTrialQuota(
   projectId: number,
@@ -122,28 +165,38 @@ export async function consumeTrialQuota(
 
   const limit = TRIAL_LIMITS[feature];
   const unit = FEATURE_UNITS[feature];
+  const req = Math.max(1, Math.floor(amount));
+  const plural = (n: number) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+  const limitMessage = (n: number) =>
+    `Trial limit reached: ${FEATURE_LABELS[feature]} is limited to ${plural(n)} during your trial. Upgrade your plan to continue.`;
 
   return db.transaction(async (tx) => {
+    await tx
+      .insert(trialUsageTable)
+      .values({ projectId, feature, count: 0 })
+      .onConflictDoNothing();
     const [existing] = await tx
       .select()
       .from(trialUsageTable)
       .where(and(eq(trialUsageTable.projectId, projectId), eq(trialUsageTable.feature, feature)))
       .for("update");
 
-    const current = existing?.count ?? 0;
-    if (current + amount > limit) {
-      return {
-        allowed: false,
-        message: `Trial limit reached: ${FEATURE_LABELS[feature]} is limited to ${limit} ${unit}${limit === 1 ? "" : "s"} during your trial. Upgrade your plan to continue.`,
-      } satisfies TrialQuotaResult;
+    const legacy = await legacyConsumed(tx, projectId, feature);
+    const current = Math.max(existing?.count ?? 0, legacy);
+    if (current + req > limit) {
+      // Persist the baseline so later deletions of legacy rows cannot restore quota.
+      if (existing && current !== existing.count) {
+        await tx.update(trialUsageTable).set({ count: current }).where(eq(trialUsageTable.id, existing.id));
+      }
+      return { allowed: false, message: limitMessage(limit) } satisfies TrialQuotaResult;
     }
 
+    const next = current + req;
     if (existing) {
-      await tx.update(trialUsageTable).set({ count: current + amount }).where(eq(trialUsageTable.id, existing.id));
+      await tx.update(trialUsageTable).set({ count: next }).where(eq(trialUsageTable.id, existing.id));
     } else {
-      await tx.insert(trialUsageTable).values({ projectId, feature, count: amount });
+      await tx.insert(trialUsageTable).values({ projectId, feature, count: next });
     }
-
     return { allowed: true } satisfies TrialQuotaResult;
   });
 }

@@ -21,7 +21,7 @@ import {
   GenerateMarketingStrategyParams,
 } from "@workspace/api-zod";
 import { generateJson } from "../lib/aiJson.js";
-import { consumeQuota } from "../lib/planLimits.js";
+import { consumeQuota, getQuotaRemaining, releaseQuota, resolveSubscription } from "../lib/planLimits.js";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { resolveReportBranding } from "../lib/reportBranding.js";
 import {
@@ -610,7 +610,23 @@ router.post("/projects/:id/personas", requireActiveSubscription, async (req, res
     return;
   }
 
-  const personasQuota = await consumeQuota(projectId, "personas");
+  // Trial counts INDIVIDUAL personas (2 total), never batches. Clamp the batch
+  // to whatever remains; block at 0 before contacting the provider. Paid plans
+  // keep their existing per-generation semantics unchanged.
+  const sub = await resolveSubscription(projectId);
+  const isTrial = sub?.effectivePlan === "trial";
+  const chargeUnits = isTrial ? Math.min(3, Math.max(0, await getQuotaRemaining(projectId, "personas"))) : 1;
+  if (isTrial && chargeUnits <= 0) {
+    const denied = await consumeQuota(projectId, "personas", 1);
+    res.status(403).json({
+      error: denied.allowed
+        ? "Trial limit reached: customer persona generation is limited to 2 personas during your trial. Upgrade your plan to continue."
+        : denied.message,
+    });
+    return;
+  }
+  const requestedPersonas = isTrial ? chargeUnits : 3;
+  const personasQuota = await consumeQuota(projectId, "personas", chargeUnits);
   if (!personasQuota.allowed) {
     res.status(403).json({ error: personasQuota.message });
     return;
@@ -637,7 +653,7 @@ Operating locations: ${analysis.operatingLocations ?? "unknown"}
 Languages: ${analysis.languages ?? "unknown"}
 Currencies: ${analysis.currencies ?? "unknown"}
 
-Generate exactly 3 distinct, realistic buyer personas for this specific business. Every persona's location, income, currency, language and buyingJourney must fit the target market above (use "unknown" aspects only when the context is genuinely unknown — never default to the US or another unstated market). Return JSON:
+Generate exactly ${requestedPersonas} distinct, realistic buyer personas for this specific business. Every persona's location, income, currency, language and buyingJourney must fit the target market above (use "unknown" aspects only when the context is genuinely unknown — never default to the US or another unstated market). Return JSON:
 {
   "personas": [
     {
@@ -656,11 +672,21 @@ Generate exactly 3 distinct, realistic buyer personas for this specific business
   ]
 }`,
     });
-    personaResults = response.personas.slice(0, 3);
+    personaResults = (response.personas ?? []).slice(0, requestedPersonas);
   } catch (err) {
+    await releaseQuota(projectId, "personas", chargeUnits);
     req.log.error({ err }, "Persona generation failed");
     res.status(502).json({ error: "Failed to generate personas" });
     return;
+  }
+  if (personaResults.length === 0) {
+    await releaseQuota(projectId, "personas", chargeUnits);
+    res.status(502).json({ error: "Failed to generate personas" });
+    return;
+  }
+  // Only successfully generated personas count: return unused trial units.
+  if (isTrial && personaResults.length < chargeUnits) {
+    await releaseQuota(projectId, "personas", chargeUnits - personaResults.length);
   }
 
   // Replace (not append) the current persona set: mark prior active rows

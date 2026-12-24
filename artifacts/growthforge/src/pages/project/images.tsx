@@ -1,5 +1,5 @@
 import { isLockedPlan } from "@/lib/plan-access";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams } from "wouter";
 import {
   useGetProject,
@@ -9,6 +9,7 @@ import {
   ImageGenerateInputOrientation,
 } from "@workspace/api-client-react";
 import { useCurrentUser } from "@/hooks/use-current-user";
+import { useTrialUsage } from "@/hooks/use-trial-usage";
 import { downloadFile } from "@/lib/utils";
 import {
   Image as ImageIcon, AlertCircle, Loader2, Sparkles, Download, ExternalLink,
@@ -39,6 +40,16 @@ export default function ProjectImages() {
   const isTrial = isLockedPlan(plan);
 
   const generateImage = useGenerateImage();
+  const { usage, refetch: refetchUsage } = useTrialUsage(projectId);
+
+  // Trial allowance: 2 individual images total (cumulative across the trial).
+  const trialLimit = usage?.limits.images ?? 2;
+  const trialRemaining = isTrial && usage ? Math.max(0, trialLimit - (usage.images ?? 0)) : null;
+  const trialExhausted = isTrial && trialRemaining === 0;
+  const maxCount = isTrial ? Math.max(1, Math.min(4, trialRemaining ?? trialLimit)) : 4;
+  useEffect(() => {
+    setCount((c) => Math.min(c, maxCount));
+  }, [maxCount]);
 
   const handleGenerate = async () => {
     setError(null);
@@ -49,6 +60,7 @@ export default function ProjectImages() {
         data: { prompt: prompt || undefined, style, orientation, count },
       });
       setGeneratedUrls((prev) => [...(result.urls ?? []), ...prev]);
+      refetchUsage();
     } catch (err) {
       const e = err as { response?: { data?: { error?: string; message?: string } }; message?: string };
       setError(e?.response?.data?.message ?? e?.response?.data?.error ?? e?.message ?? "Image generation failed");
@@ -82,7 +94,7 @@ export default function ProjectImages() {
         </div>
         {isTrial && (
           <span className="self-start text-[10px] font-semibold px-2.5 py-1 rounded-full bg-[#00E676]/15 text-[#00E676] border border-[#00E676]/20">
-            5 images on trial
+            {trialRemaining === null ? `2 images on trial` : `${trialRemaining} of ${trialLimit} images remaining`}
           </span>
         )}
       </div>
@@ -143,10 +155,10 @@ export default function ProjectImages() {
             </div>
             <div>
               <label className="text-xs font-semibold text-white/50 uppercase tracking-wider mb-1.5 block">
-                Count {isTrial && <span className="text-white/25 normal-case font-normal">(max 4 on trial)</span>}
+                Count {isTrial && <span className="text-white/25 normal-case font-normal">(max {maxCount} of 2 trial images left)</span>}
               </label>
               <div className="flex gap-1.5">
-                {[1, 2, 3, 4].map((n) => (
+                {Array.from({ length: maxCount }, (_, i) => i + 1).map((n) => (
                   <button
                     key={n}
                     onClick={() => setCount(n)}
@@ -169,9 +181,16 @@ export default function ProjectImages() {
             </p>
           )}
 
+          {trialExhausted && (
+            <p className="text-xs text-amber-300 flex items-start gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              You&apos;ve used both images included in your trial. Upgrade your plan to generate more — your generated images stay in your Asset Library.
+            </p>
+          )}
+
           <button
             onClick={handleGenerate}
-            disabled={generating}
+            disabled={generating || trialExhausted}
             className="w-full py-3 rounded-xl text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-50 transition-all hover:opacity-90"
             style={{ background: "#00D4FF", color: "#040B14" }}
           >

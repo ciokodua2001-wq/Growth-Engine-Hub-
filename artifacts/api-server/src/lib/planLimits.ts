@@ -1,7 +1,7 @@
 import { eq, and, sum, inArray, isNull } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { projectsTable, planUsageTable, trialUsageTable, videosTable, usersTable } from "@workspace/db";
-import { consumeTrialQuota, TRIAL_LIMITS, type TrialFeature } from "./trialLimits.js";
+import { consumeTrialQuota, getTrialRemaining, TRIAL_LIMITS, type TrialFeature } from "./trialLimits.js";
 import { getPeriodEntitlement, resolveEffectiveLimit } from "./periodEntitlements.js";
 
 export type PlanFeature = TrialFeature;
@@ -453,13 +453,8 @@ export async function getQuotaRemaining(
   }
 
   if (sub.effectivePlan === "trial") {
-    const limit = TRIAL_LIMITS[feature as TrialFeature];
-    if (limit == null) return Infinity;
-    const [row] = await db
-      .select({ count: trialUsageTable.count })
-      .from(trialUsageTable)
-      .where(and(eq(trialUsageTable.projectId, projectId), eq(trialUsageTable.feature, feature)));
-    return Math.max(0, limit - (row?.count ?? 0));
+    if (TRIAL_LIMITS[feature as TrialFeature] == null) return Infinity;
+    return getTrialRemaining(projectId, feature as TrialFeature);
   }
 
   const planLimits = PLAN_LIMITS[sub.effectivePlan as PaidPlan];
