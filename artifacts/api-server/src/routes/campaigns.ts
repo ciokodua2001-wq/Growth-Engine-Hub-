@@ -1,5 +1,6 @@
 import { Router, type IRouter } from "express";
 import { ne, eq, desc, and, sql, inArray } from "drizzle-orm";
+import { resolveProjectOutputLanguage } from "../lib/outputLanguage.js";
 import { db } from "@workspace/db";
 import { campaignsTable, assetsTable, reportsTable, agentMessagesTable, activityTable, competitorsTable, socialPostsTable, emailCampaignsTable, adCreativesTable, videosTable, projectsTable, contentTable, connectedAdAccountsTable, adPlatformActionsTable, campaignReservationsTable } from "@workspace/db";
 import { consumeQuota, getQuotaRemaining, releaseQuota, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
@@ -783,7 +784,8 @@ async function performAgentAction(
       const requested = Math.min(classification.videoParams?.count ?? 3, 9);
       const count = ctx.project.plan === "trial" ? Math.min(requested, TRIAL_MAX_VIDEO_BATCH) : requested;
       const results = await generateVideoBlueprints(ctx, { count, type: classification.videoParams?.type ?? undefined });
-      const inserted = await db.insert(videosTable).values(results.map(t => ({ ...t, projectId, status: "complete" as const }))).returning();
+      const campaignLanguage = await resolveProjectOutputLanguage(projectId);
+      const inserted = await db.insert(videosTable).values(results.map(t => ({ ...t, projectId, outputLanguage: campaignLanguage, status: "complete" as const }))).returning();
       await db.insert(activityTable).values({ projectId, type: "videos", description: `Forge generated ${inserted.length} marketing videos` });
       return { actionType: "generate_videos", actionResult: `${inserted.length} videos saved to Video Studio` };
     }

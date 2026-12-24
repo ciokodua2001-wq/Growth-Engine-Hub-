@@ -10,6 +10,13 @@ export const videosTable = pgTable("videos", {
   type: text("type").notNull(),
   status: text("status").notNull().default("pending"),
   script: text("script"),
+  /**
+   * Project output language snapshot captured when this video was generated
+   * (BCP-47 es-MX/de-DE/fr-FR/pt-BR; null = English). Async render jobs read
+   * this so queued/retried renders keep the language chosen at creation time,
+   * even if the project preference changes or the process restarts.
+   */
+  outputLanguage: text("output_language"),
   storyboard: text("storyboard"),
   voiceover: text("voiceover"),
   cinematicPlan: text("cinematic_plan"),

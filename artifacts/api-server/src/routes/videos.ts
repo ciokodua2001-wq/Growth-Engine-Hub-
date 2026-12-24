@@ -20,6 +20,7 @@ import {
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { recordGeneratedBatch } from "../lib/contentIntegrity.js";
 import { GROK_STORAGE_REFERENCE_PREFIX } from "../lib/grokRenderer.js";
+import { resolveEffectiveOutputLanguage } from "../lib/outputLanguage.js";
 
 const router: IRouter = Router();
 
@@ -60,8 +61,10 @@ router.post("/projects/:id/videos", requireActiveSubscription, async (req, res):
   if (mode === "my_script") {
     const script = (parsed.data.prompt ?? "").trim();
     if (!script) { res.status(422).json({ error: "My Script requires the exact dialogue" }); return; }
+    const myScriptLanguage = await resolveEffectiveOutputLanguage(parsed.data.targetLocale ?? undefined);
     const inserted = await db.insert(videosTable).values([{
       projectId,
+      outputLanguage: myScriptLanguage,
       title: parsed.data.type ?? "My Script",
       type: "my_script",
       status: "complete" as const,
@@ -136,6 +139,10 @@ router.post("/projects/:id/videos", requireActiveSubscription, async (req, res):
     return;
   }
 
+  // Effective language: explicit per-request targetLocale wins, otherwise the
+  // project's persistent output language. Snapshotted onto each video row so
+  // async renders keep it regardless of later preference changes/restarts.
+  const blueprintLanguage = await resolveEffectiveOutputLanguage(parsed.data.targetLocale ?? undefined);
   let videoResults: VideoBlueprintResult[];
   try {
     videoResults = await generateVideoBlueprints(ctx, { count, type: parsed.data.type, prompt: parsed.data.prompt, sampleScript: parsed.data.sampleScript, targetDuration: parsed.data.targetDuration, locale: parsed.data.targetLocale ?? undefined });
@@ -153,7 +160,7 @@ router.post("/projects/:id/videos", requireActiveSubscription, async (req, res):
   }
 
   const inserted = await db.insert(videosTable).values(
-    videoResults.map(t => ({ ...t, projectId, status: "complete" as const, cinematicPlan: attachLogoToCinematicPlan(t.cinematicPlan, parsed.data.logoAssetId ?? null) }))
+    videoResults.map(t => ({ ...t, projectId, outputLanguage: blueprintLanguage, status: "complete" as const, cinematicPlan: attachLogoToCinematicPlan(t.cinematicPlan, parsed.data.logoAssetId ?? null) }))
   ).returning();
 
   await recordGeneratedBatch({

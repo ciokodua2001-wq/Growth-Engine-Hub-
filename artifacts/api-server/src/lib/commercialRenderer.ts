@@ -7,6 +7,8 @@ export interface CommercialRenderJob {
   resolution: CommercialResolution;
   aspectRatio: CommercialAspectRatio;
   captionsEnabled: boolean;
+  /** Resolved project output language for native audio / dialogue. */
+  outputLanguage?: string | null;
   script: string;
   storyboard?: string | null;
   cinematicPlan?: string | null;

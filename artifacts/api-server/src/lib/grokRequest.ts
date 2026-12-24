@@ -1,4 +1,5 @@
 import { extractNarrationLines } from "./dialogue.js";
+import { normalizeOutputLanguage, languageInfo } from "./outputLanguage.js";
 import type { CommercialRenderJob } from "./commercialRenderer.js";
 import { withPhysicalContinuity } from "./physicalContinuity.js";
 
@@ -61,7 +62,7 @@ export function grokSourceAspectRatio(aspectRatio: CommercialRenderJob["aspectRa
  * Pure request builder; it performs no I/O and reads no credentials.
  */
 export function buildGrokGenerationRequest(job: Pick<CommercialRenderJob,
-  "script" | "storyboard" | "cinematicPlan" | "aspectRatio" | "durationSec" | "totalDurationSec" | "segmentStartSec" | "segmentIndex" | "segmentCount"
+  "script" | "storyboard" | "cinematicPlan" | "aspectRatio" | "durationSec" | "totalDurationSec" | "segmentStartSec" | "segmentIndex" | "segmentCount" | "outputLanguage"
 >): GrokGenerationRequest {
   const plan = (() => {
     if (!job.cinematicPlan) return null;
@@ -106,10 +107,15 @@ export function buildGrokGenerationRequest(job: Pick<CommercialRenderJob,
     .join("\n\n"));
   if (!content.trim()) throw new Error("Grok generation requires a non-empty prompt");
   const spokenLines = extractNarrationLines(job.script ?? "");
+  const langCode = normalizeOutputLanguage(job.outputLanguage) ?? "en";
+  const lang = languageInfo(langCode);
+  const languageRule = langCode === "en"
+    ? ""
+    : `\n\nSPOKEN LANGUAGE (NON-NEGOTIABLE): All intelligible speech in the generated native audio must be spoken in ${lang.name} (${langCode}), with authentic regional pronunciation, accent and intonation. ${lang.guidance} Never substitute English or any other language for the approved dialogue. Preserve brand names, product names, trademarks, acronyms and website URLs exactly as written even where they are not in ${lang.name}; do not translate them.`;
   const dialogueInstruction = spokenLines.length
     ? `STRICT AUDIO RULE: The only intelligible speech allowed is this exact approved dialogue, verbatim and in order: ${spokenLines.map(line => `“${line}”`).join(" ")}. Speak these lines only. Never speak, sing, paraphrase, describe, or narrate any visual action, gesture, expression, shot description, scene direction, camera instruction, character description, prompt text, or stage direction. Do not add any other words or voices. Natural synchronized ambience/music is allowed only without intelligible extra speech and must not obscure the approved lines.`
     : "STRICT AUDIO RULE: Generate only natural synchronized environmental audio/music appropriate to the scene. Absolutely no intelligible speech, narration, lyrics, words, or voices.";
-  const prompt = withPhysicalContinuity(`${CRITICAL_VISUAL_RULES}\n\n${content}\n\n${dialogueInstruction}\n\nVisual shot descriptions are silent visual directions, not dialogue. Show each shot sequentially, never as simultaneous panels.\n\n${GROK_NO_TEXT_INSTRUCTIONS}`);
+  const prompt = withPhysicalContinuity(`${CRITICAL_VISUAL_RULES}\n\n${content}\n\n${dialogueInstruction}${languageRule}\n\nVisual shot descriptions are silent visual directions, not dialogue. Show each shot sequentially, never as simultaneous panels, never subtitle or caption the dialogue.\n\n${GROK_NO_TEXT_INSTRUCTIONS}`);
 
   const aspectRatio = grokSourceAspectRatio(job.aspectRatio);
 

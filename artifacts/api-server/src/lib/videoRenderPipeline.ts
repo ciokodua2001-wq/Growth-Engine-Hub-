@@ -11,6 +11,7 @@ import { synthesizeSpeech, type NarrationLocale } from "@workspace/integrations-
 import { deductPlatformCredits } from "./platformCredits.js";
 import { deductVideoSeconds, refundReservedVideoSeconds, refundRefineVideoSeconds } from "./videoWallet.js";
 import { GrokCommercialRenderer, GROK_STORAGE_REFERENCE_PREFIX, assembleVideo, assembleSequentialClips } from "./grokRenderer.js";
+import { normalizeOutputLanguage, resolveProjectOutputLanguage } from "./outputLanguage.js";
 import { grokBillableSeconds, GROK_EDIT_MAX_SOURCE_SECONDS } from "./grokRequest.js";
 import { compositeLogoOnVideo } from "./ffmpegAssembler.js";
 import { KlingCommercialRenderer } from "./klingRenderer.js";
@@ -221,6 +222,7 @@ export function buildPerShotRenderJobs(opts: {
   aspectRatio: CommercialAspectRatio;
   script: string;
   cinematicPlan: string;
+  outputLanguage?: string | null;
 }): CommercialRenderJob[] {
   const plan = parseCinematicPlan(opts.cinematicPlan);
   // A shot with a missing or invalid duration is still real planned content, so
@@ -242,6 +244,7 @@ export function buildPerShotRenderJobs(opts: {
     const singlePlan: CinematicPlan = { ...plan, shots: [shot] };
     const job: CommercialRenderJob = {
       videoId: opts.videoId, resolution: opts.resolution, aspectRatio: opts.aspectRatio, captionsEnabled: false,
+      outputLanguage: opts.outputLanguage ?? null,
       script: line,
       cinematicPlan: JSON.stringify(singlePlan),
       durationSec: shotDur,
@@ -271,16 +274,19 @@ async function renderGrokCommercial(
     storyboard?: string | null;
     cinematicPlan?: string | null;
     targetDuration: number;
+    outputLanguage?: string | null;
   },
 ): Promise<CommercialRenderResult> {
   const jobs = buildPerShotRenderJobs({
     videoId: opts.videoId, resolution: opts.resolution, aspectRatio: opts.aspectRatio,
     script: opts.script, cinematicPlan: opts.cinematicPlan ?? "",
+    outputLanguage: opts.outputLanguage ?? null,
   });
 
   if (jobs.length === 0) {
     return renderer.render({
       videoId: opts.videoId, resolution: opts.resolution, aspectRatio: opts.aspectRatio, captionsEnabled: false,
+      outputLanguage: opts.outputLanguage ?? null,
       script: opts.script, storyboard: opts.storyboard, cinematicPlan: opts.cinematicPlan,
       durationSec: Math.min(15, Math.max(1, opts.targetDuration)),
       totalDurationSec: opts.targetDuration,
@@ -310,6 +316,15 @@ async function renderGrokCommercial(
   return { videoUrl, durationSec: cursor };
 }
 
+/**
+ * Native-audio language for a render job: the snapshot captured when the video
+ * was generated wins (async jobs survive preference changes and restarts),
+ * otherwise the project's persistent output language is resolved now.
+ */
+export async function resolveVideoOutputLanguage(video: { outputLanguage?: string | null; projectId: number }): Promise<string> {
+  return normalizeOutputLanguage(video.outputLanguage) ?? await resolveProjectOutputLanguage(video.projectId);
+}
+
 async function runGrokRender(videoId: number, resolution: RenderResolution, aspectRatio: AspectRatio): Promise<void> {
   const [video] = await db.select().from(videosTable).where(eq(videosTable.id, videoId));
   if (!video) throw new Error(`Video ${videoId} not found`);
@@ -321,6 +336,14 @@ async function runGrokRender(videoId: number, resolution: RenderResolution, aspe
     // The editable full script is authoritative. Do not append per-shot
     // dialogue from the original blueprint, which can be stale after an edit.
     const script = [video.script, video.approvedScript, video.voiceover, video.title].find(value => typeof value === "string" && value.trim().length > 0)?.trim() ?? "";
+    // Language for native audio: prefer the snapshot captured at generation time
+    // (so queued/restarted jobs and later preference changes cannot alter it),
+    // then fall back to the project's persistent language.
+    const renderLanguage = await resolveVideoOutputLanguage(video);
+    if (!video.outputLanguage) {
+      await db.update(videosTable).set({ outputLanguage: renderLanguage }).where(eq(videosTable.id, videoId));
+    }
+    logger.info({ videoId, outputLanguage: renderLanguage }, "[grok] resolved native-audio language");
     const result = await renderGrokCommercial(new GrokCommercialRenderer(), {
       videoId,
       resolution,
@@ -329,6 +352,7 @@ async function runGrokRender(videoId: number, resolution: RenderResolution, aspe
       storyboard: video.storyboard,
       cinematicPlan: video.cinematicPlan,
       targetDuration: Math.min(60, Math.max(1, video.duration ?? 15)),
+      outputLanguage: renderLanguage,
     });
     if (result.durationSec && Number.isFinite(result.durationSec)) chargedDuration = grokBillableSeconds(video.duration, result.durationSec);
     let finalVideoUrl = result.videoUrl;
