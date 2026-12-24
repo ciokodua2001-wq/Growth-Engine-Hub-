@@ -10,8 +10,8 @@ dedicated onboarding Google Account (`onboarding@usegrowthforge.com`).
 3. **APIs & Services → OAuth consent screen**:
    - User type: **External** (or Internal if you have a Workspace org - External is fine).
    - App name: `GrowthForge Onboarding`
-   - User support email: `growthforge101@gmail.com`
-   - Developer contact: `growthforge101@gmail.com`
+   - User support email: `owner-alias-D [redacted]`
+   - Developer contact: `owner-alias-D [redacted]`
    - Add scope (sensitive): `https://www.googleapis.com/auth/calendar`
    - **Publish** the app (or keep in Testing and add `onboarding@usegrowthforge.com` as a test user).
 4. **APIs & Services → Credentials → Create credentials → OAuth client ID**:

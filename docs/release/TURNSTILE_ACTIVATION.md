@@ -56,3 +56,11 @@ Cloudflare does not complete interactive verification in this automated/datacent
 
 ## Operational note
 With enforcement on, scripted API sign-ins that do not carry `x-turnstile-token` are rejected by design. Existing signed-in sessions are unaffected.
+
+## Owner browser acceptance — SUCCESS (2026-12-24, live DEV)
+
+Recorded from the owner's own report: the owner registered a brand-new trial account in a normal browser on `https://dev.usegrowthforge.com`, **passed the Cloudflare Turnstile challenge** and **reached the authenticated dashboard**. That account (`bNVHHIfd…`, address redacted → `owner-alias-F [redacted]`) created **project 141** (`ng.quantivarian.com`) and stayed signed in.
+
+This closes the interactive positive-path gate that the automated datacenter browser could not complete (Cloudflare rejects automated verification there). Enforcement stays `TURNSTILE_ENABLED=true` on DEV.
+
+Scope note: registration + dashboard access confirmed; a separate live password-reset round-trip from a human browser was not re-run in this acceptance.

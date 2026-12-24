@@ -1,4 +1,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { AiServiceUnavailableError, AI_SERVICE_UNAVAILABLE_MESSAGE } from "../lib/aiCustomerError.js";
+
+async function expectMaskedAiError(p: Promise<unknown>, internal: RegExp) {
+  const err = await p.then(
+    () => { throw new Error("expected the call to reject"); },
+    (e) => e,
+  );
+  expect(err).toBeInstanceOf(AiServiceUnavailableError);
+  expect(err.message).toBe(AI_SERVICE_UNAVAILABLE_MESSAGE);
+  expect(err.message).not.toMatch(/wavespeed|qwen|gemini|pricing|api[-_ ]?key|entitlement|provider/i);
+  expect(err.internalReason).toMatch(internal);
+  return err as AiServiceUnavailableError;
+}
 
 /**
  * Proves the ACTIVE_TEXT_PROVIDER switch actually routes GrowthForge's text
@@ -148,7 +161,7 @@ describe("failure isolation", () => {
     process.env.ACTIVE_TEXT_PROVIDER = "qwen";
     delete process.env.QWEN_GROWTHFORGE_KEY;
 
-    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/QWEN_GROWTHFORGE_KEY/);
+    await expectMaskedAiError(generateJson({ purpose: "internal", system: "s", prompt: "p" }), /QWEN_GROWTHFORGE_KEY/);
     expect(callQwenRaw).not.toHaveBeenCalled();
     // Qwen as primary means the default fallback (qwen) dedupes away, and Gemini
     // is never offered as a silent rescue - the operator asked for Qwen here.
@@ -160,10 +173,10 @@ describe("failure isolation", () => {
     process.env.QWEN_GROWTHFORGE_KEY = "sk-test";
     callQwenRaw.mockRejectedValue(new Error("Qwen request failed (invalid_api_key): Incorrect API key provided."));
 
-    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/invalid_api_key/);
+    await expectMaskedAiError(generateJson({ purpose: "internal", system: "s", prompt: "p" }), /invalid_api_key/);
     expect(callGeminiRaw).not.toHaveBeenCalled();
     // Failover is Gemini-first by design; the reverse is not automatic.
-    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/All text providers failed/);
+    await expectMaskedAiError(generateJson({ purpose: "internal", system: "s", prompt: "p" }), /All text providers failed/);
   });
 });
 
@@ -172,11 +185,11 @@ describe("error semantics are provider-independent", () => {
     process.env.QWEN_GROWTHFORGE_KEY = "sk-test";
 
     callGeminiRaw.mockResolvedValue(geminiResult("totally not json"));
-    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/not valid JSON/);
+    await expectMaskedAiError(generateJson({ purpose: "internal", system: "s", prompt: "p" }), /not valid JSON/);
 
     process.env.ACTIVE_TEXT_PROVIDER = "qwen";
     callQwenRaw.mockResolvedValue(qwenResult("totally not json"));
-    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/not valid JSON/);
+    await expectMaskedAiError(generateJson({ purpose: "internal", system: "s", prompt: "p" }), /not valid JSON/);
   });
 
   it("recovers fenced JSON from Qwen, which is less disciplined about fences than Gemini", async () => {
@@ -193,7 +206,8 @@ describe("error semantics are provider-independent", () => {
     process.env.QWEN_GROWTHFORGE_KEY = "sk-test";
     callQwenRaw.mockResolvedValue(qwenResult('{"items":[1,2', { truncatedAtTokenLimit: true }));
 
-    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p", maxTokens: 256 })).rejects.toThrow(
+    await expectMaskedAiError(
+      generateJson({ purpose: "internal", system: "s", prompt: "p", maxTokens: 256 }),
       /truncated \(hit the 256-token output limit\)/,
     );
   });

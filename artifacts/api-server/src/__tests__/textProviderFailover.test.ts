@@ -1,4 +1,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { AiServiceUnavailableError, AI_SERVICE_UNAVAILABLE_MESSAGE } from "../lib/aiCustomerError.js";
+
+async function expectMaskedAiError(p: Promise<unknown>, internal: RegExp) {
+  const err = await p.then(
+    () => { throw new Error("expected the call to reject"); },
+    (e) => e,
+  );
+  expect(err).toBeInstanceOf(AiServiceUnavailableError);
+  expect(err.message).toBe(AI_SERVICE_UNAVAILABLE_MESSAGE);
+  expect(err.message).not.toMatch(/wavespeed|qwen|gemini|pricing|api[-_ ]?key|entitlement|provider/i);
+  expect(err.internalReason).toMatch(internal);
+  return err as AiServiceUnavailableError;
+}
 
 /**
  * Failover coverage: Gemini is primary, Qwen-Flash catches a Gemini outage.
@@ -202,7 +215,7 @@ describe("live failover behaviour", () => {
       model: "gemini-3.6-flash",
     });
 
-    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/not valid JSON/);
+    await expectMaskedAiError(generateJson({ purpose: "internal", system: "s", prompt: "p" }), /not valid JSON/);
     expect(callQwenRaw).not.toHaveBeenCalled();
   });
 
@@ -211,7 +224,7 @@ describe("live failover behaviour", () => {
     callGeminiRaw.mockRejectedValue(geminiOutOfCredit());
     callQwenRaw.mockResolvedValue({ ...qwenCall("not json either") });
 
-    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/not valid JSON/);
+    await expectMaskedAiError(generateJson({ purpose: "internal", system: "s", prompt: "p" }), /not valid JSON/);
     expect(callGeminiRaw).toHaveBeenCalledTimes(1);
     expect(callQwenRaw).toHaveBeenCalledTimes(1);
     vi.restoreAllMocks();
@@ -222,7 +235,8 @@ describe("live failover behaviour", () => {
     callGeminiRaw.mockRejectedValue(geminiOutOfCredit());
     callQwenRaw.mockRejectedValue(new Error("Qwen request failed (HTTP 503)"));
 
-    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(
+    await expectMaskedAiError(
+      generateJson({ purpose: "internal", system: "s", prompt: "p" }),
       /All text providers failed.*prepayment credits.*HTTP 503/s,
     );
     warn.mockRestore();
@@ -231,14 +245,15 @@ describe("live failover behaviour", () => {
   it("still honours an explicit provider pin (the benchmark must not be rescued by failover)", async () => {
     callGeminiRaw.mockRejectedValue(geminiOutOfCredit());
 
-    await expect(
+    await expectMaskedAiError(
       runTextModel({ purpose: "internal", provider: "gemini",
         tier: "quality",
         ...TEXT_TIERS.quality,
         system: "s",
         prompt: "p",
       }),
-    ).rejects.toThrow(/prepayment credits/);
+      /prepayment credits/,
+    );
     expect(callQwenRaw).not.toHaveBeenCalled();
   });
 
@@ -246,7 +261,7 @@ describe("live failover behaviour", () => {
     process.env.TEXT_PROVIDER_FALLBACK = "none";
     callGeminiRaw.mockRejectedValue(geminiOutOfCredit());
 
-    await expect(generateJson({ purpose: "internal", system: "s", prompt: "p" })).rejects.toThrow(/prepayment credits/);
+    await expectMaskedAiError(generateJson({ purpose: "internal", system: "s", prompt: "p" }), /prepayment credits/);
     expect(callQwenRaw).not.toHaveBeenCalled();
   });
 

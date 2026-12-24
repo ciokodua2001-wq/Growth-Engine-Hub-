@@ -76,3 +76,27 @@ Exact secure configuration:
 - **Turnstile:** enforcement remains ON. Widget rendering was confirmed (closed-shadow-root iframe with the correct sitekey/hostname, OCR "Verify you are human"); interactive verification shows "Verifying…/Verification failed" in this automated browser and issues no token, so valid-token flows still need the owner's browser. See `TURNSTILE_ACTIVATION.md`.
 - **Privacy cleanup:** 6 disposable trial fixtures removed (see `DEV_ACCOUNT_INVENTORY.md`); 18 DEV accounts remain; 6 owner projects, 6 purchase-ledger rows and both paying fixtures verified intact.
 - **Regression:** full backend suite 780 passed / 8 skipped / 0 failed (80 files); API and web typechecks clean; DEV deployed at `29da75d` with `/api/healthz` ok.
+
+
+## 7. Owner browser acceptance — Turnstile registration (2026-12-24, LIVE)
+
+- Owner registered a brand-new trial account on `https://dev.usegrowthforge.com` through enforcement-on Turnstile, passed the challenge and reached the dashboard. Account preserved as owner-adjacent (`owner-alias-F [redacted]`), owning project 141. Recorded in `TURNSTILE_ACTIVATION.md`.
+- First customer action (Run Business Analysis) then failed with an internal provider string — the P0 below. It was fixed, the accounting was corrected and the owner was notified that project 141 is ready for retry.
+
+## 8. P0 — free-trial provider configuration (fixed, candidate `0dccb6c`)
+
+- Root cause and evidence: `INCIDENT_2026-12-24_TRIAL_PROVIDER_CONFIG.md`. DEV was missing `WAVESPEED_API_KEY` and both `WAVESPEED_COST_PER_MILLION_*` prices; official `qwen/qwen3.7-flash` rates `$0.03/$0.13` were verified against the provider's own billed `usage.cost`.
+- Guard and financial protections unchanged ($0.09 / $0.11 / $0.14, WaveSpeed-only trial routing, transactional reservations, idempotency, reconciliation).
+- Project 141 audit: no reservation/spend/credit rows were created; the blocked attempt had consumed 1× `trial_usage(analysis)` and written a failed placeholder + an internal-string activity entry — all three corrected. Project 141 is clean and ready for the owner's retry.
+- Customer-facing errors: generic temporary-unavailability message; internal detail logged server-side only (proved on the deployed stack with prices temporarily zeroed → 422 generic message + journal detail).
+- Deployment gate: `/api/readyz` + startup readiness log + `deploy-dev.sh` exit 6 unless `ready`. Live DEV: `{"status":"ready"}` with all six checks ok.
+- Real provider verification: live trial Business Analysis (fixture project 142, WaveSpeed HTTP 200, 29 s) → analysis complete; reservation `$0.00062407` reconciled to `$0.00033964`; spend ledger exact.
+- Shared providers: analysis, personas, strategy, competitors, SEO, content, social posts, emails, ads, campaigns, calendar and Forge AI all route through `aiJson` → WaveSpeed on trial (table in the incident doc). Paid-only video/transcription paths are not trial features.
+- Production: read-only audit found the same gaps (no WaveSpeed key/prices, no video key, no Turnstile, Stripe key is a stub, older build). Checklist: `PRODUCTION_ACTIVATION_RUNBOOK.md`. **No production change was made.**
+
+## 9. Genuine signed webhook delivery after the provisioning correction (2026-12-24)
+
+- Found: the DEV primary `STRIPE_WEBHOOK_SECRET` no longer matched the live endpoint's signing secret, so `stripe-replit-sync` silently skipped every genuine delivery ("verified with an alternate signing secret") while our own handlers still ran.
+- Fixed by re-provisioning the DEV webhook endpoint cleanly (same URL, same 10 events, fresh secret) and installing the new secret as the **primary**; secondary removed. Old endpoint `we_1UpyJK…` deleted; new endpoint `we_1Uq20l…`.
+- Verified with genuine Stripe events (metadata probes on fixture subscription `sub_1UpxLuGf…`): `pending_webhooks = 0`; no "alternate secret"/signature errors after the swap; the `stripe.subscriptions` mirror updated (`_updated_at` advanced, metadata synced) — sync now processes deliveries; probe metadata cleaned up.
+- Boundary acceptance on the same fixture via `/api/auth/me`: baseline growth/active; cancel → growth active `cancelAtPeriodEnd true`; withdraw → `false`; past_due within 72 h → growth; past_due beyond grace → `ineligible`; restore → growth; scheduled cancel at period end reached → `ineligible`; restore → growth; `cancelled` → `ineligible`; restored → growth. Ledger rows unchanged (1), wallet 0; fixture restored to active/`cancel_at_period_end=false`.

@@ -3,6 +3,19 @@
  * restriction, $0.14 ceiling, operation idempotency, malformed-response charges.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { AiServiceUnavailableError, AI_SERVICE_UNAVAILABLE_MESSAGE } from "../lib/aiCustomerError.js";
+
+async function expectMaskedAiError(p: Promise<unknown>, internal: RegExp) {
+  const err = await p.then(
+    () => { throw new Error("expected the call to reject"); },
+    (e) => e,
+  );
+  expect(err).toBeInstanceOf(AiServiceUnavailableError);
+  expect(err.message).toBe(AI_SERVICE_UNAVAILABLE_MESSAGE);
+  expect(err.message).not.toMatch(/wavespeed|qwen|gemini|pricing|api[-_ ]?key|entitlement|provider/i);
+  expect(err.internalReason).toMatch(internal);
+  return err as AiServiceUnavailableError;
+}
 import { db, trialTextSpendTable, trialTextOperationsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -147,7 +160,7 @@ describe("trial financial gate", () => {
   });
 
   it("missing customer entitlement blocks execution", async () => {
-    await expect(generateJson({ system: "s", prompt: "p" })).rejects.toThrow(/entitlement/);
+    await expectMaskedAiError(generateJson({ system: "s", prompt: "p" }), /entitlement/i);
     expect(wavespeedSpy).not.toHaveBeenCalled();
     expect(geminiSpy).not.toHaveBeenCalled();
   });
@@ -170,9 +183,10 @@ describe("trial financial gate", () => {
       text: "NOT JSON", inputTokens: 100, outputTokens: 50,
       truncatedAtTokenLimit: false, latencyMs: 1,
     }));
-    await expect(generateJson({
-      system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 16, essential: true,
-    })).rejects.toThrow(/not valid JSON/);
+    await expectMaskedAiError(
+      generateJson({ system: "s", prompt: "p", plan: "trial", userId: uid, maxTokens: 16, essential: true }),
+      /not valid JSON/,
+    );
     const spend = await getTrialTextSpend(uid);
     expect(spend.spentUsd).toBeGreaterThan(0);
     expect(geminiSpy).not.toHaveBeenCalled();

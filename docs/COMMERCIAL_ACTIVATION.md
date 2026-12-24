@@ -2,7 +2,7 @@
 
 Authoritative as of the commit that lands this file. Evidence only - no assumed GO.
 
-Protected owner (DEV): `theoctavid@gmail.com` / `FAxMVFHdJ9QFkW2MTXWezeheWoza1KiY`. Do not delete.
+Protected owner (DEV): `owner-account [redacted]` / `FAxMVFHdJ9QFkW2MTXWezeheWoza1KiY`. Do not delete.
 
 ## GO / NO-GO
 
@@ -43,9 +43,9 @@ Accounts / purchased tier:
 
 | Account | Effective plan | Stripe subscription | Evidence |
 |---|---|---|---|
-| `charl_7890edakjh@gmail.com` (project 122 owner) | starter | `sub_1UpPgGGfF1AjsQ4B5Y2A58Hr` | `/auth/me` plan=starter recordedPlan=starter status=active |
-| `daumanny@gmail.com` | get-going | legacy (no Stripe linkage) | `/auth/me` plan=get-going |
-| `charlieokos2001@gmail.com` | growth | `sub_1USRSqGfF1AjsQ4BxoMTz3iF` | `/auth/me` plan=growth; white-label eligible |
+| `owner-alias-C [redacted]` (project 122 owner) | starter | `sub_1UpPgGGfF1AjsQ4B5Y2A58Hr` | `/auth/me` plan=starter recordedPlan=starter status=active |
+| `owner-alias-A [redacted]` | get-going | legacy (no Stripe linkage) | `/auth/me` plan=get-going |
+| `owner-alias-B [redacted]` | growth | `sub_1USRSqGfF1AjsQ4BxoMTz3iF` | `/auth/me` plan=growth; white-label eligible |
 
 Feature-by-feature (PASS):
 
@@ -58,8 +58,8 @@ Feature-by-feature (PASS):
 
 Sandbox reconciliation (no payments repeated, no manual promotions):
 
-- `charl_7890edakjh@gmail.com` completed subscriptions → account `hjT4ZDC6...`; canonical Starter `sub_1UpPgGGfF1AjsQ4B5Y2A58Hr` kept. Cancelled 3 superseded duplicate active subs (`sub_1UpP2ZGfF1AjsQ4BgHg60zx2`, `sub_1UpP3HGfF1AjsQ4BHs1Pvd8G`, `sub_1UpP3vGfF1AjsQ4B63JIyGOh`).
-- `charlieokos2001@gmail.com` → account `pt3sZy3a...`; Growth `sub_1USRSqGfF1AjsQ4BxoMTz3iF` kept.
+- `owner-alias-C [redacted]` completed subscriptions → account `hjT4ZDC6...`; canonical Starter `sub_1UpPgGGfF1AjsQ4B5Y2A58Hr` kept. Cancelled 3 superseded duplicate active subs (`sub_1UpP2ZGfF1AjsQ4BgHg60zx2`, `sub_1UpP3HGfF1AjsQ4BHs1Pvd8G`, `sub_1UpP3vGfF1AjsQ4B63JIyGOh`).
+- `owner-alias-B [redacted]` → account `pt3sZy3a...`; Growth `sub_1USRSqGfF1AjsQ4BxoMTz3iF` kept.
 - Active sandbox subscriptions after reconciliation: **2** (both canonical). DB entitlement state unchanged.
 
 ## Turnstile owner setup (free)
