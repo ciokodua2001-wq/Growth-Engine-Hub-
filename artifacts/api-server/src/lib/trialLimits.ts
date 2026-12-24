@@ -168,7 +168,9 @@ export async function consumeTrialQuota(
   const req = Math.max(1, Math.floor(amount));
   const plural = (n: number) => `${n} ${unit}${n === 1 ? "" : "s"}`;
   const limitMessage = (n: number) =>
-    `Trial limit reached: ${FEATURE_LABELS[feature]} is limited to ${plural(n)} during your trial. Upgrade your plan to continue.`;
+    n === 0
+      ? `${FEATURE_LABELS[feature][0].toUpperCase()}${FEATURE_LABELS[feature].slice(1)} isn't included in your free trial. Upgrade your plan to continue.`
+      : `Trial limit reached: ${FEATURE_LABELS[feature]} is limited to ${plural(n)} during your trial. Upgrade your plan to continue.`;
 
   return db.transaction(async (tx) => {
     await tx

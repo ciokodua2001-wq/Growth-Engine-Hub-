@@ -10,7 +10,7 @@ import { TRIAL_LIMITS } from "../lib/trialLimits.js";
 vi.mock("../lib/supabaseAuth.js", () => ({
   getAuth: (req: Request) => ({ userId: req.header("x-user") ?? null, sessionClaims: {} }),
 }));
-const providerImage = vi.fn(async () => "https://example.test/generated.jpg");
+const providerImage = vi.fn(async (..._args: unknown[]) => "https://example.test/generated.jpg");
 vi.mock("../lib/socialPostImages.js", () => ({
   generateAndUploadSocialImage: (...args: unknown[]) => providerImage(...args),
 }));
@@ -91,7 +91,9 @@ describe("final approved Trial Pack", () => {
   it("blocks excluded trial features (social, email, ads, SEO Coach) and AI calendar; manual calendar remains", async () => {
     const { userId, projectId } = await trialFixture();
     for (const f of ["social_posts", "email_campaigns", "ads", "seo_watchdog", "seo_strategy", "video_blueprints"] as const) {
-      expect((await consumeQuota(projectId, f, 1)).allowed).toBe(false);
+      const denied = await consumeQuota(projectId, f, 1);
+      expect(denied.allowed).toBe(false);
+      expect(!denied.allowed && denied.message).toMatch(/isn't included in your free trial/);
     }
     await request(http).post(`/projects/${projectId}/calendar/plan`).set("x-user", userId).send({ horizon: "week" }).expect(403);
     // Manual activity creation is not plan-gated.
