@@ -108,3 +108,12 @@ Exact secure configuration:
 - First run after the fix surfaced 11 failures in 3 files, all caused by tests asserting the *old* internal error strings; they were updated to assert the customer-safe contract (generic `message` + `internalReason` diagnostic), after which all runs are clean.
 - Typechecks: API `tsc --noEmit` clean; web `tsc --noEmit` clean.
 - DEV deploy of `c67dc0c` verified: `/api/version` commit matches, `/api/healthz` ok, `/api/readyz` `{"status":"ready"}`.
+
+## 11. Canonical closure check (2026-12-24, DEV)
+
+- Working tree clean; `HEAD` == `origin/dev/customer-content-integrity` == the commit this file lands in.
+- No dependency/lockfile drift against `main`: `git diff main...HEAD -- pnpm-lock.yaml package.json artifacts/*/package.json lib/*/package.json` → empty.
+- API build checksum (DEV `artifacts/api-server/dist/index.mjs`, candidate `cc3fd56`): `sha256 0e411c38ee42f73be2429c9f4b602cf87a15d55c7d6116dd5efc87fef8218329`.
+- DEV live: `/api/version` commit == deployed candidate, `/api/healthz` ok, `/api/readyz` `ready` (six checks true); project 141 clean (0 trial usage / 0 analyses / 0 reservations / 0 spend, safe activity text).
+- Production verified untouched read-only: `growthforge-prod-api` last started **2026-12-20 06:41:55 UTC**; `/home/ubuntu/prod/app/.env` mtime **2026-12-20 06:41:55** — no production write occurred in this programme.
+- Blocked on owner only: (1) opening/merging the draft PR (no GitHub token/CLI exists on this host; body ready in `PR_CANDIDATE_TO_MAIN.md`), (2) owner's live retry on project 141, (3) production activation per `PRODUCTION_ACTIVATION_RUNBOOK.md`, (4) remaining owner payments / 3DS browser interaction.
