@@ -27,6 +27,12 @@ export default function ProjectImages() {
   const [style, setStyle] = useState<ImageGenerateInputStyle>(ImageGenerateInputStyle.photorealistic);
   const [orientation, setOrientation] = useState<ImageGenerateInputOrientation>(ImageGenerateInputOrientation.landscape);
   const [count, setCount] = useState(1);
+  // Optional exact commercial text (Layer B deterministic composition). When
+  // supplied, these strings are rendered verbatim regardless of prompt parsing.
+  const [brandName, setBrandName] = useState("");
+  const [headline, setHeadline] = useState("");
+  const [ctaText, setCtaText] = useState("");
+  const [websiteUrl, setWebsiteUrl] = useState("");
   const [generatedUrls, setGeneratedUrls] = useState<string[]>([]);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,9 +61,15 @@ export default function ProjectImages() {
     setError(null);
     setGenerating(true);
     try {
+      const overlay = {
+        ...(brandName.trim() ? { businessName: brandName.trim() } : {}),
+        ...(headline.trim() ? { headline: headline.trim() } : {}),
+        ...(ctaText.trim() ? { cta: ctaText.trim() } : {}),
+        ...(websiteUrl.trim() ? { website: websiteUrl.trim() } : {}),
+      };
       const result = await generateImage.mutateAsync({
         id: projectId,
-        data: { prompt: prompt || undefined, style, orientation, count },
+        data: { prompt: prompt || undefined, style, orientation, count, overlay } as unknown as { prompt?: string; style: typeof style; orientation: typeof orientation; count: number },
       });
       setGeneratedUrls((prev) => [...(result.urls ?? []), ...prev]);
       refetchUsage();
@@ -114,6 +126,25 @@ export default function ProjectImages() {
               className="w-full px-3 py-2.5 rounded-xl bg-white/4 border border-white/8 text-sm text-white placeholder:text-white/25 resize-none focus:outline-none focus:border-[#00D4FF]/40"
             />
           </div>
+
+          <details className="rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2">
+            <summary className="cursor-pointer text-xs font-semibold text-white/60">Exact commercial text (optional – rendered verbatim)</summary>
+            <div className="grid grid-cols-2 gap-2 pt-3">
+              <input aria-label="Business name" value={brandName} onChange={(e) => setBrandName(e.target.value)} maxLength={120}
+                placeholder="Business name (e.g. QUANTIVARIAN)"
+                className="px-2.5 py-2 rounded-lg bg-white/5 border border-white/10 text-xs text-white placeholder:text-white/25" />
+              <input aria-label="Promotional headline" value={headline} onChange={(e) => setHeadline(e.target.value)} maxLength={160}
+                placeholder="Headline / promotional wording"
+                className="px-2.5 py-2 rounded-lg bg-white/5 border border-white/10 text-xs text-white placeholder:text-white/25" />
+              <input aria-label="Call to action" value={ctaText} onChange={(e) => setCtaText(e.target.value)} maxLength={80}
+                placeholder="CTA (e.g. SIGN UP FOR FREE TODAY)"
+                className="px-2.5 py-2 rounded-lg bg-white/5 border border-white/10 text-xs text-white placeholder:text-white/25" />
+              <input aria-label="Website URL" value={websiteUrl} onChange={(e) => setWebsiteUrl(e.target.value)} maxLength={160}
+                placeholder="Website (e.g. ng.quantivarian.com)"
+                className="px-2.5 py-2 rounded-lg bg-white/5 border border-white/10 text-xs text-white placeholder:text-white/25" />
+            </div>
+            <p className="text-[11px] text-white/35 pt-2">Rendered deterministically into the downloadable image. Leave blank to read text from the prompt or business profile.</p>
+          </details>
 
           <div>
             <label className="text-xs font-semibold text-white/50 uppercase tracking-wider mb-1.5 block">Style</label>

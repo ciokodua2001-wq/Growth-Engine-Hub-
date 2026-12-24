@@ -297,6 +297,8 @@ export default function ProjectAnalysis() {
         onSubmit={handleAnalyze}
         ctaLabel={analysis ? "Re-Analyze" : "Start Analysis"}
         lockedMessage={analysisLockedMessage}
+        projectId={projectId}
+        detectedLocale={((project as { outputLanguage?: string | null } | undefined)?.outputLanguage ?? project?.detectedLocale) ?? undefined}
       />
 
       <GenerateModal
@@ -310,6 +312,8 @@ export default function ProjectAnalysis() {
         onSubmit={handleGeneratePersonas}
         ctaLabel="Generate Personas"
         lockedMessage={personaLockedMessage}
+        projectId={projectId}
+        detectedLocale={((project as { outputLanguage?: string | null } | undefined)?.outputLanguage ?? project?.detectedLocale) ?? undefined}
       />
 
       {sourceMismatch && (

@@ -18,6 +18,7 @@ import {
   type StudioBusinessContext,
   type StudioOrientation,
 } from "../lib/studioImagePrompt.js";
+import { languageInfo, resolveEffectiveOutputLanguage } from "../lib/outputLanguage.js";
 import {
   composeStudioCreative,
   downloadImageBytes,
@@ -118,7 +119,10 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
   // Layer B: extract exact requested commercial text (or authoritative business
   // values for elements the customer asked for without wording). Standalone
   // photography/artwork prompts resolve to needsOverlay=false and stay untouched.
-  const textSpec: StudioTextSpec = extractStudioCommercialText(prompt, ctx, sanitizeOverrides(overlayRaw));
+  const outputLanguage = await resolveEffectiveOutputLanguage((req.body as { locale?: unknown }).locale);
+  const textSpec: StudioTextSpec = extractStudioCommercialText(prompt, ctx, sanitizeOverrides(overlayRaw), {
+    defaultCta: languageInfo(outputLanguage).defaultCta,
+  });
   const reserveForText = textSpec.needsOverlay ? reservedRegionFor(orientation) : null;
 
   // Layer A: dedicated Studio prompt (no social-post "no text" template),
@@ -129,6 +133,7 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
     orientation,
     ctx,
     reservedRegion: reserveForText,
+    outputLanguage,
   });
 
   const trialCanvas = studioCanvasFor(orientation, "trial");
@@ -145,7 +150,7 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
   };
 
   type StoredImage = { url: string; mimeType: string };
-  let stored: StoredImage[];
+  let stored: StoredImage[] = [];
 
   if (isTrial) {
     // Trial images use the owner-approved WaveSpeed FLUX Schnell model; each
@@ -172,6 +177,10 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
           background,
           spec: textSpec,
           expected: { width: trialCanvas.width, height: trialCanvas.height },
+          ctx,
+          prompt,
+          style,
+          language: outputLanguage,
         });
         const composedUrl = await uploadGeneratedImage(composed.buffer, "image/jpeg", "jpg");
         results.push({ url: composedUrl, mimeType: composed.mimeType });
@@ -198,50 +207,60 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
     }
     stored = results;
   } else {
-    // Paid plans: existing Gemini image path, plus deterministic text layer when requested.
-    let buffers: Buffer[];
+    // Paid plans: existing Gemini image path. Backgrounds are cached per brief
+    // in object storage so a deterministic-composition retry never re-bills Gemini.
+    const hasOverlay = textSpec.needsOverlay;
+    const paidDims = paidCanvasFor(orientation);
+    const overlayKey = JSON.stringify(sanitizeOverrides(overlayRaw));
+    const storedPaid: StoredImage[] = [];
+    let compositionFailure: StudioCompositionError | null = null;
+    let providerFailure: unknown = null;
     try {
-      const imagePromises = Array.from({ length: safeCount }, () =>
-        generateImageBuffer(finalPrompt, geminiSize)
-      );
-      buffers = await Promise.all(imagePromises);
+      for (let i = 0; i < safeCount; i++) {
+        const cacheKey = createHash("sha256")
+          .update(`studio-paid-v1\0${projectId}\0${orientation}\0${style}\0${String(prompt ?? "").trim()}\0${overlayKey}\0${JSON.stringify(textSpec.requiredTexts)}\0i${i}`)
+          .digest("hex");
+        const objectName = `images/studio-bg-cache/${cacheKey}.png`;
+        let background = await readCachedBackground(objectName);
+        if (!background) {
+          background = await generateImageBuffer(finalPrompt, geminiSize);
+          await writeCachedBackground(objectName, background, "image/png");
+        }
+        if (!hasOverlay) {
+          storedPaid.push({ url: await uploadGeneratedImage(background, "image/png", "png"), mimeType: "image/png" });
+          continue;
+        }
+        const composed = await composeStudioCreative({
+          background,
+          spec: textSpec,
+          expected: paidDims,
+          ctx,
+          prompt,
+          style,
+          language: outputLanguage,
+        });
+        storedPaid.push({ url: await uploadGeneratedImage(composed.buffer, "image/jpeg", "jpg"), mimeType: composed.mimeType });
+      }
+      stored = storedPaid;
     } catch (err: unknown) {
       await releaseQuota(projectId, "image_generation", safeCount);
-      req.log.error({ err }, "Image generation failed");
-      const rawMessage = err instanceof Error ? err.message : String(err);
+      if (err instanceof StudioCompositionError) compositionFailure = err; else providerFailure = err;
+    }
+    if (compositionFailure) {
+      req.log.warn({ err: compositionFailure, projectId }, "Commercial text composition failed");
+      res.status(502).json({
+        error: "Commercial text composition failed",
+        message: `${compositionFailure.message} The generated background is retained, so retrying the same brief reuses it without another provider request. No charge was applied.`,
+      });
+      return;
+    }
+    if (providerFailure) {
+      req.log.error({ err: providerFailure }, "Image generation failed");
+      const rawMessage = providerFailure instanceof Error ? providerFailure.message : String(providerFailure);
       const clientMessage = /safety filter/i.test(rawMessage)
         ? "Your prompt may have been blocked by our content safety filters. Try rephrasing it and generating again."
         : "Image generation is temporarily unavailable. Please try again later or contact support if this persists.";
       res.status(502).json({ error: "Image generation failed", message: clientMessage });
-      return;
-    }
-    try {
-      const uploaded: StoredImage[] = [];
-      for (const buf of buffers) {
-        if (!textSpec.needsOverlay) {
-          uploaded.push({ url: await uploadGeneratedImage(buf, "image/png", "png"), mimeType: "image/png" });
-          continue;
-        }
-        const composed = await composeStudioCreative({
-          background: buf,
-          spec: textSpec,
-          expected: paidCanvasFor(orientation),
-        });
-        uploaded.push({ url: await uploadGeneratedImage(composed.buffer, "image/jpeg", "jpg"), mimeType: composed.mimeType });
-      }
-      stored = uploaded;
-    } catch (err: unknown) {
-      await releaseQuota(projectId, "image_generation", safeCount);
-      if (err instanceof StudioCompositionError) {
-        req.log.warn({ err, projectId }, "Commercial text composition failed");
-        res.status(502).json({
-          error: "Commercial text composition failed",
-          message: `${err.message} No charge was applied; rephrase or shorten the requested text and try again.`,
-        });
-        return;
-      }
-      req.log.error({ err }, "Image upload failed");
-      res.status(502).json({ error: "Failed to upload generated image" });
       return;
     }
   }
@@ -282,6 +301,28 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
 function paidCanvasFor(orientation: StudioOrientation): { width: number; height: number } {
   const c = studioCanvasFor(orientation, "paid");
   return { width: c.width, height: c.height };
+}
+
+
+async function readCachedBackground(objectName: string): Promise<Buffer | null> {
+  const bucketId = process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID;
+  if (!bucketId) return null;
+  try {
+    const [buf] = await objectStorageClient.bucket(bucketId).file(objectName).download();
+    return Buffer.isBuffer(buf) && buf.length > 0 ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeCachedBackground(objectName: string, buffer: Buffer, contentType: string): Promise<void> {
+  const bucketId = process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID;
+  if (!bucketId) return;
+  try {
+    await objectStorageClient.bucket(bucketId).file(objectName).save(buffer, { metadata: { contentType } });
+  } catch {
+    // Cache write failure is non-fatal: generation still completes.
+  }
 }
 
 async function uploadGeneratedImage(buffer: Buffer, contentType: string, ext: string): Promise<string> {

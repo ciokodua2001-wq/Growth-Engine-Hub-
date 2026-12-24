@@ -23,6 +23,7 @@ const base = {
   updatedAt: new Date(),
   deletedAt: null,
   detectedLocale: null,
+  outputLanguage: null,
   sourceType: "website",
   sourceUrl: null,
   operatingModel: "business",

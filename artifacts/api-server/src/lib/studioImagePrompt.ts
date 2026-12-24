@@ -1,4 +1,5 @@
 import type { GroundingContext } from "./projectContext.js";
+import { languageInfo, type OutputLanguage } from "./outputLanguage.js";
 
 /**
  * Business context used by Creative Image Studio. A full GroundingContext is
@@ -137,6 +138,8 @@ export interface BuildStudioPromptParams {
   ctx: StudioBusinessContext | null;
   /** Set when Layer B will compose critical commercial text onto the image. */
   reservedRegion?: ReservedRegion | null;
+  /** Persistent project output language (creative direction + auto copy). */
+  outputLanguage?: OutputLanguage;
 }
 
 /**
@@ -191,6 +194,19 @@ export function buildStudioPrompt(params: BuildStudioPromptParams): string {
       [
         "Business context (authoritative facts about this business - use them whenever the brief refers to the business, its audience, products, market or brand):",
         renderStudioGrounding(params.ctx),
+      ].join("\n"),
+    );
+  }
+
+  const language = params.outputLanguage ?? "en";
+  if (language !== "en") {
+    const info = languageInfo(language);
+    sections.push(
+      [
+        `Language requirement: ${info.name} (${language}).`,
+        `- ${info.guidance}`,
+        "- Any automatically written copy in the creative direction (headlines, captions, calls to action, infographic labels) must be in this language.",
+        "- Reproduce business names, trademarks, website URLs and any customer-quoted wording exactly as supplied — never translate or alter them even if they differ from the selected language.",
       ].join("\n"),
     );
   }

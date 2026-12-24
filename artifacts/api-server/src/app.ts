@@ -149,8 +149,9 @@ app.use((req, res, next) => {
         .select({ plan: usersTable.plan })
         .from(usersTable)
         .where(eq(usersTable.id, userId));
+      const pidMatch = /^\/api\/projects\/(\d+)(?:\/|$)/.exec(req.path);
       runWithGenerationContext(
-        { userId, plan: row?.plan ?? null, purpose: "customer" },
+        { userId, plan: row?.plan ?? null, purpose: "customer", projectId: pidMatch ? Number(pidMatch[1]) : null },
         () => next(),
       );
     } catch (err) {

@@ -31,6 +31,8 @@ interface GenerateModalProps {
    * an "auto-detected" badge. They can still override it manually.
    */
   detectedLocale?: string;
+  /** When provided, the selected output language is persisted as the project default. */
+  projectId?: number | string;
   /**
    * When set, the modal opens on the upgrade CTA instead of the generate form.
    * Used when the user has already exhausted trial/plan quota for this feature.
@@ -61,6 +63,7 @@ export default function GenerateModal({
   onSubmit,
   ctaLabel = "Generate",
   detectedLocale,
+  projectId,
   lockedMessage,
 }: GenerateModalProps) {
   const [phase, setPhase] = useState<Phase>("form");
@@ -120,6 +123,20 @@ export default function GenerateModal({
     }, STEP_DURATION);
 
     try {
+      // Persist the selected output language as the project-wide default before generating.
+      if (projectId) {
+        try {
+          const res = await fetch(`/api/projects/${projectId}/output-language`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ outputLanguage: locale }),
+          });
+          if (!res.ok) console.warn("Could not persist project output language", res.status);
+        } catch {
+          // Non-fatal: the per-generation locale is still submitted.
+        }
+      }
       await Promise.all([
         onSubmit(websiteUrl.trim(), instructions, locale, sampleScript),
         new Promise<void>((r) => setTimeout(r, processingSteps.length * STEP_DURATION)),

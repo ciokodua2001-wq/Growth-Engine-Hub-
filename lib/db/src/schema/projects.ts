@@ -31,6 +31,13 @@ export const projectsTable = pgTable("projects", {
    */
   detectedLocale: text("detected_locale"),
   /**
+   * Persistent customer-selected output language (BCP-47: es-MX, de-DE, fr-FR,
+   * pt-BR; null/empty = English default). Distinct from detectedLocale, which
+   * describes the market inferred from the website. Applies to all AI-generated
+   * content for this project unless an explicit per-request override is given.
+   */
+  outputLanguage: text("output_language"),
+  /**
    * Primary source type for this project: "website" | "instagram" | "facebook" |
    * "tiktok" | "whatsapp" | "youtube" | "linkedin" | "manual".
    * Independent of operatingModel. When "website", sourceUrl stays null and

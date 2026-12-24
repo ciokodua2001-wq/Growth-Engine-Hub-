@@ -21,12 +21,19 @@ vi.mock("../lib/socialPostImages.js", () => ({
 }));
 
 const savedUploads: Array<{ buffer: Buffer; contentType: string; objectName: string }> = [];
+const backgroundCache = new Map<string, Buffer>();
 vi.mock("../lib/objectStorage.js", () => ({
   objectStorageClient: {
     bucket: () => ({
       file: (objectName: string) => ({
         save: async (buffer: Buffer, opts?: { metadata?: { contentType?: string } }) => {
+          if (objectName.startsWith("images/studio-bg-cache/")) { backgroundCache.set(objectName, buffer); return; }
           savedUploads.push({ buffer, contentType: opts?.metadata?.contentType ?? "", objectName });
+        },
+        download: async () => {
+          const cached = backgroundCache.get(objectName);
+          if (!cached) throw new Error("NoSuchKey");
+          return [cached];
         },
       }),
     }),
@@ -108,6 +115,7 @@ beforeEach(() => {
   providerImage.mockClear();
   geminiImage.mockClear();
   savedUploads.length = 0;
+  backgroundCache.clear();
 });
 
 const QUANTIVARIAN_BRIEF =

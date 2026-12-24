@@ -192,14 +192,16 @@ describe("Deterministic layout, wrapping and validation", () => {
     expect(cjkLayout.boxes.some((b) => b.text === "科学课程")).toBe(true);
   });
 
-  it("uses right panel for landscape and bottom band for portrait/square", () => {
+  it("adapts layout region and surface to orientation and design profile", () => {
     const spec = extractStudioCommercialText(QUANTIVARIAN_PROMPT, ctx());
     const land = planStudioOverlay(spec, { width: 1152, height: 648 }, false);
     expect(land.panel.region).toBe("right");
-    expect(land.panel.x).toBe(1152 - land.panel.width);
+    expect(land.panel.x).toBeGreaterThanOrEqual(0);
+    expect(land.panel.x + land.panel.width).toBeLessThanOrEqual(1152);
     const port = planStudioOverlay(spec, { width: 648, height: 1152 }, false);
     expect(port.panel.region).toBe("bottom");
-    expect(port.panel.y).toBe(1152 - port.panel.height);
+    expect(port.panel.y).toBeGreaterThanOrEqual(0);
+    expect(port.panel.y + port.panel.height).toBeLessThanOrEqual(1152);
   });
 
   it("rejects overlapping boxes and out-of-bounds text deterministically", () => {
@@ -220,43 +222,50 @@ describe("Deterministic layout, wrapping and validation", () => {
 });
 
 describe("Layer B - deterministic raster composition", () => {
-  it("composes the exact requested text into the final JPEG and darkens the reserved panel", async () => {
-    const spec = extractStudioCommercialText(QUANTIVARIAN_PROMPT, ctx());
+  it("composes the exact requested text into the final JPEG using the adaptive profile surface and CTA colours", async () => {
+    const businessCtx = ctx();
+    (businessCtx.analysis as unknown as Record<string, unknown>).industry = "Educational Technology";
+    const spec = extractStudioCommercialText(QUANTIVARIAN_PROMPT, businessCtx);
     const background = await solidBackground(1152, 648);
-    const result = await composeStudioCreative({ background, spec, expected: { width: 1152, height: 648 } });
+    const result = await composeStudioCreative({
+      background, spec, expected: { width: 1152, height: 648 },
+      ctx: businessCtx, prompt: QUANTIVARIAN_PROMPT, style: "photorealistic",
+    });
 
     expect(result.mimeType).toBe("image/jpeg");
     expect(result.width).toBe(1152);
     expect(result.height).toBe(648);
+    expect(result.layout.design.id).toBe("edtech"); // education → light card, amber CTA, not a dark panel
+    expect(result.layout.design.surface).toBe("card");
     expect(result.layout.boxes.map((b) => b.text)).toEqual(
       expect.arrayContaining(["QUANTIVARIAN", "SIGN UP FOR FREE TODAY", "ng.quantivarian.com"]),
     );
 
-    // Panel area must be visibly darkened in the final raster (proves compositing).
+    // Composed surface must visibly replace the background inside the card (proves raster compositing).
     const panelSample = await sharp(result.buffer)
-      .extract({ left: result.layout.panel.x + 4, top: 10, width: 8, height: 8 })
+      .extract({ left: Math.round(result.layout.panel.x + result.layout.panel.width / 2 - 4), top: Math.round(result.layout.panel.y + result.layout.panel.height - 20), width: 8, height: 8 })
       .raw()
       .toBuffer();
-    const avgR = panelSample[0];
-    expect(avgR).toBeLessThan(80); // background was ~205
+    const bgR = Math.abs(panelSample[0] - 205) + Math.abs(panelSample[1] - 120) + Math.abs(panelSample[2] - 60);
+    expect(bgR).toBeGreaterThan(120);
 
-    // CTA pill must be present as bright cyan pixels in the final raster.
+    // CTA fill uses the profile accent colour (amber for edtech) in the final raster.
+    const hex = result.layout.design.accentHex.replace("#", "");
+    const accent = [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
     const cta = result.layout.boxes.find((b) => b.kind === "cta")!;
     const ctaPixels = await sharp(result.buffer)
       .extract({ left: Math.round(cta.x), top: Math.round(cta.y), width: Math.round(cta.width), height: Math.round(cta.height) })
       .raw()
       .toBuffer({ resolveWithObject: true });
-    let cyan = 0;
+    let accentPx = 0;
     let dark = 0;
     for (let i = 0; i + 2 < ctaPixels.data.length; i += ctaPixels.info.channels) {
-      const r = ctaPixels.data[i];
-      const g = ctaPixels.data[i + 1];
-      const b = ctaPixels.data[i + 2];
-      if (r < 90 && g > 150 && b > 190) cyan++;
-      if (r < 60 && g < 70 && b < 80) dark++; // CTA text glyph pixels
+      const r = ctaPixels.data[i], g = ctaPixels.data[i + 1], b = ctaPixels.data[i + 2];
+      if (Math.abs(r - accent[0]) + Math.abs(g - accent[1]) + Math.abs(b - accent[2]) < 90) accentPx++;
+      if (r < 70 && g < 70 && b < 70) dark++;
     }
-    expect(cyan).toBeGreaterThan(200);
-    expect(dark).toBeGreaterThan(30);
+    expect(accentPx).toBeGreaterThan(200);
+    expect(dark).toBeGreaterThan(20);
   });
 
   it("produces a final raster for portrait and square canvases with correct dimensions", async () => {

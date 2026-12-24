@@ -35,16 +35,15 @@ export interface StudioTextSpec {
   requiredTexts: string[];
 }
 
-const TEXT_INTENT =
-  /\b(typography|text|headline|heading|title|badge|logo|brand(?:ing|ed)?|call[\s-]to[\s-]action|cta|button|url|website|web\s+address|banner|advert(?:isement|ising)?|poster|infographic|graphic|slogan|tagline|wording|lettering|caption|sign|label|wordmark)\b|标题|文字|品牌|标志|徽标|海报|横幅|按钮|网址|网站|标签|广告|宣传|标语/i;
+const TEXT_INTENT = /\b(typography|text|headline|heading|title|badge|logo|brand(?:ing|ed)?|call[\s-]to[\s-]action|cta|button|url|website|web\s+address|banner|advert(?:isement|ising)?|poster|infographic|graphic|slogan|tagline|wording|lettering|caption|sign|label|wordmark)\b|botón|boton|título|titulo|texto|marca|logotipo|anuncio|póster|etiqueta|bouton|titre|texte|marque|site web|affiche|publicité|étiquette|schaltfläche|titel|marke|anzeige|beschriftung|botão|botao|anúncio|anuncio|pôster|campanha|标题|文字|品牌|标志|徽标|海报|横幅|按钮|网址|网站|标签|广告|宣传|标语/i;
 
-const CTA_INTENT = /\b(call[\s-]to[\s-]action|cta|button)\b/i;
+const CTA_INTENT = /\b(call[\s-]to[\s-]action|cta|button|botón|boton|llamada a la acci[oó]n|bouton|appel [àa] l'action|schaltfl[äa]che|handlungsaufforderung|bot[ãa]o|chamada [àa] a[çc][ãa]o)\b/i;
 const BRAND_INTENT = /\b(brand(?:ing|ed)?|logo|badge|business\s+name|brand\s+name)\b/i;
 const WEBSITE_INTENT = /\b(url|website|web\s+address|domain|link)\b/i;
 const LOGO_INTENT = /\blogo\b/i;
 
 const CTA_WORDING =
-  /\b(sign\s*up|signup|book|shop|learn\s+more|start|order|call|visit|try|get\s+started|join|subscribe|download|register|claim|buy|schedule|contact|discover|explore|apply|enroll|enrol|reserve|save|redeem|request|talk\s+to|reach\s+out|click|follow|watch)\b/i;
+  /\b(sign\s*up|signup|book|shop|learn\s+more|start|order|call|visit|try|get\s+started|join|subscribe|download|register|claim|buy|schedule|contact|discover|explore|apply|enroll|enrol|reserve|save|redeem|request|talk\s+to|reach\s+out|click|follow|watch|reg[ií]strate|suscr[ií]bete|compra|reserva|descubre|empieza|obt[eé]n|solicita|cont[aá]ctanos|inscr[ií]bete|jetzt|sichern|buchen|entdecken|inscrivez|r[eé]servez|d[eé]couvrez|inscreva|compre|saiba)\b/i;
 
 const URL_IN_QUOTES = /^(?:https?:\/\/)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d+)?(?:\/[^\s]*)?$/i;
 const BARE_URL = /\b(?:https?:\/\/[^\s"'""''<>]+|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|ng|co|io|org|net|edu|gov|ai|app|dev|uk|ca|de|fr|za|gh|ke|info|biz|xyz|tech|online|store|shop|site|me|tv|us|au|in)(?:\/[^\s"'""''<>]*)?)\b/gi;
@@ -103,6 +102,7 @@ export function extractStudioCommercialText(
   userPrompt: string | undefined,
   ctx: StudioBusinessContext | null,
   overrides: StudioTextOverrides = {},
+  options: { defaultCta?: string } = {},
 ): StudioTextSpec {
   const prompt = cleanText(userPrompt);
   const overrideBusiness = cleanText(overrides.businessName);
@@ -159,9 +159,9 @@ export function extractStudioCommercialText(
     const recentBefore = before.slice(-28);
     const isCta =
       CTA_WORDING.test(q) ||
-      /(button|cta|call[\s-]to[\s-]action|says|reads)\s*[:：]?\s*$/.test(recentBefore);
+      /(button|cta|call[\s-]to[\s-]action|says|reads|bot[oó]n|bouton|schaltfl[äa]che|bot[ãa]o)\s*[:：]?\s*$/.test(recentBefore);
     const isProjectName = projectName && q.toLowerCase() === projectName.toLowerCase();
-    const brandWord = businessNameIntent || /(brand|logo|badge|named|called|business\s+name|company)\b/.test(before);
+    const brandWord = businessNameIntent || /(brand|logo|badge|named|called|business\s+name|company|marca|logotipo|marque|marke|nome)\b/.test(before);
     const prepositional = /(?:\bfor|\bby|\bwith)\s+(?:the\s+|a\s+)?$/.test(before.slice(-18));
     const looksLikeBrand = !isCta && (Boolean(isProjectName) || brandWord || prepositional);
     if (!cta && isCta) {
@@ -181,7 +181,7 @@ export function extractStudioCommercialText(
 
   // Authoritative fallbacks - only when the customer asked for that element.
   if (!businessName && (businessNameIntent || logoRequested) && projectName) businessName = projectName;
-  if (!cta && ctaIntent) cta = "Learn More";
+  if (!cta && ctaIntent) cta = cleanText(options.defaultCta) || "Learn More";
 
   // Deduplicate across slots (no duplicate or contradictory critical text).
   const seen = new Set<string>();
@@ -224,6 +224,105 @@ export function extractStudioCommercialText(
 
 export type StudioOverlayBoxKind = "logo" | "businessName" | "headline" | "extra" | "cta" | "website";
 
+export interface StudioDesignProfile {
+  id: "edtech" | "luxury" | "healthcare" | "retail" | "corporate" | "editorial";
+  surface: "card" | "editorial" | "scrim-side";
+  bgHex: string;
+  textHex: string;
+  accentHex: string;
+  ctaTextHex: string;
+  ctaShape: "pill" | "rounded" | "block" | "outline";
+  align: "left" | "center";
+  brandFont: string;
+  bodyFont: string;
+  serifBrand: boolean;
+  letterSpacingBrand: number;
+  radius: number;
+}
+
+const FONT_SANS = "DejaVu Sans, WenQuanYi Zen Hei, Liberation Sans, sans-serif";
+const FONT_CONDENSED = "Liberation Sans Narrow, DejaVu Sans, sans-serif";
+const FONT_SERIF = "Liberation Serif, DejaVu Serif, serif";
+
+const DESIGN_PROFILES: Record<Exclude<StudioDesignProfile["id"], "editorial">, StudioDesignProfile> = {
+  edtech: {
+    id: "edtech", surface: "card", bgHex: "#ffffff", textHex: "#14213d", accentHex: "#f4a300",
+    ctaTextHex: "#1a1200", ctaShape: "rounded", align: "left", brandFont: FONT_SANS, bodyFont: FONT_SANS,
+    serifBrand: false, letterSpacingBrand: 0.5, radius: 28,
+  },
+  luxury: {
+    id: "luxury", surface: "editorial", bgHex: "#0c0f0a", textHex: "#f6f1e4", accentHex: "#c9a227",
+    ctaTextHex: "#f6f1e4", ctaShape: "outline", align: "left", brandFont: FONT_SERIF, bodyFont: FONT_SANS,
+    serifBrand: true, letterSpacingBrand: 2.5, radius: 2,
+  },
+  healthcare: {
+    id: "healthcare", surface: "card", bgHex: "#f4fafb", textHex: "#0b3b45", accentHex: "#0e7490",
+    ctaTextHex: "#ffffff", ctaShape: "rounded", align: "left", brandFont: FONT_SANS, bodyFont: FONT_SANS,
+    serifBrand: false, letterSpacingBrand: 0.3, radius: 22,
+  },
+  retail: {
+    id: "retail", surface: "card", bgHex: "#fff7ed", textHex: "#3b1d0f", accentHex: "#c81f1f",
+    ctaTextHex: "#ffffff", ctaShape: "pill", align: "center", brandFont: FONT_CONDENSED, bodyFont: FONT_SANS,
+    serifBrand: false, letterSpacingBrand: 0, radius: 30,
+  },
+  corporate: {
+    id: "corporate", surface: "scrim-side", bgHex: "#0b2545", textHex: "#f4f8ff", accentHex: "#4f8ef7",
+    ctaTextHex: "#04122b", ctaShape: "block", align: "left", brandFont: FONT_CONDENSED, bodyFont: FONT_SANS,
+    serifBrand: false, letterSpacingBrand: 0.4, radius: 6,
+  },
+};
+
+const EDITORIAL_VARIANTS: StudioDesignProfile[] = [
+  { ...DESIGN_PROFILES.corporate, id: "editorial", surface: "editorial", bgHex: "#101827", textHex: "#ffffff", accentHex: "#22d3ee", ctaTextHex: "#04222b", ctaShape: "pill", brandFont: FONT_SANS, letterSpacingBrand: 0, radius: 999 },
+  { ...DESIGN_PROFILES.corporate, id: "editorial", surface: "editorial", bgHex: "#1a1026", textHex: "#faf5ff", accentHex: "#a78bfa", ctaTextHex: "#170f26", ctaShape: "rounded", brandFont: FONT_SANS, letterSpacingBrand: 0.2, radius: 16 },
+  { ...DESIGN_PROFILES.corporate, id: "editorial", surface: "editorial", bgHex: "#0f1f17", textHex: "#f4fff8", accentHex: "#34d399", ctaTextHex: "#06231a", ctaShape: "block", brandFont: FONT_SANS, letterSpacingBrand: 0, radius: 6 },
+];
+
+const INDUSTRY_KEYWORDS: Array<{ test: RegExp; id: Exclude<StudioDesignProfile["id"], "editorial"> }> = [
+  { test: /\b(luxury|real estate|property|properties|realtor|estate|villa|mansion|residences?|architecture|immobilier|bienes raíces|immobilien|imóveis)\b/i, id: "luxury" },
+  { test: /\b(dental|dentist|clinic|health|medical|doctor|hospital|therapy|wellness|pharma|orthodont|dermatolog|salud|gesundheit|santé|saúde)\b/i, id: "healthcare" },
+  { test: /\b(retail|shop|store|boutique|fashion|bakery|café|cafe|restaurant|food|grocery|salon|barber|e-?commerce|storefront)\b/i, id: "retail" },
+  { test: /\b(consulting|consultancy|law|legal|finance|financial|accounting|insurance|audit|b2b|advisory|banking)\b/i, id: "corporate" },
+  { test: /\b(education|educational|edtech|school|learning|student|students|course|university|academy|tutor|tutoring|exam|curriculum|classroom)\b/i, id: "edtech" },
+];
+
+/**
+ * Chooses the adaptive visual design for a creative from business intelligence
+ * and the customer's brief/style. Deterministic; no hardcoded business.
+ */
+export function selectStudioDesign(params: {
+  ctx: StudioBusinessContext | null;
+  prompt?: string;
+  style?: string;
+  businessName?: string;
+  language?: string;
+}): StudioDesignProfile {
+  const haystack = [
+    params.ctx?.analysis?.industry ?? "",
+    params.ctx?.analysis?.products ?? "",
+    params.ctx?.analysis?.services ?? "",
+    params.ctx?.analysis?.businessSummary ?? "",
+    params.ctx?.project.name ?? "",
+    params.prompt ?? "",
+    params.style ?? "",
+  ].join(" \n ");
+  for (const k of INDUSTRY_KEYWORDS) {
+    if (k.test.test(haystack)) {
+      const profile = { ...DESIGN_PROFILES[k.id] };
+      // Style override: a photographic/illustration style nudges retail/corporate
+      // towards a full-bleed layout rather than a card, keeping images dominant.
+      if ((params.style === "photorealistic" || params.style === "cinematic") && profile.surface === "card" && k.id === "retail") {
+        return { ...EDITORIAL_VARIANTS[0], accentHex: profile.accentHex, ctaTextHex: profile.ctaTextHex };
+      }
+      return profile;
+    }
+  }
+  const seed = params.businessName || params.ctx?.project.name || "growthforge";
+  let h = 0;
+  for (const ch of seed) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  return { ...EDITORIAL_VARIANTS[h % EDITORIAL_VARIANTS.length] };
+}
+
 export interface StudioLayoutBox {
   kind: StudioOverlayBoxKind;
   text: string;
@@ -233,6 +332,7 @@ export interface StudioLayoutBox {
   width: number;
   height: number;
   fontSize: number;
+  align: "left" | "center";
 }
 
 export interface StudioLayout {
@@ -242,15 +342,12 @@ export interface StudioLayout {
   inner: { x: number; y: number; width: number; height: number };
   boxes: StudioLayoutBox[];
   accent: string;
+  design: StudioDesignProfile;
 }
 
 export type StudioPanel = { x: number; y: number; width: number; height: number; region: ReservedRegion };
 
-const PANEL_DARK = { r: 7, g: 13, b: 26 };
-const TEXT_LIGHT = "#ffffff";
-const CTA_ACCENT = "#00d4ff";
 const CTA_TEXT = "#04121f";
-const FONT_FAMILY = "DejaVu Sans, WenQuanYi Zen Hei, Droid Sans Fallback, Liberation Sans, sans-serif";
 
 // Conservative advance-width factors (DejaVu Sans Bold), slightly overestimated
 // so measured text fits inside its box without clipping.
@@ -265,27 +362,21 @@ function charFactor(ch: string): number {
   return 1.0; // non-Latin / fullwidth / symbols: full em, safe upper bound
 }
 
-export function estimateTextWidth(text: string, fontSize: number): number {
+export function estimateTextWidth(text: string, fontSize: number, letterSpacing = 0): number {
   let sum = 0;
   for (const ch of text) sum += charFactor(ch);
-  return sum * fontSize;
+  return sum * fontSize + Math.max(0, [...text].length - 1) * letterSpacing;
 }
 
-interface WrapPiece {
-  text: string;
-  noSpaceBefore: boolean;
-}
+interface WrapPiece { text: string; noSpaceBefore: boolean }
 
 function splitLongToken(token: string, fontSize: number, maxWidth: number): string[] {
   const chunks: string[] = [];
   let cur = "";
   for (const ch of token) {
     if (estimateTextWidth(cur + ch, fontSize) > maxWidth && cur) {
-      chunks.push(cur);
-      cur = ch;
-    } else {
-      cur += ch;
-    }
+      chunks.push(cur); cur = ch;
+    } else { cur += ch; }
   }
   if (cur) chunks.push(cur);
   return chunks;
@@ -297,9 +388,8 @@ function wrapToWidth(text: string, fontSize: number, maxWidth: number): string[]
   if (maxWidth <= 0) return null;
   const pieces: WrapPiece[] = [];
   for (const w of words) {
-    if (estimateTextWidth(w, fontSize) <= maxWidth) {
-      pieces.push({ text: w, noSpaceBefore: false });
-    } else {
+    if (estimateTextWidth(w, fontSize) <= maxWidth) pieces.push({ text: w, noSpaceBefore: false });
+    else {
       const chunks = splitLongToken(w, fontSize, maxWidth);
       if (chunks.length === 0 || chunks.some((c) => estimateTextWidth(c, fontSize) > maxWidth)) return null;
       chunks.forEach((c, idx) => pieces.push({ text: c, noSpaceBefore: idx > 0 }));
@@ -310,12 +400,8 @@ function wrapToWidth(text: string, fontSize: number, maxWidth: number): string[]
   for (const piece of pieces) {
     const sep = !current ? "" : piece.noSpaceBefore ? "" : " ";
     const candidate = `${current}${sep}${piece.text}`;
-    if (estimateTextWidth(candidate, fontSize) <= maxWidth) {
-      current = candidate;
-    } else {
-      if (current) lines.push(current);
-      current = piece.text;
-    }
+    if (estimateTextWidth(candidate, fontSize) <= maxWidth) current = candidate;
+    else { if (current) lines.push(current); current = piece.text; }
   }
   if (current) lines.push(current);
   return lines;
@@ -325,12 +411,7 @@ function stripWs(v: string): string {
   return v.replace(/\s+/g, "");
 }
 
-function fitText(
-  text: string,
-  desiredFont: number,
-  minFont: number,
-  maxWidth: number,
-): { lines: string[]; fontSize: number } {
+function fitText(text: string, desiredFont: number, minFont: number, maxWidth: number): { lines: string[]; fontSize: number } {
   const normalized = text.replace(/\s+/g, " ").trim();
   const top = Math.max(minFont, Math.round(desiredFont));
   const bottom = Math.max(10, Math.round(minFont));
@@ -340,7 +421,7 @@ function fitText(
   }
   throw new StudioCompositionError(
     "text_too_long",
-    `The requested text does not fit the creative at a legible size: "${normalized.slice(0, 48)}${normalized.length > 48 ? "..." : ""}"`,
+    `The requested text does not fit the creative at a legible size: "${normalized.slice(0, 48)}${normalized.length > 48 ? "…" : ""}"`,
   );
 }
 
@@ -352,58 +433,57 @@ function detectOrientation(w: number, h: number): StudioOrientation {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-function buildBoxes(
-  spec: StudioTextSpec,
-  canvasW: number,
-  canvasH: number,
-  scale: number,
-  hasLogo: boolean,
-): { panel: StudioPanel; inner: StudioLayout["inner"]; boxes: StudioLayoutBox[] } {
+function buildBoxes(spec: StudioTextSpec, canvasW: number, canvasH: number, scale: number, hasLogo: boolean, design: StudioDesignProfile): { panel: StudioPanel; inner: StudioLayout["inner"]; boxes: StudioLayoutBox[] } {
   const orientation = detectOrientation(canvasW, canvasH);
   const region = reservedRegionFor(orientation);
   const k = clamp(Math.min(canvasW, canvasH) / 1024, 0.55, 1.6) * scale;
-  const padding = Math.round(clamp(40 * k, 20, 90));
+  const margin = Math.round(clamp(26 * k, 14, 52));
+  const padding = Math.round(clamp((design.surface === "card" ? 44 : 40) * k, 20, 90));
 
   let panel: StudioPanel;
-  if (region === "right") {
-    const width = Math.round(clamp(canvasW * 0.4, 300, 700));
-    panel = { x: canvasW - width, y: 0, width, height: canvasH, region };
+  if (design.surface === "card") {
+    if (region === "right") {
+      const width = Math.round(clamp(canvasW * 0.4, 310, 680));
+      panel = { x: canvasW - width - margin, y: margin, width, height: canvasH - 2 * margin, region };
+    } else {
+      const height = Math.round(clamp(canvasH * (orientation === "portrait" ? 0.36 : 0.42), 250, 720));
+      panel = { x: margin, y: canvasH - height - margin, width: canvasW - 2 * margin, height, region };
+    }
+  } else if (design.surface === "editorial") {
+    if (region === "right") {
+      const width = Math.round(clamp(canvasW * 0.5, 380, 860));
+      panel = { x: 0, y: 0, width, height: canvasH, region };
+    } else {
+      const height = Math.round(clamp(canvasH * (orientation === "portrait" ? 0.44 : 0.5), 280, 820));
+      panel = { x: 0, y: canvasH - height, width: canvasW, height, region };
+    }
   } else {
-    const height = Math.round(clamp(canvasH * (orientation === "portrait" ? 0.38 : 0.44), 260, 760));
-    panel = { x: 0, y: canvasH - height, width: canvasW, height, region };
+    if (region === "right") {
+      const width = Math.round(clamp(canvasW * 0.42, 310, 700));
+      panel = { x: canvasW - width, y: 0, width, height: canvasH, region };
+    } else {
+      const height = Math.round(clamp(canvasH * (orientation === "portrait" ? 0.38 : 0.44), 260, 760));
+      panel = { x: 0, y: canvasH - height, width: canvasW, height, region };
+    }
   }
-  const inner = {
-    x: panel.x + padding,
-    y: panel.y + padding,
-    width: panel.width - 2 * padding,
-    height: panel.height - 2 * padding,
-  };
+  const inner = { x: panel.x + padding, y: panel.y + padding, width: panel.width - 2 * padding, height: panel.height - 2 * padding };
 
   const boxes: StudioLayoutBox[] = [];
   let cursor = inner.y;
+  const align = design.align;
 
-  const pushText = (
-    kind: StudioOverlayBoxKind,
-    text: string,
-    desired: number,
-    min: number,
-    gapAfter: number,
-  ) => {
+  const pushText = (kind: StudioOverlayBoxKind, text: string, desired: number, min: number, gapAfter: number) => {
     const { lines, fontSize } = fitText(text, desired, min, inner.width);
+    const ls = kind === "businessName" ? design.letterSpacingBrand : 0;
     const lineHeight = Math.ceil(fontSize * 1.16);
-    const width = Math.ceil(Math.max(...lines.map((l) => estimateTextWidth(l, fontSize))));
+    const width = Math.ceil(Math.max(...lines.map((l) => estimateTextWidth(l, fontSize, ls))));
     let height = lines.length * lineHeight;
     if (kind === "cta") height = Math.ceil(fontSize * 2.1);
-    boxes.push({
-      kind,
-      text: text.replace(/\s+/g, " ").trim(),
-      lines,
-      x: inner.x,
-      y: cursor,
-      width: kind === "cta" ? Math.min(inner.width, width + Math.ceil(fontSize * 1.6)) : width,
-      height,
-      fontSize,
-    });
+    const boxWidth = kind === "cta" && design.ctaShape !== "block" && design.ctaShape !== "outline"
+      ? Math.min(inner.width, width + Math.ceil(fontSize * 1.6))
+      : kind === "cta" ? Math.min(inner.width, width + Math.ceil(fontSize * 1.1)) : width;
+    const x = align === "center" ? inner.x + (inner.width - boxWidth) / 2 : inner.x;
+    boxes.push({ kind, text: text.replace(/\s+/g, " ").trim(), lines, x, y: cursor, width: boxWidth, height, fontSize, align });
     cursor += height + gapAfter;
   };
 
@@ -411,23 +491,13 @@ function buildBoxes(
 
   if (hasLogo) {
     const logoH = Math.round(clamp(74 * k, 44, 130));
-    boxes.push({
-      kind: "logo",
-      text: "",
-      lines: [],
-      x: inner.x,
-      y: cursor,
-      width: logoH * 3,
-      height: logoH,
-      fontSize: 0,
-    });
+    const boxW = logoH * 3;
+    boxes.push({ kind: "logo", text: "", lines: [], x: align === "center" ? inner.x + (inner.width - boxW) / 2 : inner.x, y: cursor, width: boxW, height: logoH, fontSize: 0, align });
     cursor += logoH + gap(0.8);
   }
-  if (spec.businessName) pushText("businessName", spec.businessName, Math.round(60 * k), Math.round(22 * k), gap(0.6));
+  if (spec.businessName) pushText("businessName", spec.businessName, Math.round((design.serifBrand ? 56 : 60) * k), Math.round(22 * k), gap(0.6));
   if (spec.headline) pushText("headline", spec.headline, Math.round(40 * k), Math.round(18 * k), gap(0.6));
-  for (const extra of spec.extraLines) {
-    pushText("extra", extra, Math.round(28 * k), Math.round(16 * k), gap(0.5));
-  }
+  for (const extra of spec.extraLines) pushText("extra", extra, Math.round(28 * k), Math.round(16 * k), gap(0.5));
   if (spec.cta) pushText("cta", spec.cta, Math.round(32 * k), Math.round(17 * k), gap(0.7));
   if (spec.website) pushText("website", spec.website, Math.round(28 * k), Math.round(16 * k), 0);
 
@@ -451,15 +521,13 @@ export function contrastRatio(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-const PANEL_DARK_HEX = "#070d1a";
-
 /** Deterministic layout assertions: bounds, ordering, contrast, exact text. */
 export function validateStudioLayout(layout: StudioLayout, spec: StudioTextSpec): void {
   const eps = 0.51;
-  const { inner, panel, canvas, boxes } = layout;
+  const { inner, panel, canvas, boxes, design } = layout;
 
   if (panel.x < -eps || panel.y < -eps || panel.x + panel.width > canvas.width + eps || panel.y + panel.height > canvas.height + eps) {
-    throw new StudioCompositionError("layout_invalid", "The text panel exceeds the creative boundaries.");
+    throw new StudioCompositionError("layout_invalid", "The text surface exceeds the creative boundaries.");
   }
   for (const box of boxes) {
     if (box.x < inner.x - eps || box.x + box.width > inner.x + inner.width + eps) {
@@ -481,7 +549,8 @@ export function validateStudioLayout(layout: StudioLayout, spec: StudioTextSpec)
       throw new StudioCompositionError("layout_invalid", "Text blocks overlap each other.");
     }
   }
-  if (contrastRatio(TEXT_LIGHT, PANEL_DARK_HEX) < 4.5 || contrastRatio(CTA_TEXT, CTA_ACCENT) < 4.5) {
+  const ctaPair = design.ctaShape === "outline" ? { fg: design.accentHex, bg: design.bgHex } : { fg: design.ctaTextHex, bg: design.accentHex };
+  if (contrastRatio(design.textHex, design.bgHex) < 4.5 || contrastRatio(ctaPair.fg, ctaPair.bg) < 4.5) {
     throw new StudioCompositionError("layout_invalid", "Text contrast is below the legibility threshold.");
   }
   for (const required of spec.requiredTexts) {
@@ -491,40 +560,28 @@ export function validateStudioLayout(layout: StudioLayout, spec: StudioTextSpec)
   }
 }
 
-export function planStudioOverlay(
-  spec: StudioTextSpec,
-  canvas: { width: number; height: number },
-  hasLogo: boolean,
-): StudioLayout {
-  if (!spec.needsOverlay) {
-    throw new StudioCompositionError("not_requested", "No commercial text overlay was requested.");
-  }
+export function planStudioOverlay(spec: StudioTextSpec, canvas: { width: number; height: number }, hasLogo: boolean, design?: StudioDesignProfile): StudioLayout {
+  if (!spec.needsOverlay) throw new StudioCompositionError("not_requested", "No commercial text overlay was requested.");
+  const prof = design ?? selectStudioDesign({ ctx: null, businessName: spec.businessName });
   let lastReason = "";
   for (let scale = 1.0; scale >= 0.55; scale -= 0.05) {
-    const { panel, inner, boxes } = buildBoxes(spec, canvas.width, canvas.height, scale, hasLogo);
+    const { panel, inner, boxes } = buildBoxes(spec, canvas.width, canvas.height, scale, hasLogo, prof);
     const layout: StudioLayout = {
       canvas: { width: canvas.width, height: canvas.height },
       orientation: detectOrientation(canvas.width, canvas.height),
-      panel,
-      inner,
-      boxes,
-      accent: CTA_ACCENT,
+      panel, inner, boxes, accent: prof.accentHex, design: prof,
     };
     try {
       validateStudioLayout(layout, spec);
       return layout;
     } catch (err) {
       if (!(err instanceof StudioCompositionError)) throw err;
-      // Only layout overflow is retryable by shrinking the type scale.
       const retryable = boxes.some((b) => b.y + b.height > inner.y + inner.height + 0.51) || err.code === "text_too_long";
       if (!retryable) throw err;
       lastReason = err.message;
     }
   }
-  throw new StudioCompositionError(
-    "layout_overflow",
-    lastReason || "The requested commercial text is too long to fit the creative legibly.",
-  );
+  throw new StudioCompositionError("layout_overflow", lastReason || "The requested commercial text is too long to fit the creative legibly.");
 }
 
 // ── SVG rendering ────────────────────────────────────────────────────────────
@@ -533,73 +590,78 @@ function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-export function renderStudioOverlaySvg(
-  layout: StudioLayout,
-  logoPng?: { dataUri: string } | null,
-): string {
-  const { canvas, panel, boxes } = layout;
-  const gradId = "panelGrad";
+export function renderStudioOverlaySvg(layout: StudioLayout, logoPng?: { dataUri: string } | null): string {
+  const { canvas, panel, boxes, design } = layout;
+  const gradId = "surfaceGrad";
   const isRight = panel.region === "right";
-  const x1 = isRight ? "0" : "0";
-  const y1 = isRight ? "0" : "0";
-  const x2 = isRight ? "1" : "0";
-  const y2 = isRight ? "0" : "1";
   const parts: string[] = [];
-  parts.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${canvas.width}" height="${canvas.height}" viewBox="0 0 ${canvas.width} ${canvas.height}">`,
-  );
-  parts.push(
-    `<defs><linearGradient id="${gradId}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}">` +
-      `<stop offset="0" stop-color="#050b16" stop-opacity="0.62"/>` +
-      `<stop offset="0.35" stop-color="#050b16" stop-opacity="0.88"/>` +
-      `<stop offset="1" stop-color="#040913" stop-opacity="0.95"/>` +
-      `</linearGradient></defs>`,
-  );
-  parts.push(
-    `<rect x="${panel.x}" y="${panel.y}" width="${panel.width}" height="${panel.height}" fill="url(#${gradId})"/>`,
-  );
-  // Accent bar along the panel's leading edge.
-  if (isRight) {
+  parts.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${canvas.width}" height="${canvas.height}" viewBox="0 0 ${canvas.width} ${canvas.height}">`);
+
+  // Surface: solid card / soft gradient scrim. Direction depends on the design.
+  if (design.surface === "card") {
     parts.push(
-      `<rect x="${panel.x}" y="${panel.y}" width="6" height="${panel.height}" fill="${layout.accent}"/>`,
+      `<rect x="${panel.x}" y="${panel.y}" width="${panel.width}" height="${panel.height}" rx="${Math.round(design.radius * 0.6)}" fill="${design.bgHex}" fill-opacity="0.97"/>`,
     );
+    // thin brand accent edge
+    if (isRight) {
+      parts.push(`<rect x="${panel.x}" y="${panel.y}" width="${Math.round(design.radius * 0.22)}" height="${panel.height}" rx="${Math.round(design.radius * 0.11)}" fill="${design.accentHex}"/>`);
+    } else {
+      parts.push(`<rect x="${panel.x}" y="${panel.y}" width="${panel.width}" height="${Math.round(design.radius * 0.22)}" rx="${Math.round(design.radius * 0.11)}" fill="${design.accentHex}"/>`);
+    }
   } else {
+    // Gradient scrim: editorial left-anchored on landscape, bottom-up otherwise;
+    // side scrim for corporate surfaces. Uses the palette's own background tint.
+    let x1 = "0", y1 = "0", x2 = "0", y2 = "0";
+    if (design.surface === "editorial") {
+      if (isRight) { x1 = "0"; x2 = "1"; y2 = "0"; } else { y1 = "0"; y2 = "1"; x2 = "0"; }
+    } else if (isRight) { x1 = "0"; x2 = "1"; y2 = "0"; } else { y1 = "0"; y2 = "1"; }
     parts.push(
-      `<rect x="${panel.x}" y="${panel.y}" width="${panel.width}" height="6" fill="${layout.accent}"/>`,
+      `<defs><linearGradient id="${gradId}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}">` +
+        `<stop offset="0" stop-color="${design.bgHex}" stop-opacity="0.0"/>` +
+        `<stop offset="0.32" stop-color="${design.bgHex}" stop-opacity="0.72"/>` +
+        `<stop offset="1" stop-color="${design.bgHex}" stop-opacity="0.94"/>` +
+        `</linearGradient></defs>`,
     );
+    parts.push(`<rect x="${panel.x}" y="${panel.y}" width="${panel.width}" height="${panel.height}" fill="url(#${gradId})"/>`);
+    // Accent rule: editorial uses a short rule above the brand; corporate keeps an edge bar.
+    if (design.surface === "scrim-side") {
+      if (isRight) parts.push(`<rect x="${panel.x}" y="${panel.y}" width="6" height="${panel.height}" fill="${design.accentHex}"/>`);
+      else parts.push(`<rect x="${panel.x}" y="${panel.y}" width="${panel.width}" height="6" fill="${design.accentHex}"/>`);
+    }
   }
 
   for (const box of boxes) {
     if (box.kind === "logo") {
       if (logoPng) {
-        const w = box.width;
-        parts.push(
-          `<image x="${box.x}" y="${box.y}" width="${w}" height="${box.height}" preserveAspectRatio="xMinYMid meet" href="${logoPng.dataUri}"/>`,
-        );
+        parts.push(`<image x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" preserveAspectRatio="xMinYMid meet" href="${logoPng.dataUri}"/>`);
       }
       continue;
     }
+    const font = box.kind === "businessName" || box.kind === "headline" ? design.brandFont : design.bodyFont;
+    const weight = design.serifBrand && (box.kind === "businessName" || box.kind === "headline") ? "normal" : "bold";
+    const ls = box.kind === "businessName" ? design.letterSpacingBrand : 0;
     if (box.kind === "cta") {
-      const rx = Math.round(box.height / 2);
-      parts.push(
-        `<rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="${rx}" ry="${rx}" fill="${layout.accent}"/>`,
-      );
+      const r = design.ctaShape === "pill" ? Math.round(box.height / 2) : design.ctaShape === "block" ? Math.round(design.radius * 0.4) : Math.round(design.radius * 0.7);
+      if (design.ctaShape === "outline") {
+        parts.push(`<rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="${r}" ry="${r}" fill="${design.bgHex}" fill-opacity="0.35" stroke="${design.accentHex}" stroke-width="${Math.max(2, Math.round(box.fontSize * 0.09))}"/>`);
+      } else {
+        parts.push(`<rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="${r}" ry="${r}" fill="${design.accentHex}"/>`);
+      }
       const textW = estimateTextWidth(box.text, box.fontSize);
-      const tx = box.x + (box.width - textW) / 2;
+      const tx = box.align === "center" ? box.x + (box.width - textW) / 2 : box.x + box.fontSize * 0.75;
       const ty = box.y + box.height / 2 + box.fontSize * 0.36;
-      parts.push(
-        `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" font-family="${FONT_FAMILY}" font-weight="bold" font-size="${box.fontSize}" fill="${CTA_TEXT}">${esc(box.text)}</text>`,
-      );
+      const ctaFill = design.ctaShape === "outline" ? design.accentHex : design.ctaTextHex;
+      parts.push(`<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" font-family="${design.bodyFont}" font-weight="bold" font-size="${box.fontSize}" fill="${ctaFill}" letter-spacing="${design.letterSpacingBrand > 1 ? 1 : 0}">${esc(box.text)}</text>`);
       continue;
     }
     const lineHeight = Math.ceil(box.fontSize * 1.16);
     box.lines.forEach((line, i) => {
       const baseline = box.y + i * lineHeight + box.fontSize * 0.86;
-      const weight = box.kind === "businessName" ? "bold" : box.kind === "headline" ? "bold" : "bold";
-      const fill = box.kind === "website" ? "#eaf6ff" : TEXT_LIGHT;
-      parts.push(
-        `<text x="${box.x}" y="${baseline.toFixed(1)}" font-family="${FONT_FAMILY}" font-weight="${weight}" font-size="${box.fontSize}" fill="${fill}">${esc(line)}</text>`,
-      );
+      const lineW = estimateTextWidth(line, box.fontSize, ls);
+      const x = box.align === "center" ? box.x + (box.width - lineW) / 2 : box.x;
+      const fill = box.kind === "website" ? design.accentHex : design.textHex;
+      const size = box.kind === "website" ? box.fontSize : box.fontSize;
+      parts.push(`<text x="${x.toFixed(1)}" y="${baseline.toFixed(1)}" font-family="${font}" font-weight="${weight}" font-size="${size}" fill="${fill}" letter-spacing="${ls}">${esc(line)}</text>`);
     });
   }
   parts.push("</svg>");
@@ -652,6 +714,11 @@ export interface ComposeStudioParams {
   background: Buffer;
   spec: StudioTextSpec;
   expected?: { width: number; height: number };
+  /** Adaptive design inputs (business intelligence + brief). */
+  ctx?: StudioBusinessContext | null;
+  prompt?: string;
+  style?: string;
+  language?: string;
 }
 
 /**
@@ -678,7 +745,14 @@ export async function composeStudioCreative(params: ComposeStudioParams): Promis
   }
 
   const hasLogo = Boolean(spec.logoRequested && spec.logoUrl);
-  const layout = planStudioOverlay(spec, { width, height }, hasLogo);
+  const design = selectStudioDesign({
+    ctx: params.ctx ?? null,
+    prompt: params.prompt,
+    style: params.style,
+    businessName: spec.businessName,
+    language: params.language,
+  });
+  const layout = planStudioOverlay(spec, { width, height }, hasLogo, design);
 
   let logoDataUri: string | null = null;
   if (hasLogo && spec.logoUrl) {

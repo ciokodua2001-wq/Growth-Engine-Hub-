@@ -211,6 +211,27 @@ router.patch("/projects/:id", async (req, res): Promise<void> => {
   res.json(project);
 });
 
+/** Persist the project-wide output language (validated; "" or "en" resets to the English default). */
+router.patch("/projects/:id/output-language", async (req, res): Promise<void> => {
+  const projectId = parseInt(req.params.id as string, 10);
+  if (Number.isNaN(projectId)) { res.status(400).json({ error: "Invalid project id" }); return; }
+  const { normalizeOutputLanguage } = await import("../lib/outputLanguage.js");
+  const raw = (req.body as { outputLanguage?: unknown })?.outputLanguage;
+  if (typeof raw !== "string") { res.status(400).json({ error: "outputLanguage must be a string" }); return; }
+  const normalized = normalizeOutputLanguage(raw);
+  if (normalized === undefined) {
+    res.status(400).json({ error: "Unsupported output language", supported: ["", "en", "es-MX", "de-DE", "fr-FR", "pt-BR"] });
+    return;
+  }
+  const [project] = await db
+    .update(projectsTable)
+    .set({ outputLanguage: normalized === "en" ? null : normalized })
+    .where(and(eq(projectsTable.id, projectId), eq(projectsTable.ownerId, req.project!.ownerId!)))
+    .returning();
+  if (!project) { res.status(404).json({ error: "Project not found" }); return; }
+  res.json({ projectId, outputLanguage: normalized });
+});
+
 router.delete("/projects/:id", async (req, res): Promise<void> => {
   const params = DeleteProjectParams.safeParse(req.params);
   if (!params.success) {

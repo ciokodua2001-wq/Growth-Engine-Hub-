@@ -1,4 +1,5 @@
 import { deductPlatformCredits } from "./platformCredits.js";
+import { appendOutputLanguage, resolveEffectiveOutputLanguage } from "./outputLanguage.js";
 import { reserveTrialTextSpend, reconcileTrialTextSpend, releaseTrialTextSpend, getTrialTextSpend, sizeTrialMaxTokens } from "./trialBudget.js";
 import { buildTrialOperationKey, contentHashOf, conservativeInputTokenBound } from "./operationKey.js";
 import { getGenerationContext } from "./generationContext.js";
@@ -162,10 +163,16 @@ export async function runTextModel<T>(params: {
   // prompt with native copywriting directives before the request is sent.
   // injectCulturalNuance() is a no-op when profile is null, so English calls
   // are completely unaffected in both behaviour and token cost.
-  const localeProfile = params.locale ? getLocaleProfile(params.locale) : null;
-  const enrichedSystem = injectCulturalNuance(params.system, localeProfile, params.locale);
-
   const als = getGenerationContext();
+  // Project-wide output language: explicit per-request locale wins, otherwise
+  // the persistent project preference (see routes/projects PATCH output-language).
+  const effectiveOutputLanguage = await resolveEffectiveOutputLanguage(params.locale);
+  const localeProfile = params.locale ? getLocaleProfile(params.locale) : null;
+  const enrichedSystem = appendOutputLanguage(
+    injectCulturalNuance(params.system, localeProfile, params.locale),
+    effectiveOutputLanguage,
+  );
+
   const purpose = params.purpose ?? als?.purpose ?? "customer";
   const userId = params.userId ?? als?.userId ?? null;
   const plan = params.plan ?? als?.plan ?? null;

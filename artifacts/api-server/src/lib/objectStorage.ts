@@ -141,6 +141,19 @@ export const objectStorageClient = {
     return {
       file(objectName: string) {
         return {
+          async download(): Promise<[Buffer]> {
+            try {
+              const out = await getS3Client().send(
+                new GetObjectCommand({ Bucket: bucketName, Key: objectName }),
+              );
+              const bytes = await out.Body?.transformToByteArray();
+              if (!bytes) throw new Error("empty object body");
+              return [Buffer.from(bytes)];
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              throw new Error(`Object storage download failed: ${message}`);
+            }
+          },
           async save(
             buffer: Buffer,
             opts?: { metadata?: { contentType?: string } },
