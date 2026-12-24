@@ -52,6 +52,9 @@ echo "version: $DEPLOYED"
 echo "health:  $HEALTH"
 echo "$DEPLOYED" | grep -q "\"commit\":\"$SHA\"" || { echo "FAIL: deployed SHA does not match $SHA" >&2; exit 4; }
 echo "$HEALTH" | grep -q '"status":"ok"' || { echo "FAIL: health not ok" >&2; exit 5; }
+READY=$(ssh -o StrictHostKeyChecking=no -i "$KEY" "$HOST" "curl -s -m 10 http://127.0.0.1:4001/api/readyz")
+echo "readyz:  $READY"
+echo "$READY" | grep -q '"status":"ready"' || { echo "FAIL: runtime provider configuration incomplete (see /api/readyz)" >&2; exit 6; }
 git ls-remote origin -h "refs/heads/$(git rev-parse --abbrev-ref HEAD)" | grep -q "$(git rev-parse HEAD)" \
   || echo "WARN: local HEAD not yet pushed to origin"
 echo "OK: $SHA deployed and verified"

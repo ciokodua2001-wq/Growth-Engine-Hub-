@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { HealthCheckResponse } from "@workspace/api-zod";
 import { checkEncryptionKey } from "../lib/tokenCrypto.js";
+import { checkRuntimeReadiness } from "../lib/runtimeReadiness.js";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +19,19 @@ router.get("/healthz", (_req, res) => {
   }
   const data = HealthCheckResponse.parse({ status: "ok" });
   res.json(data);
+});
+
+/**
+ * Readiness = every mandatory runtime provider dependency is configured.
+ * Used by scripts/deploy-dev.sh as a hard deploy gate and by monitoring.
+ * Reports configuration NAMES only (never credential values).
+ */
+router.get("/readyz", (_req, res) => {
+  const result = checkRuntimeReadiness();
+  res.status(result.ok ? 200 : 503).json({
+    status: result.ok ? "ready" : "not_ready",
+    checks: result.checks,
+  });
 });
 
 router.get("/version", (_req, res) => {

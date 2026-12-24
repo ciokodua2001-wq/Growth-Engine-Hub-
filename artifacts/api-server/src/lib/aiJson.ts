@@ -4,6 +4,7 @@ import { buildTrialOperationKey, contentHashOf, conservativeInputTokenBound } fr
 import { getGenerationContext } from "./generationContext.js";
 import { getLocaleProfile, injectCulturalNuance } from "./localization.js";
 import { callGeminiRaw, callQwenRaw, callWavespeedRaw, isProviderOutageError, type RawTextCall } from "./textProviders.js";
+import { AiServiceUnavailableError, toCustomerFacingAiError } from "./aiCustomerError.js";
 import {
   checkTextProviderReadiness,
   describeTextProviderChain,
@@ -174,7 +175,11 @@ export async function runTextModel<T>(params: {
   if (purpose === "internal") {
     chain = params.provider ? [params.provider] : getTextProviderChain();
   } else if (!userId || plan == null || plan === "") {
-    throw new Error("Account entitlement could not be resolved for text generation.");
+    throw new AiServiceUnavailableError("Account entitlement could not be resolved for text generation.", {
+      label: params.label,
+      plan,
+      userId,
+    });
   } else if (plan === "trial") {
     // Explicit provider overrides cannot circumvent trial restrictions.
     chain = [getTrialTextProvider()];
@@ -195,10 +200,17 @@ export async function runTextModel<T>(params: {
   let trialReservedUsd = 0;
   let trialOperationKey = params.operationKey ?? "";
   if (isTrial) {
-    if (!userId) throw new Error("Trial text generation requires an authenticated account.");
+    if (!userId) {
+      throw new AiServiceUnavailableError("Trial text generation requires an authenticated account.", {
+        label: params.label,
+      });
+    }
     const wsRates = getWavespeedCostRates();
     if (wsRates.costPerInputToken <= 0 || wsRates.costPerOutputToken <= 0) {
-      throw new Error("WaveSpeed pricing is not configured - billable trial execution is blocked.");
+      throw new AiServiceUnavailableError(
+        "WaveSpeed pricing is not configured - billable trial execution is blocked.",
+        { label: params.label, userId, provider: "wavespeed" },
+      );
     }
     // $0.09 target is operational (size unspecified maxTokens toward remaining
     // budget) — never shrink below the structured-JSON floor, never shrink an
@@ -269,7 +281,9 @@ export async function runTextModel<T>(params: {
         console.error("[trial-budget] post-failure accounting failed", finErr);
       }
     }
-    throw err;
+    // Internal provider names / pricing / guard details stay in the logs
+    // (AiServiceUnavailableError logs them); customers get the generic message.
+    throw toCustomerFacingAiError(err, { label: params.label, plan, userId });
   }
 }
 

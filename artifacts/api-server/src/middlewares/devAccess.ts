@@ -18,6 +18,7 @@ const DEV_ACCESS_ALLOWLIST = new Set([
   "/auth/provision",
   "/auth/me",
   "/healthz",
+  "/readyz",
   "/version",
   "/support/tickets",
   "/stripe/products",

@@ -1,5 +1,6 @@
 import app from "./app.js";
 import { logger } from "./lib/logger.js";
+import { logRuntimeReadiness } from "./lib/runtimeReadiness.js";
 import { runMigrations } from "stripe-replit-sync";
 import { getStripeSync } from "./stripeClient.js";
 import { startArchivalJob } from "./lib/archivalJob.js";
@@ -442,6 +443,7 @@ app.listen(port, (err) => {
     process.exit(1);
   }
   logger.info({ port }, "Server listening");
+  logRuntimeReadiness("startup");
   startArchivalJob();
   startStuckPublishRecovery();
   startScheduledPublisher();
