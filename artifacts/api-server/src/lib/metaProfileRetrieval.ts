@@ -205,8 +205,8 @@ export async function retrieveMetaSourcesForProject(projectId: number): Promise<
   const now = new Date();
 
   // Facebook Page
-  const fb = await fetchFacebookPageProfile(token, connection.pageId);
-  if (fb.ok) {
+  const fb = connection.facebookEnabled === false ? null : await fetchFacebookPageProfile(token, connection.pageId);
+  if (fb?.ok) {
     const fbPosts = await fetchFacebookRecentPosts(token, connection.pageId);
     const posts = fbPosts.ok ? fbPosts.data : [];
     const { text, retrieved } = formatFacebookSource(fb.data, posts);

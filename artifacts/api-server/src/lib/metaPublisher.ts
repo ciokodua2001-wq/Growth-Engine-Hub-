@@ -37,8 +37,8 @@ export async function publishPostToMeta(
   try {
     if (platform === "facebook") {
       const url = imageUrl
-        ? `https://graph.facebook.com/v20.0/${pageId}/photos`
-        : `https://graph.facebook.com/v20.0/${pageId}/feed`;
+        ? `https://graph.facebook.com/v24.0/${pageId}/photos`
+        : `https://graph.facebook.com/v24.0/${pageId}/feed`;
       const fbRes = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -54,7 +54,7 @@ export async function publishPostToMeta(
         return { ok: false, rollback: true, message: "Instagram requires an image for publishing. Add an image to this post and try again." };
       }
 
-      const containerUrl = `https://graph.facebook.com/v20.0/${igAccountId}/media`;
+      const containerUrl = `https://graph.facebook.com/v24.0/${igAccountId}/media`;
       const containerRes = await fetch(containerUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -63,7 +63,7 @@ export async function publishPostToMeta(
       const containerBody: unknown = await containerRes.json();
       const containerId = parseMetaApiResponse("Instagram container creation", containerBody);
 
-      const publishUrl = `https://graph.facebook.com/v20.0/${igAccountId}/media_publish`;
+      const publishUrl = `https://graph.facebook.com/v24.0/${igAccountId}/media_publish`;
       const publishRes = await fetch(publishUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

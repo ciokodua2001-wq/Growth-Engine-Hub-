@@ -7,7 +7,6 @@ import {
   useGetContentCalendar,
   useGetProject,
   useGetMetaConnection,
-  useDisconnectMeta,
   usePublishSocialPost,
   useGetMetaPages,
   useSelectMetaPage,
@@ -668,11 +667,6 @@ function PagePickerModal({ token, projectId, currentPageId, onSuccess, onCancel,
 
   const handleSelect = () => {
     if (!selectedId) return;
-    if (selectedId === currentPageId) {
-      onCancel();
-      onAlreadyConnected();
-      return;
-    }
     selectPage.mutate(
       { data: { token, pageId: selectedId } },
       {
@@ -719,7 +713,7 @@ function PagePickerModal({ token, projectId, currentPageId, onSuccess, onCancel,
                 <span>This selection session has expired. Please reconnect your Facebook account to choose a Page.</span>
               </div>
               <a
-                href={`/api/auth/meta/start?projectId=${projectId}`}
+                target="_blank" rel="noopener" href={`/api/auth/meta/start?projectId=${projectId}`}
                 className="flex items-center justify-center gap-2 w-full px-4 py-2.5 rounded-xl text-sm font-bold bg-blue-600 hover:bg-blue-500 text-white transition-colors"
               >
                 <Facebook className="h-4 w-4" />
@@ -821,14 +815,16 @@ export default function ProjectSocial() {
   const { data: project } = useGetProject(projectId, { query: { queryKey: getGetProjectQueryKey(projectId), enabled: !!projectId } });
   const { data: posts, isLoading } = useListSocialPosts(projectId, { query: { queryKey: getListSocialPostsQueryKey(projectId), enabled: !!projectId } });
   const { data: calendar } = useGetContentCalendar(projectId, { query: { queryKey: getGetContentCalendarQueryKey(projectId), enabled: !!projectId && view === "calendar" } });
-  const { data: metaConn, isLoading: metaLoading } = useGetMetaConnection(projectId, { query: { queryKey: getGetMetaConnectionQueryKey(projectId), enabled: !!projectId } });
+  const { data: metaConn, isLoading: metaLoading, isError: metaError, refetch: refreshMeta } = useGetMetaConnection(projectId, { query: { queryKey: getGetMetaConnectionQueryKey(projectId), enabled: !!projectId } });
   const { handles, save: saveHandles } = useSocialHandles(projectId);
-  const disconnectMeta = useDisconnectMeta();
+  const [disconnecting, setDisconnecting] = useState(false);
   const generatePosts = useGenerateSocialPosts();
   const updateSocialPost = useUpdateSocialPost();
   const queryClient = useQueryClient();
 
-  const isConnected = metaConn?.connected === true;
+  const info = metaConn as (typeof metaConn & { facebookConnected?: boolean; instagramName?: string; facebookInvalid?: boolean; instagramInvalid?: boolean }) | undefined;
+  const isConnected = !metaError && metaConn?.connected === true;
+  const hasFacebook = isConnected && !!info?.facebookConnected;
   const hasInstagram = isConnected && !!metaConn?.instagramAccountId;
   const { data: currentUserData } = useCurrentUser();
   const isOwnerUser = currentUserData?.isOwner ?? false;
@@ -954,25 +950,63 @@ export default function ProjectSocial() {
     });
   };
 
-  const handleDisconnect = () => {
-    disconnectMeta.mutate(
-      { id: projectId },
-      {
-        onSuccess: () => {
-          queryClient.invalidateQueries({ queryKey: getGetMetaConnectionQueryKey(projectId) });
-          showToast("success", "Meta account disconnected.");
-        },
-        onError: () => showToast("error", "Failed to disconnect. Try again."),
-      }
-    );
+  const channelName = `growthforge:meta:${projectId}`;
+  const result = new URLSearchParams(search).get("meta_result");
+  const [notice, setNotice] = useState("");
+  const [waiting, setWaiting] = useState(false);
+  const finishMeta = (status: string) => {
+    if ("BroadcastChannel" in window) {
+      const channel = new BroadcastChannel(channelName);
+      channel.postMessage(status);
+      channel.close();
+    }
+    window.close();
+  };
+  useEffect(() => {
+    const receive = (status: string) => {
+      setWaiting(false);
+      setNotice(status === "connected" ? "Authorization returned. Check your account status below." :
+        status === "cancelled" ? "Authorization cancelled. You can reconnect at any time." :
+        status === "no_pages" ? "No managed Facebook Pages were returned. Check Page access and retry." :
+        "Could not connect. Choose the same Facebook Page for both platforms and check that a professional Instagram account is linked.");
+      void refreshMeta();
+    };
+    if (result) { receive(result); finishMeta(result); return; }
+    const channel = "BroadcastChannel" in window ? new BroadcastChannel(channelName) : null;
+    if (channel) channel.onmessage = e => receive(e.data);
+    const focus = () => { if (waiting) void refreshMeta(); };
+    window.addEventListener("focus", focus);
+    return () => { channel?.close(); window.removeEventListener("focus", focus); };
+  }, [channelName, result, waiting, refreshMeta]);
+
+  const connect = (platform: string) => {
+    const popup = window.open("about:blank", "_blank", "popup,width=660,height=780");
+    if (!popup) { setNotice("Your browser blocked the login window. Allow popups here and select Connect again."); return; }
+    popup.opener = null;
+    popup.location.replace(`/api/auth/meta/start?projectId=${projectId}&platform=${platform}`);
+    setWaiting(true);
+    setNotice("Complete authorization in the Meta window. If you closed it, select Connect again.");
+  };
+  const handleDisconnect = async (platform: string) => {
+    setDisconnecting(true);
+    try {
+      const response = await fetch(`/api/projects/${projectId}/meta-connection?platform=${platform}`, { method: "DELETE" });
+      if (!response.ok) throw new Error();
+      await refreshMeta();
+      setNotice("Disconnected from GrowthForge.");
+    } catch { setNotice("Disconnect failed. Retry or refresh to check the connection."); }
+    finally { setDisconnecting(false); }
   };
 
   const handlePagePickerSuccess = (pageName: string) => {
     setPagePickerToken(null);
+    setNotice("Authorization completed. Return to your original GrowthForge tab.");
+    finishMeta("connected");
     showToast("success", `Connected to "${pageName}" successfully!`);
   };
 
   const handlePagePickerCancel = () => {
+    finishMeta("cancelled");
     setPagePickerToken(null);
   };
 
@@ -1024,58 +1058,24 @@ export default function ProjectSocial() {
       {/* Social Handles panel */}
       <SocialHandlesPanel handles={handles} save={saveHandles} />
 
-      {/* Meta connection banner */}
-      {!metaLoading && (
-        <div className={`mb-6 rounded-xl border p-4 flex items-center gap-4 ${isConnected ? "bg-blue-600/10 border-blue-500/20" : "bg-secondary/50 border-border"}`}>
-          <div className="flex items-center gap-2 text-sm flex-1">
-            {isConnected ? (
-              <>
-                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                <span className="font-medium text-foreground">{metaConn.pageName}</span>
-                <span className="text-muted-foreground text-xs">connected</span>
-                {hasInstagram && (
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-pink-500/15 text-pink-400 border border-pink-500/20">+ Instagram</span>
-                )}
-              </>
-            ) : (
-              <>
-                <Facebook className="h-4 w-4 text-blue-400 shrink-0" />
-                <span className="text-muted-foreground">Connect Facebook &amp; Instagram to publish posts directly</span>
-              </>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            {isConnected ? (
-              <>
-                <a
-                  href={`/api/auth/meta/start?projectId=${projectId}`}
-                  title="Switch to a different Facebook Page"
-                  className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-blue-300 border border-border hover:border-blue-500/30 px-3 py-1.5 rounded-lg transition-colors"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                  Switch Page
-                </a>
-                <button
-                  onClick={handleDisconnect}
-                  disabled={disconnectMeta.isPending}
-                  className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-red-400 border border-border hover:border-red-400/30 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
-                >
-                  {disconnectMeta.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Link2Off className="h-3 w-3" />}
-                  Disconnect
-                </button>
-              </>
-            ) : (
-              <a
-                href={`/api/auth/meta/start?projectId=${projectId}`}
-                className="flex items-center gap-1.5 text-xs font-bold bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 px-3 py-1.5 rounded-lg transition-colors"
-              >
-                <Link2 className="h-3 w-3" />
-                Connect Facebook / Instagram
-              </a>
-            )}
-          </div>
-        </div>
-      )}
+      <section aria-label="Social connections" className="mb-6 rounded-xl border bg-secondary/50 p-4 space-y-3">
+        {notice && <p role="status" className="text-sm text-muted-foreground">{notice} {result && "You can close this window and return to GrowthForge."}</p>}
+        {metaError && <button onClick={() => void refreshMeta()} className="text-sm text-amber-300">Could not verify Meta access. Retry</button>}
+        {(["facebook", "instagram"] as const).map(platform => {
+          const fb = platform === "facebook";
+          const Icon = fb ? Facebook : Instagram;
+          const enabled = fb ? hasFacebook : hasInstagram;
+          const invalid = fb ? info?.facebookInvalid : info?.instagramInvalid;
+          const name = fb ? metaConn?.pageName : info?.instagramName ? `@${info.instagramName}` : metaConn?.instagramAccountId;
+          return <div key={platform} className="flex flex-wrap items-center gap-3 text-sm">
+            <Icon className={fb ? "h-5 w-5 text-blue-400" : "h-5 w-5 text-pink-400"} />
+            <span className="font-medium capitalize">{platform === "facebook" ? "Facebook" : "Instagram"}</span>
+            <span className="flex-1 text-muted-foreground">{metaLoading ? "Checking…" : metaError ? "Unknown" : enabled ? `Connected · ${name}` : invalid ? "Not Connected · Reauthorize" : "Not Connected"}</span>
+            {!metaLoading && <button onClick={() => connect(platform)} className="text-xs text-blue-300 border border-blue-500/30 px-3 py-1.5 rounded-lg">{enabled || invalid || metaError ? "Reconnect" : "Connect"}</button>}
+            {(enabled || invalid) && <button disabled={disconnecting} onClick={() => void handleDisconnect(platform)} className="text-xs text-muted-foreground hover:text-red-400 border border-border px-3 py-1.5 rounded-lg">Disconnect</button>}
+          </div>;
+        })}
+      </section>
 
       <div className="flex gap-1 mb-6 bg-secondary rounded-xl p-1 w-fit">
         {([["posts", "Posts"], ["calendar", "Calendar"]] as const).map(([v, label]) => (
@@ -1192,7 +1192,7 @@ export default function ProjectSocial() {
                     status={post.status}
                     publishedAt={post.publishedAt ?? null}
                     externalPostId={post.externalPostId}
-                    hasMetaConnection={isConnected}
+                    hasMetaConnection={post.platform === "instagram" ? hasInstagram : hasFacebook}
                     hasInstagram={hasInstagram}
                     hasImage={!!post.imageUrl}
                     onPublished={(p) => showToast("success", `Published to ${p} successfully!`)}
@@ -1218,7 +1218,7 @@ export default function ProjectSocial() {
                     post={post}
                     projectId={projectId}
                     isAutoFetching={autoFetchingIds.has(post.id)}
-                    hasMetaConnection={isConnected}
+                    hasMetaConnection={post.platform === "instagram" ? hasInstagram : hasFacebook}
                     onError={(msg) => showToast("error", msg)}
                   />
                 </motion.div>

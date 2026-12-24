@@ -2,9 +2,9 @@ import { Router, type IRouter } from "express";
 import { getAuth } from "../lib/supabaseAuth.js";
 import { db } from "@workspace/db";
 import { metaConnectionsTable, metaPageSessionsTable } from "@workspace/db";
-import { eq, lt, and } from "drizzle-orm";
+import { eq, lt, and, gt, or, isNull } from "drizzle-orm";
 import crypto from "node:crypto";
-import { requireUserId, loadOwnedProject } from "../lib/authz.js";
+import { requireUserId, loadOwnedProject, requireActiveSubscription } from "../lib/authz.js";
 import { encryptToken, decryptToken, signState, verifyState } from "../lib/tokenCrypto.js";
 import { oauthRedirectUri } from "../lib/appOrigin.js";
 
@@ -28,6 +28,7 @@ interface PendingPage {
   id: string;
   name: string;
   access_token: string;
+  platform?: "facebook" | "instagram";
 }
 
 /**
@@ -78,7 +79,7 @@ async function loadPendingSession(
     .where(eq(metaPageSessionsTable.token, token))
     .limit(1);
 
-  if (!row) return null;
+  if (!row || !/^[a-f0-9]{48}$/.test(token)) return null;
 
   // Expired — clean up and reject
   if (row.expiresAt < new Date()) {
@@ -106,7 +107,7 @@ async function loadPendingSession(
  * redirecting. The projectId and userId are encoded in a HMAC-signed state
  * param so the callback can verify ownership without trusting client input.
  */
-router.get("/auth/meta/start", async (req, res): Promise<void> => {
+router.get("/auth/meta/start", requireActiveSubscription, async (req, res): Promise<void> => {
   const userId = requireUserId(req, res);
   if (!userId) return;
 
@@ -123,15 +124,20 @@ router.get("/auth/meta/start", async (req, res): Promise<void> => {
     return;
   }
 
-  if (!META_APP_ID) {
+  if (!META_APP_ID || !META_APP_SECRET) {
     res.status(503).json({ error: "Meta app not configured" });
     return;
   }
 
-  const payload = JSON.stringify({ projectId, userId, exp: Date.now() + 10 * 60 * 1000 });
+  const platform = req.query.platform === "instagram" ? "instagram" : "facebook";
+  const nonce = "oauth:" + crypto.randomBytes(24).toString("hex");
+  const exp = Date.now() + 10 * 60 * 1000;
+  await db.delete(metaPageSessionsTable).where(lt(metaPageSessionsTable.expiresAt, new Date()));
+  await db.insert(metaPageSessionsTable).values({ token: nonce, userId, projectId, expiresAt: new Date(exp), pagesEncrypted: encryptToken("[]") });
+  const payload = JSON.stringify({ projectId, userId, exp, nonce, platform });
   const state = signState(Buffer.from(payload).toString("base64url"));
 
-  const url = new URL("https://www.facebook.com/v20.0/dialog/oauth");
+  const url = new URL("https://www.facebook.com/v24.0/dialog/oauth");
   url.searchParams.set("client_id", META_APP_ID);
   url.searchParams.set("redirect_uri", oauthRedirectUri(req, "/api/auth/meta/callback", "META_REDIRECT_URI"));
   url.searchParams.set("scope", SCOPES);
@@ -155,17 +161,10 @@ router.get("/auth/meta/start", async (req, res): Promise<void> => {
 router.get("/auth/meta/callback", async (req, res): Promise<void> => {
   const { code, state, error: oauthError } = req.query as Record<string, string>;
 
-  if (oauthError) {
-    req.log.warn({ oauthError }, "Meta OAuth denied by user");
-    res.redirect("/dashboard?meta_error=denied");
-    return;
-  }
-
-  if (!code || !state) {
-    res.redirect("/dashboard?meta_error=missing_params");
-    return;
-  }
-
+  res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+  if (typeof state !== "string") { res.status(400).send("Invalid authorization. Close this window and reconnect."); return; }
+  let platform: "facebook" | "instagram";
+  let nonce: string;
   let projectId: number;
   let stateUserId: string;
   try {
@@ -174,7 +173,9 @@ router.get("/auth/meta/callback", async (req, res): Promise<void> => {
     projectId = parseInt(decoded.projectId, 10);
     stateUserId = decoded.userId as string;
     if (isNaN(projectId) || !stateUserId) throw new Error("invalid state fields");
-    if (decoded.exp < Date.now()) throw new Error("state expired");
+    nonce = decoded.nonce;
+    platform = decoded.platform;
+    if (!nonce?.startsWith("oauth:") || !["facebook", "instagram"].includes(platform) || !Number.isFinite(decoded.exp) || decoded.exp < Date.now()) throw new Error("state expired");
   } catch (err) {
     req.log.warn({ err }, "Meta OAuth state invalid");
     res.redirect("/dashboard?meta_error=invalid_state");
@@ -196,8 +197,15 @@ router.get("/auth/meta/callback", async (req, res): Promise<void> => {
   }
 
   try {
+    const [used] = await db.delete(metaPageSessionsTable).where(and(
+      eq(metaPageSessionsTable.token, nonce), eq(metaPageSessionsTable.userId, callbackUserId),
+      eq(metaPageSessionsTable.projectId, projectId), gt(metaPageSessionsTable.expiresAt, new Date())
+    )).returning({ token: metaPageSessionsTable.token });
+    if (!used || oauthError || typeof code !== "string" || !code) {
+      res.redirect(`/projects/${projectId}/social?meta_result=${oauthError ? "cancelled" : "failed"}`); return;
+    }
     // Exchange code for short-lived user access token
-    const tokenUrl = new URL("https://graph.facebook.com/v20.0/oauth/access_token");
+    const tokenUrl = new URL("https://graph.facebook.com/v24.0/oauth/access_token");
     tokenUrl.searchParams.set("client_id", META_APP_ID);
     tokenUrl.searchParams.set("client_secret", META_APP_SECRET);
     tokenUrl.searchParams.set("redirect_uri", oauthRedirectUri(req, "/api/auth/meta/callback", "META_REDIRECT_URI"));
@@ -207,15 +215,15 @@ router.get("/auth/meta/callback", async (req, res): Promise<void> => {
     const tokenData = await tokenRes.json() as { access_token?: string; error?: { message: string } };
 
     if (!tokenData.access_token) {
-      req.log.error({ tokenData }, "Meta token exchange failed");
-      res.redirect("/dashboard?meta_error=token_exchange");
+      req.log.error({ projectId }, "Meta token exchange failed");
+      res.redirect(`/projects/${projectId}/social?meta_result=failed`);
       return;
     }
 
     const userToken = tokenData.access_token;
 
     // Exchange for long-lived user access token (60 days)
-    const llUrl = new URL("https://graph.facebook.com/v20.0/oauth/access_token");
+    const llUrl = new URL("https://graph.facebook.com/v24.0/oauth/access_token");
     llUrl.searchParams.set("grant_type", "fb_exchange_token");
     llUrl.searchParams.set("client_id", META_APP_ID);
     llUrl.searchParams.set("client_secret", META_APP_SECRET);
@@ -223,10 +231,11 @@ router.get("/auth/meta/callback", async (req, res): Promise<void> => {
 
     const llRes = await fetch(llUrl.toString());
     const llData = await llRes.json() as { access_token?: string };
-    const longLivedToken = llData.access_token ?? userToken;
+    if (!llData.access_token) throw new Error("Long-lived exchange failed");
+    const longLivedToken = llData.access_token;
 
     // Get Pages (id, name, and their never-expiring Page access tokens)
-    const pagesUrl = new URL("https://graph.facebook.com/v20.0/me/accounts");
+    const pagesUrl = new URL("https://graph.facebook.com/v24.0/me/accounts");
     pagesUrl.searchParams.set("access_token", longLivedToken);
     pagesUrl.searchParams.set("fields", "id,name,access_token");
 
@@ -235,10 +244,10 @@ router.get("/auth/meta/callback", async (req, res): Promise<void> => {
       data?: Array<{ id: string; name: string; access_token: string }>;
     };
 
-    const pages = pagesData.data ?? [];
+    const pages = (pagesData.data ?? []).filter(p => p.access_token && p.id).map(p => ({ ...p, platform }));
     if (pages.length === 0) {
       req.log.warn({ projectId }, "No Facebook Pages found for user");
-      res.redirect("/dashboard?meta_error=no_pages");
+      res.redirect(`/projects/${projectId}/social?meta_result=no_pages`);
       return;
     }
 
@@ -246,7 +255,7 @@ router.get("/auth/meta/callback", async (req, res): Promise<void> => {
     if (pages.length === 1) {
       await connectPage(projectId, pages[0]);
       req.log.info({ projectId, pageId: pages[0].id }, "Meta account connected (single page)");
-      res.redirect(`/dashboard?meta_connected=1&projectId=${projectId}`);
+      res.redirect(`/projects/${projectId}/social?meta_result=connected`);
       return;
     }
 
@@ -255,8 +264,8 @@ router.get("/auth/meta/callback", async (req, res): Promise<void> => {
     req.log.info({ projectId, pageCount: pages.length }, "Multiple Meta pages — showing picker");
     res.redirect(`/projects/${projectId}/social?meta_pages=${token}`);
   } catch (err) {
-    req.log.error({ err }, "Meta OAuth callback error");
-    res.redirect("/dashboard?meta_error=server_error");
+    req.log.error({ projectId }, "Meta OAuth callback error");
+    res.redirect(`/projects/${projectId}/social?meta_result=failed`);
   }
 });
 
@@ -295,7 +304,7 @@ router.get("/auth/meta/pages", async (req, res): Promise<void> => {
  * Selects a Facebook Page from a pending picker session and commits the
  * connection. Deletes the session row after successful selection.
  */
-router.post("/auth/meta/select-page", async (req, res): Promise<void> => {
+router.post("/auth/meta/select-page", requireActiveSubscription, async (req, res): Promise<void> => {
   const userId = requireUserId(req, res);
   if (!userId) return;
 
@@ -327,10 +336,11 @@ router.post("/auth/meta/select-page", async (req, res): Promise<void> => {
   }
 
   try {
+    const [used] = await db.delete(metaPageSessionsTable).where(and(eq(metaPageSessionsTable.token, token),
+      eq(metaPageSessionsTable.userId, userId), gt(metaPageSessionsTable.expiresAt, new Date())))
+      .returning({ token: metaPageSessionsTable.token });
+    if (!used) { res.status(409).json({ error: "Selection expired. Reconnect." }); return; }
     await connectPage(session.projectId, page);
-
-    // Delete the session — it's single-use
-    await db.delete(metaPageSessionsTable).where(eq(metaPageSessionsTable.token, token));
 
     req.log.info({ projectId: session.projectId, pageId: page.id }, "Meta account connected via picker");
 
@@ -340,7 +350,7 @@ router.post("/auth/meta/select-page", async (req, res): Promise<void> => {
       pageName: page.name,
     });
   } catch (err) {
-    req.log.error({ err }, "Meta select-page error");
+    req.log.error({ projectId: session.projectId }, "Meta select-page error");
     res.status(500).json({ error: "Failed to connect page" });
   }
 });
@@ -352,40 +362,27 @@ router.post("/auth/meta/select-page", async (req, res): Promise<void> => {
  */
 async function connectPage(
   projectId: number,
-  page: { id: string; name: string; access_token: string },
+  page: PendingPage,
 ): Promise<void> {
-  const igUrl = new URL(`https://graph.facebook.com/v20.0/${page.id}`);
-  igUrl.searchParams.set("fields", "instagram_business_account");
-  igUrl.searchParams.set("access_token", page.access_token);
-
-  const igRes = await fetch(igUrl.toString());
-  const igData = await igRes.json() as {
-    instagram_business_account?: { id: string };
-  };
-
-  const instagramAccountId = igData.instagram_business_account?.id ?? null;
-  const encryptedToken = encryptToken(page.access_token);
-
-  await db
-    .insert(metaConnectionsTable)
-    .values({
-      projectId,
-      pageId: page.id,
-      pageName: page.name,
-      pageAccessToken: encryptedToken,
-      instagramAccountId,
-      connectedAt: new Date(),
-    })
-    .onConflictDoUpdate({
-      target: metaConnectionsTable.projectId,
-      set: {
-        pageId: page.id,
-        pageName: page.name,
-        pageAccessToken: encryptedToken,
-        instagramAccountId,
-        connectedAt: new Date(),
-      },
+  const instagram = page.platform === "instagram";
+  let instagramAccountId: string | null = null;
+  if (instagram) {
+    const response = await fetch(`https://graph.facebook.com/v24.0/${page.id}?fields=instagram_business_account`, {
+      headers: { Authorization: `Bearer ${page.access_token}` }, signal: AbortSignal.timeout(8000),
     });
+    const data = await response.json() as { instagram_business_account?: { id: string } };
+    instagramAccountId = data.instagram_business_account?.id ?? null;
+    if (!response.ok || !instagramAccountId) throw new Error("No linked Instagram professional account");
+  }
+  const table = metaConnectionsTable;
+  const common = { pageId: page.id, pageName: page.name, pageAccessToken: encryptToken(page.access_token), connectedAt: new Date() };
+  // One Page credential backs both destinations. Never switch a sibling's Page implicitly.
+  const [saved] = await db.insert(table).values({ projectId, ...common, facebookEnabled: !instagram, instagramAccountId })
+    .onConflictDoUpdate({ target: table.projectId,
+      set: instagram ? { ...common, instagramAccountId } : { ...common, facebookEnabled: true },
+      setWhere: or(eq(table.pageId, page.id), instagram ? eq(table.facebookEnabled, false) : isNull(table.instagramAccountId)),
+    }).returning({ id: table.id });
+  if (!saved) throw new Error("Choose the Page already linked to the other platform");
 }
 
 export default router;

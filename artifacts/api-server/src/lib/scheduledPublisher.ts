@@ -31,7 +31,7 @@ async function publishScheduledPosts(): Promise<void> {
         isNotNull(socialPostsTable.scheduledAt),
         lte(socialPostsTable.scheduledAt, now),
         or(
-          eq(socialPostsTable.platform, "facebook"),
+          and(eq(socialPostsTable.platform, "facebook"), eq(metaConnectionsTable.facebookEnabled, true)),
           eq(socialPostsTable.platform, "instagram"),
         ),
       ),

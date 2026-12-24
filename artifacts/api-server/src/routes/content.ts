@@ -634,20 +634,47 @@ router.get("/projects/:id/meta-connection", async (req, res): Promise<void> => {
     res.json({ connected: false, pageId: null, pageName: null, instagramAccountId: null, connectedAt: null });
     return;
   }
-  res.json({
-    connected: true,
-    pageId: conn.pageId,
-    pageName: conn.pageName,
-    instagramAccountId: conn.instagramAccountId,
-    connectedAt: conn.connectedAt.toISOString(),
-  });
+  res.set("Cache-Control", "no-store");
+  let valid = false;
+  let instagramName: string | null = null;
+  let linked = false;
+  try {
+    const token = isEncryptedFormat(conn.pageAccessToken) ? decryptToken(conn.pageAccessToken) : conn.pageAccessToken;
+    const headers = { Authorization: `Bearer ${token}` };
+    const page = await fetch(`https://graph.facebook.com/v24.0/me?fields=id,name`, { headers, signal: AbortSignal.timeout(6000) });
+    const identity = await page.json() as { id?: string; error?: { code: number } };
+    if (!page.ok && ![190,102,10,200].includes(identity.error?.code ?? 0)) throw new Error("Unavailable");
+    valid = page.ok && identity.id === conn.pageId;
+    if (valid && conn.instagramAccountId) {
+      const ig = await fetch(`https://graph.facebook.com/v24.0/${conn.pageId}?fields=instagram_business_account{id,username}`, { headers, signal: AbortSignal.timeout(6000) });
+      const data = await ig.json() as { instagram_business_account?: { id: string; username?: string } };
+      if (ig.status >= 500 || ig.status === 429) throw new Error("Unavailable");
+      linked = ig.ok && data.instagram_business_account?.id === conn.instagramAccountId;
+      instagramName = linked ? data.instagram_business_account?.username ?? null : null;
+    }
+  } catch { res.status(503).json({ error: "Could not verify Meta connection. Retry." }); return; }
+  res.json({ connected: valid && (conn.facebookEnabled || linked), facebookConnected: valid && conn.facebookEnabled,
+    facebookInvalid: !valid && conn.facebookEnabled, instagramInvalid: !!conn.instagramAccountId && !linked,
+    pageId: conn.pageId, pageName: conn.pageName, instagramName,
+    instagramAccountId: linked ? conn.instagramAccountId : null, connectedAt: conn.connectedAt.toISOString() });
 });
 
 router.delete("/projects/:id/meta-connection", async (req, res): Promise<void> => {
   const params = DisconnectMetaParams.safeParse(req.params);
-  if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
-
-  await db.delete(metaConnectionsTable).where(eq(metaConnectionsTable.projectId, params.data.id));
+  if (!params.success) { res.status(400).json({ error: "Invalid project" }); return; }
+  const platform = req.query.platform;
+  if (platform !== undefined && platform !== "facebook" && platform !== "instagram") {
+    res.status(400).json({ error: "Invalid platform" }); return;
+  }
+  await db.transaction(async tx => {
+    const table = metaConnectionsTable;
+    const match = eq(table.projectId, params.data.id);
+    const [row] = await tx.select().from(table).where(match).for("update");
+    if (!row) return;
+    if (platform === "facebook" && row.instagramAccountId) await tx.update(table).set({ facebookEnabled: false }).where(match);
+    else if (platform === "instagram" && row.facebookEnabled) await tx.update(table).set({ instagramAccountId: null }).where(match);
+    else await tx.delete(table).where(match);
+  });
   res.sendStatus(204);
 });
 
@@ -790,12 +817,13 @@ router.post("/projects/:id/social-posts/:postId/share-link", async (req, res): P
     .where(and(eq(socialPostsTable.id, postId), eq(socialPostsTable.projectId, id)));
   if (!post) { res.status(404).json({ error: "Social post not found" }); return; }
 
-  const [metaConnection] = await db
-    .select({ pageId: metaConnectionsTable.pageId, pageName: metaConnectionsTable.pageName })
+  const [savedMeta] = await db
+    .select({ pageId: metaConnectionsTable.pageId, pageName: metaConnectionsTable.pageName, facebookEnabled: metaConnectionsTable.facebookEnabled, instagramAccountId: metaConnectionsTable.instagramAccountId })
     .from(metaConnectionsTable)
     .where(eq(metaConnectionsTable.projectId, id))
     .limit(1);
 
+  const metaConnection = (post.platform === "instagram" ? savedMeta?.instagramAccountId : savedMeta?.facebookEnabled) ? savedMeta : null;
   const caption = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
   const url = buildPublicShareUrl(req, post.id);
   // Serve the image from the same stable, non-expiring endpoint the crawler uses.
@@ -891,7 +919,7 @@ router.get("/projects/:id/social-posts/:postId/stats", async (req, res): Promise
   try {
     if (post.platform === "instagram") {
       // Instagram Media API uses flat fields: like_count, comments_count
-      const igUrl = `https://graph.facebook.com/v20.0/${post.externalPostId}?fields=like_count,comments_count&access_token=${pageToken}`;
+      const igUrl = `https://graph.facebook.com/v24.0/${post.externalPostId}?fields=like_count,comments_count&access_token=${pageToken}`;
       const igRes = await fetch(igUrl);
       const igData = await igRes.json() as {
         like_count?: number;
@@ -911,7 +939,7 @@ router.get("/projects/:id/social-posts/:postId/stats", async (req, res): Promise
     } else {
       // Facebook Page post: use edge summary for likes/comments + insights for reach
       const fields = "likes.summary(true),comments.summary(true)";
-      const fbUrl = `https://graph.facebook.com/v20.0/${post.externalPostId}?fields=${fields}&access_token=${pageToken}`;
+      const fbUrl = `https://graph.facebook.com/v24.0/${post.externalPostId}?fields=${fields}&access_token=${pageToken}`;
       const fbRes = await fetch(fbUrl);
       const fbData = await fbRes.json() as {
         likes?: { summary?: { total_count?: number } };
@@ -929,7 +957,7 @@ router.get("/projects/:id/social-posts/:postId/stats", async (req, res): Promise
       comments = fbData.comments?.summary?.total_count ?? null;
 
       // Reach: post_impressions_unique from the insights endpoint
-      const insightsUrl = `https://graph.facebook.com/v20.0/${post.externalPostId}/insights?metric=post_impressions_unique&access_token=${pageToken}`;
+      const insightsUrl = `https://graph.facebook.com/v24.0/${post.externalPostId}/insights?metric=post_impressions_unique&access_token=${pageToken}`;
       const insightsRes = await fetch(insightsUrl);
       const insightsData = await insightsRes.json() as {
         data?: Array<{ values?: Array<{ value?: number }> }>;
@@ -1059,7 +1087,7 @@ router.post("/projects/:id/social-posts/:postId/publish", async (req, res): Prom
   };
 
   const [conn] = await db.select().from(metaConnectionsTable).where(eq(metaConnectionsTable.projectId, projectId));
-  if (!conn) {
+  if (!conn || (platform === "facebook" && !conn.facebookEnabled) || platform !== post.platform) {
     await rollbackToDraft();
     res.status(404).json({ error: "No Meta account connected. Connect Facebook first." });
     return;

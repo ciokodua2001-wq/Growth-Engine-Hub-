@@ -1,4 +1,4 @@
-import { pgTable, text, serial, timestamp, integer, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, boolean, text, serial, timestamp, integer, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { projectsTable } from "./projects";
 
 export const metaConnectionsTable = pgTable("meta_connections", {
@@ -7,6 +7,7 @@ export const metaConnectionsTable = pgTable("meta_connections", {
   pageId: text("page_id").notNull(),
   pageName: text("page_name").notNull(),
   pageAccessToken: text("page_access_token").notNull(),
+  facebookEnabled: boolean("facebook_enabled").notNull().default(true),
   instagramAccountId: text("instagram_account_id"),
   connectedAt: timestamp("connected_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
