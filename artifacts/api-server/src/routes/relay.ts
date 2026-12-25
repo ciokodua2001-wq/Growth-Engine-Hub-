@@ -13,6 +13,10 @@ import {
   retryRelayJob, cancelRelayJob,
 } from "../lib/relay/store.js";
 import { saveRelayAssetBytes, readRelayAssetBytes, verifyRelayMediaSignature, relayMediaPath } from "../lib/relay/mediaBridge.js";
+import {
+  beginRelayOAuth, handleRelayOAuthCallback, listRelayOAuthSelection, selectRelayOAuthDestination,
+  relayPublicProviderConfig, relayAppOrigin,
+} from "../lib/relay/oauth.js";
 
 const router: IRouter = Router();
 router.param("projectId", requireProjectOwnershipParam());
@@ -43,7 +47,7 @@ router.get("/projects/:projectId/relay/state", async (req, res): Promise<void> =
       livePublish: isRelayLivePublishEnabled(),
       enabled: !!userId,
     });
-    res.json(state);
+    res.json({ ...state, providerConfig: relayPublicProviderConfig() });
   } catch (err) { fail(res, err, 500); }
 });
 
@@ -136,6 +140,33 @@ router.post("/projects/:projectId/relay/publish", async (req, res): Promise<void
   } catch (err) { fail(res, err); }
 });
 
+/** POST /api/projects/:projectId/relay/oauth/start — returns provider authorization URL */
+router.post("/projects/:projectId/relay/oauth/start", async (req, res): Promise<void> => {
+  try {
+    const userId = getAuth(req).userId!;
+    const result = await beginRelayOAuth(projectIdOf(req), userId, String(req.body?.id ?? ""));
+    res.json(result);
+  } catch (err) { fail(res, err); }
+});
+
+/** POST /api/projects/:projectId/relay/oauth/choices — list pending destination candidates */
+router.post("/projects/:projectId/relay/oauth/choices", async (req, res): Promise<void> => {
+  try {
+    const userId = getAuth(req).userId!;
+    const choices = await listRelayOAuthSelection(projectIdOf(req), userId, String(req.body?.id ?? ""), String(req.body?.select ?? ""));
+    res.json({ choices });
+  } catch (err) { fail(res, err); }
+});
+
+/** POST /api/projects/:projectId/relay/oauth/select — bind an exact destination account */
+router.post("/projects/:projectId/relay/oauth/select", async (req, res): Promise<void> => {
+  try {
+    const userId = getAuth(req).userId!;
+    const account = await selectRelayOAuthDestination(projectIdOf(req), userId, String(req.body?.id ?? ""), String(req.body?.accountId ?? ""), String(req.body?.select ?? ""));
+    res.json(account);
+  } catch (err) { fail(res, err); }
+});
+
 /** POST /api/projects/:projectId/relay/retry */
 router.post("/projects/:projectId/relay/retry", async (req, res): Promise<void> => {
   try {
@@ -169,6 +200,20 @@ router.post("/projects/:projectId/relay/disconnect", async (req, res): Promise<v
  * owning project, expiry and extension. Mounted at /api/relay/media/...
  */
 export const relayMediaRouter: IRouter = Router();
+/** Public OAuth callback: state resolves the authoritative project/user server-side. */
+relayMediaRouter.get("/relay/oauth/callback/:provider", async (req, res): Promise<void> => {
+  let origin: string;
+  try { origin = relayAppOrigin(); } catch { res.status(500).json({ error: "OAuth callback origin is not configured." }); return; }
+  try {
+    const result = await handleRelayOAuthCallback(String(req.params.provider), new URLSearchParams(req.originalUrl.split("?")[1] ?? ""));
+    res.setHeader("Cache-Control", "no-store");
+    const target = result.path.startsWith("/projects?") ? `${origin}${result.path}` : `${origin}${result.path}`;
+    res.redirect(303, target);
+  } catch {
+    res.redirect(303, `${origin}/projects?oauth=failed&reason=state`);
+  }
+});
+
 const serveSignedRelayMedia = async (req: Request, res: Response): Promise<void> => {
   try {
     const assetId = String(req.params.assetId);

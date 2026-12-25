@@ -162,6 +162,7 @@ export async function listRelayAccounts(projectId: number): Promise<RelayAccount
 
 export async function deleteRelayAccount(projectId: number, provider: RelayProvider): Promise<boolean> {
   const r = await db.execute(sql`delete from relay_accounts where project_id = ${projectId} and provider = ${provider} returning id`);
+  await db.execute(sql`update relay_oauth_states set expires_at = now() where project_id = ${projectId} and provider = ${provider} and consumed_at is null`);
   return rows<{ id: number }>(r).length > 0;
 }
 
