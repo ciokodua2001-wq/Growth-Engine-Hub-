@@ -25,6 +25,7 @@ import GenerateModal from "@/components/ui/generate-modal";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { useTrialUsage } from "@/hooks/use-trial-usage";
 import { isTrialPlan } from "@/lib/plan-access";
+import RelaySocialHub from "./relay-hub";
 
 const platforms = ["linkedin", "instagram", "tiktok", "x", "facebook", "youtube"];
 
@@ -796,7 +797,7 @@ function PagePickerModal({ token, projectId, currentPageId, onSuccess, onCancel,
   );
 }
 
-export default function ProjectSocial() {
+function LegacyProjectSocial() {
   const params = useParams<{ projectId: string }>();
   const projectId = parseInt(params.projectId, 10);
   const [, setLocation] = useLocation();
@@ -1315,4 +1316,8 @@ export default function ProjectSocial() {
       </div>
     </div>
   );
+}
+
+export default function ProjectSocial() {
+  return <RelaySocialHub legacy={<LegacyProjectSocial />} />;
 }
