@@ -1,4 +1,5 @@
 import { Router, type IRouter } from "express";
+import relayRouter, { relayMediaRouter } from "./relay.js";
 import healthRouter from "./health.js";
 import projectsRouter from "./projects.js";
 import analysisRouter from "./analysis.js";
@@ -86,5 +87,7 @@ router.use(googleCalendarRouter);
 router.use(brandingRouter);
 router.use(reportWebsiteRouter);
 router.use(accountBrandingRouter);
+router.use(relayMediaRouter);
+router.use(relayRouter);
 
 export default router;

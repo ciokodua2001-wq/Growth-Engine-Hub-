@@ -1,0 +1,205 @@
+import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
+import express from "express";
+import { randomUUID } from "node:crypto";
+import { requireProjectOwnershipParam } from "../lib/authz.js";
+import { getAuth } from "../lib/supabaseAuth.js";
+import { isRelayPublishingEnabled, isRelayLivePublishEnabled } from "../lib/relayFeature.js";
+import { identifyUpload } from "../lib/relay/media-types.js";
+import { mp4Duration } from "../lib/relay/media.js";
+import {
+  CHANNELS, RELAY_PROVIDERS, relayChannel, type RelayProvider,
+  relayState, saveRelayDraft, cleanRelayDraft, relayChecks, publishRelaySimulation,
+  listRelayAccounts, deleteRelayAccount, getRelayAssetRow, insertRelayAsset, listRelayAssets,
+  retryRelayJob, cancelRelayJob,
+} from "../lib/relay/store.js";
+import { saveRelayAssetBytes, readRelayAssetBytes, verifyRelayMediaSignature, relayMediaPath } from "../lib/relay/mediaBridge.js";
+
+const router: IRouter = Router();
+router.param("projectId", requireProjectOwnershipParam());
+
+/** Relay is off unless explicitly enabled for this user (DEV tester allowlist). */
+function requireRelayEnabled(req: Request, res: Response, next: NextFunction): void {
+  const userId = getAuth(req).userId;
+  if (!userId) { res.status(401).json({ error: "Sign in to use the Publishing Hub." }); return; }
+  if (!isRelayPublishingEnabled(userId)) { res.status(404).json({ error: "Not found" }); return; }
+  next();
+}
+router.use("/projects/:projectId/relay", requireRelayEnabled);
+
+function fail(res: Response, err: unknown, status = 400): void {
+  const message = err instanceof Error ? err.message : "Request failed";
+  res.status(status).json({ error: message });
+}
+
+function projectIdOf(req: Request): number {
+  return Number(req.params.projectId);
+}
+
+/** GET /api/projects/:projectId/relay/state */
+router.get("/projects/:projectId/relay/state", async (req, res): Promise<void> => {
+  try {
+    const userId = getAuth(req).userId;
+    const state = await relayState(projectIdOf(req), {
+      livePublish: isRelayLivePublishEnabled(),
+      enabled: !!userId,
+    });
+    res.json(state);
+  } catch (err) { fail(res, err, 500); }
+});
+
+/** POST /api/projects/:projectId/relay/draft */
+router.post("/projects/:projectId/relay/draft", async (req, res): Promise<void> => {
+  try {
+    const userId = getAuth(req).userId!;
+    const saved = await saveRelayDraft(projectIdOf(req), userId, req.body);
+    res.json(saved);
+  } catch (err) { fail(res, err); }
+});
+
+/** POST /api/projects/:projectId/relay/asset?name=&derivedFrom= (raw binary body, <=100 MB) */
+router.post(
+  "/projects/:projectId/relay/asset",
+  express.raw({ type: () => true, limit: "100mb" }),
+  async (req, res): Promise<void> => {
+    try {
+      const projectId = projectIdOf(req);
+      const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!bytes.length) { res.status(400).json({ error: "Upload media first." }); return; }
+      const identified = identifyUpload(bytes, req.headers["content-type"], String(req.query.name ?? ""));
+      const id = randomUUID();
+      const duration = identified.mime === "video/mp4" ? mp4Duration(bytes) : null;
+      const sourceId = typeof req.query.derivedFrom === "string" ? req.query.derivedFrom : null;
+      let source = null;
+      if (sourceId) {
+        const sourceRow = await getRelayAssetRow(projectId, sourceId);
+        if (!sourceRow || sourceRow.kind !== "image" || sourceRow.derived_from || identified.mime !== "image/jpeg") {
+          throw new Error("A compatible copy must be a JPEG derived from an existing original image.");
+        }
+        source = sourceRow.id;
+      }
+      await saveRelayAssetBytes(projectId, id, bytes, identified.mime);
+      const asset = await insertRelayAsset(projectId, {
+        id, mime: identified.mime, kind: identified.kind, size: identified.size,
+        duration: Number.isFinite(duration) ? duration : null,
+        derivedFrom: source,
+        storageKey: relayMediaPath(projectId, id),
+      });
+      if (source) {
+        const assets = await listRelayAssets(projectId);
+        res.status(201).json({ asset, original: assets[source] ?? null });
+        return;
+      }
+      res.status(201).json({ ...asset, url: `/api/projects/${projectId}/relay/assets/${id}` });
+    } catch (err) { fail(res, err); }
+  },
+);
+
+/** GET/HEAD /api/projects/:projectId/relay/assets/:assetId — authenticated, tenant-owned bytes */
+router.get("/projects/:projectId/relay/assets/:assetId", async (req, res): Promise<void> => {
+  try {
+    const projectId = projectIdOf(req);
+    const row = await getRelayAssetRow(projectId, String(req.params.assetId));
+    if (!row) { res.status(404).json({ error: "Not found" }); return; }
+    const bytes = await readRelayAssetBytes(projectId, row.id);
+    res.setHeader("Content-Type", row.mime);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Content-Length", String(bytes.length));
+    if (req.method === "HEAD") { res.end(); return; }
+    res.end(bytes);
+  } catch (err) { fail(res, err, 404); }
+});
+
+/** POST /api/projects/:projectId/relay/check */
+router.post("/projects/:projectId/relay/check", async (req, res): Promise<void> => {
+  try {
+    const projectId = projectIdOf(req);
+    const draft = await cleanRelayDraft(projectId, req.body?.draft);
+    const ids = Array.isArray(req.body?.channels) ? req.body.channels.filter((id: string) => !!relayChannel(id)) : [];
+    const accounts = await listRelayAccounts(projectId);
+    const connected: Record<string, boolean> = {};
+    for (const a of accounts) connected[a.provider] = a.status === "connected";
+    for (const id of ids) connected[id] = true; // simulation mode previews all destinations
+    res.json(relayChecks(draft, ids, connected));
+  } catch (err) { fail(res, err); }
+});
+
+/** POST /api/projects/:projectId/relay/publish — simulation only in this slice */
+router.post("/projects/:projectId/relay/publish", async (req, res): Promise<void> => {
+  try {
+    const userId = getAuth(req).userId!;
+    if (req.body?.confirmLive === true) {
+      res.status(409).json({ error: "Live publishing is not enabled. Simulation mode only." });
+      return;
+    }
+    const batch = await publishRelaySimulation(projectIdOf(req), userId, req.body ?? {});
+    res.status(201).json(batch);
+  } catch (err) { fail(res, err); }
+});
+
+/** POST /api/projects/:projectId/relay/retry */
+router.post("/projects/:projectId/relay/retry", async (req, res): Promise<void> => {
+  try {
+    const id = Number(req.body?.id);
+    if (!Number.isInteger(id)) { res.status(400).json({ error: "Job not found." }); return; }
+    res.json(await retryRelayJob(projectIdOf(req), id));
+  } catch (err) { fail(res, err); }
+});
+
+/** POST /api/projects/:projectId/relay/cancel */
+router.post("/projects/:projectId/relay/cancel", async (req, res): Promise<void> => {
+  try {
+    const id = Number(req.body?.id);
+    if (!Number.isInteger(id)) { res.status(400).json({ error: "Job not found." }); return; }
+    res.json(await cancelRelayJob(projectIdOf(req), id));
+  } catch (err) { fail(res, err); }
+});
+
+/** POST /api/projects/:projectId/relay/disconnect */
+router.post("/projects/:projectId/relay/disconnect", async (req, res): Promise<void> => {
+  try {
+    const provider = String(req.body?.id ?? "") as RelayProvider;
+    if (!RELAY_PROVIDERS.includes(provider)) { res.status(400).json({ error: "Unknown destination." }); return; }
+    await deleteRelayAccount(projectIdOf(req), provider);
+    res.json({ ok: true });
+  } catch (err) { fail(res, err); }
+});
+
+/**
+ * Public, signed media route for providers (no session): signature binds asset,
+ * owning project, expiry and extension. Mounted at /api/relay/media/...
+ */
+export const relayMediaRouter: IRouter = Router();
+const serveSignedRelayMedia = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const assetId = String(req.params.assetId);
+    const expiry = Number(req.params.expiry);
+    const signed = String(req.params.signed);
+    const dot = signed.lastIndexOf(".");
+    if (dot <= 0) { res.status(404).json({ error: "Media link invalid or expired." }); return; }
+    const signature = signed.slice(0, dot);
+    const ext = signed.slice(dot + 1);
+    if (!/^[a-z0-9]{2,5}$/i.test(ext) || !/^[0-9a-f]{64}$/.test(signature)) {
+      res.status(404).json({ error: "Media link invalid or expired." }); return;
+    }
+    // Resolve the owning project from metadata, then verify the signed tenant.
+    const { db } = await import("@workspace/db");
+    const { sql } = await import("drizzle-orm");
+    const result = await db.execute(sql`select project_id, mime from relay_assets where id = ${assetId} limit 1`);
+    const row = ((result as unknown as { rows?: Array<{ project_id: number; mime: string }> }).rows ?? [])[0];
+    if (!row || !verifyRelayMediaSignature(assetId, row.project_id, expiry, ext, signature)) {
+      res.status(404).json({ error: "Media link invalid or expired." }); return;
+    }
+    const bytes = await readRelayAssetBytes(row.project_id, assetId);
+    res.setHeader("Content-Type", row.mime);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Content-Length", String(bytes.length));
+    if (req.method === "HEAD") { res.end(); return; }
+    res.end(bytes);
+  } catch {
+    res.status(404).json({ error: "Media link invalid or expired." });
+  }
+};
+relayMediaRouter.get("/relay/media/:assetId/:expiry/:signed", serveSignedRelayMedia);
+relayMediaRouter.head("/relay/media/:assetId/:expiry/:signed", serveSignedRelayMedia);
+
+export default router;
