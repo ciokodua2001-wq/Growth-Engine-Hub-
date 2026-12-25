@@ -1,0 +1,16 @@
+{
+  "name": "publishing-hub",
+  "version": "0.2.12",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "test": "node --test",
+    "key": "node -e \"console.log(require('node:crypto').randomBytes(32).toString('hex'))\"",
+    "setup": "node setup.mjs"
+  }
+}
+

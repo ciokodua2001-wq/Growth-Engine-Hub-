@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join,dirname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {once} from 'node:events';
+const root=dirname(dirname(fileURLToPath(import.meta.url)));
+test('real localhost HTTP app, upload, draft, publish, polling and security guard',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'relay-http-'));
+ const port=43218;const base='http://127.0.0.1:'+port;
+ const proc=spawn(process.execPath,['server.mjs'],{cwd:root,env:{...process.env,PORT:String(port),HUB_DATA_DIR:dir},stdio:['ignore','pipe','pipe']});
+ try{
+  await Promise.race([once(proc.stdout,'data'),new Promise((_,rej)=>setTimeout(()=>rej(Error('Server did not start')),5000).unref())]);
+  const post=async(path,body)=>{const res=await fetch(base+path,{method:'POST',headers:{'X-Hub-Request':'local','Content-Type':'application/json'},body:JSON.stringify(body)});return {status:res.status,body:await res.json()}};
+  const page=await fetch(base);assert.equal(page.status,200);assert.match(await page.text(),/Relay/);
+  assert.equal((await fetch(base+'/app.mjs')).status,200);
+  assert.equal((await fetch(base+'/preview.mjs')).status,200);
+  const guard=await fetch(base+'/api/connect',{method:'POST',body:'{}'});assert.equal(guard.status,403);
+  for(const id of ['linkedin','facebook','instagram','tiktok','youtube'])assert.equal((await post('/api/connect',{id})).status,200);
+  const wrong=await fetch(base+'/api/asset?name=bad.jpg',{method:'POST',headers:{'X-Hub-Request':'local','Content-Type':'image/jpeg'},body:Buffer.from('not an image')});assert.equal(wrong.status,400);
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR2QAAAAASUVORK5CYII=','base64');
+  const upload=await fetch(base+'/api/asset?name=fixture.png',{method:'POST',headers:{'X-Hub-Request':'local','Content-Type':'image/png'},body:png});assert.equal(upload.status,201);
+  const asset=await upload.json();assert.deepEqual(Buffer.from(await (await fetch(base+asset.url)).arrayBuffer()),png);
+  const youtubeDraft={caption:'YouTube draft',variants:{youtube:{title:'Test',privacy:'private',tags:'marketing, growth',category:'27',language:'en',license:'youtube',embeddable:false,notifySubscribers:false,paidPromotion:true,thumbnail:{id:asset.id,url:'https://untrusted.example.test'}}}};
+  const ytSaved=await post('/api/draft',youtubeDraft);assert.equal(ytSaved.status,200);assert.equal(ytSaved.body.variants.youtube.thumbnail.url,asset.url);assert.equal(ytSaved.body.variants.youtube.tags,'marketing, growth');assert.equal(ytSaved.body.variants.youtube.notifySubscribers,false);assert.equal(ytSaved.body.variants.youtube.paidPromotion,true);
+  assert.equal((await post('/api/draft',{...youtubeDraft,variants:{youtube:{...youtubeDraft.variants.youtube,thumbnail:{id:'unknown'}}}})).status,400);
+  const draft={caption:'API integration smoke test',asset,variants:{linkedin:{caption:'Custom caption',title:'Optional video title'}}};
+  const saved=await post('/api/draft',draft);assert.equal(saved.status,200);assert.equal(saved.body.variants.linkedin.title,'Optional video title');
+  const request={draft,channels:['linkedin','facebook'],confirmed:true,key:'http-test',draftRevision:saved.body.draftRevision};
+  const r=await post('/api/publish',request);assert.equal(r.status,201);
+  assert.equal(r.body.jobs[0].payload.commentary,'Custom caption');assert.equal(r.body.jobs[0].payload.title,undefined);assert.equal(r.body.jobs[1].payload.message,draft.caption);
+  assert.equal(r.body.draftCleared,true);assert.equal((await (await fetch(base+'/api/state')).json()).draft,null);
+  const persisted=JSON.parse(await readFile(join(dir,'state.json'),'utf8'));assert.equal(persisted.draft,null);assert.equal(persisted.batches[0].id,r.body.id);assert.ok(persisted.assets[asset.id]);
+  const next={caption:'Next unsent draft',variants:{}};await post('/api/draft',next);
+  const dupe=await post('/api/publish',request);assert.equal(dupe.body.id,r.body.id);
+  const invalid=await post('/api/publish',{draft,channels:['instagram'],confirmed:true,key:'invalid'});assert.equal(invalid.status,400);
+  await new Promise(r=>setTimeout(r,2100));
+  const state=await (await fetch(base+'/api/state')).json();assert.equal(state.batches.length,1);assert.ok(state.batches[0].jobs.every(j=>j.status==='simulated'));assert.equal(state.draft.caption,next.caption);
+ }finally{proc.kill();await once(proc,'exit');await rm(dir,{recursive:true,force:true})}
+});
