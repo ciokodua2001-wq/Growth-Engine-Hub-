@@ -315,13 +315,13 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body?.error ?? "Upload failed");
-      const meta = body as AssetMeta;
+      const meta = { ...(body as AssetMeta), name: (body as AssetMeta).name ?? file.name };
       if (localPreview) URL.revokeObjectURL(localPreview);
       setLocalPreview(URL.createObjectURL(file));
       setAssetInfo(meta);
       setDraftDirty(true);
       setDraft(d => ({ ...d, asset: meta }));
-      setNotice(`Attached ${meta.name ?? file.name} (${meta.mime}).`);
+      setNotice(`Attached ${meta.name} (${meta.mime}).`);
     } catch (err) { setError(err instanceof Error ? err.message : "Upload failed"); }
     finally { setAssetUploading(false); if (fileRef.current) fileRef.current.value = ""; }
   };
@@ -335,6 +335,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   // Client-side JPEG copy generation for providers that require JPEG/WebP delivery.
   const createJpegCopy = async () => {
     if (!draft.asset || !previewUrl || kind !== "image") return;
+    const meta = asset;
     setJpegBusy(true); setError(null);
     try {
       const img = new Image();
@@ -350,7 +351,14 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body?.error ?? "JPEG copy upload failed");
-      const updated = body as AssetMeta;
+      const resBody = body as { asset?: AssetMeta; original?: AssetMeta } & AssetMeta;
+      const original = resBody.original ?? resBody;
+      if (!original || !original.id) throw new Error("JPEG copy response was incomplete");
+      const updated: AssetMeta = {
+        ...original,
+        ...(meta?.name ? { name: meta.name } : {}),
+        jpegCopy: resBody.asset ?? (resBody as unknown as { asset: AssetMeta }).asset,
+      };
       setAssetInfo(updated); setDraftDirty(true);
       setDraft(d => ({ ...d, asset: updated }));
       setNotice("Compatible JPEG copy created.");
