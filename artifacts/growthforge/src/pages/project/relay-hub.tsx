@@ -124,6 +124,10 @@ const CSS = `
 .rh .mode-live{color:#ffb4b4;border-color:#5b2b2b;background:#241414}
 .rh .banner.info{border-color:#2c4254;color:var(--text);background:var(--panel)}
 .rh .banner.warn{border-color:#5b4722;color:var(--warn);background:#201c15}
+.rh .acct-success{font-size:11.5px;color:var(--accent);font-weight:600}
+.rh .acct-card .glyph.lg{width:34px;height:34px;font-size:12px;border-radius:9px}
+.rh .oauth-dialog{width:min(440px,100%)}
+.rh .oauth-dialog .oauth-note{font-size:12px;color:var(--muted);margin:8px 0 0}
 .rh .chip .caret{color:var(--muted);font-size:11px;line-height:1}
 .rh .review-dest{display:flex;gap:10px;align-items:flex-start;padding:12px 0;border-top:1px solid var(--line)}
 .rh .review-dest .review-caption{font-size:12px;color:var(--muted);margin-top:4px;white-space:pre-wrap;word-break:break-word}
@@ -150,6 +154,9 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   const [tab, setTab] = useState<Tab>("compose");
   const [accountView, setAccountView] = useState<"accounts" | "handles">("accounts");
   const [confirmDisconnect, setConfirmDisconnect] = useState<string | null>(null);
+  const [simConnect, setSimConnect] = useState<{ provider: string; reconnect: boolean } | null>(null);
+  const [connecting, setConnecting] = useState<string | null>(null);
+  const [lastConnected, setLastConnected] = useState<{ provider: string; reconnect: boolean; at: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>(["linkedin"]);
@@ -473,18 +480,23 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       window.location.href = r.url;
     } catch (err) { setError(err instanceof Error ? err.message : "Could not start connection"); }
   };
-  const simulateConnect = async (provider: string) => {
+  const simulateConnect = async (provider: string, reconnect: boolean) => {
     setError(null);
+    setConnecting(provider);
     try {
       await api("/oauth/connect", { ...jpost, body: JSON.stringify({ id: provider }) });
-      setNotice(`${RELAY_CHANNELS[provider]?.name ?? provider} ${state?.accounts[provider] ? "reconnected" : "connected"} (simulation destination).`);
-      void loadState();
+      const name = RELAY_CHANNELS[provider]?.name ?? provider;
+      setNotice(`${name} ${reconnect ? "reconnected" : "connected"} (simulation destination).`);
+      setLastConnected({ provider, reconnect, at: new Date().toLocaleTimeString() });
+      setSimConnect(null);
+      await loadState();
     } catch (err) { setError(err instanceof Error ? err.message : "Could not connect destination"); }
+    finally { setConnecting(null); }
   };
   const reconnectAccount = async (provider: string) => {
     const acct = state?.accounts[provider];
     const cfg = state?.providerConfig[provider];
-    if (acct?.mode === "simulation" || !cfg?.configured) { await simulateConnect(provider); return; }
+    if (acct?.mode === "simulation" || !cfg?.configured) { setSimConnect({ provider, reconnect: true }); return; }
     await startOAuth(provider);
   };
   const finishSelect = async (accountId: string) => {
@@ -1017,7 +1029,8 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                           {authorized ? (
                             <>
                               <div className="acct-name">{acct.name}</div>
-                              <div className="acct-meta">{isSim ? "Simulation destination" : (acct.kind ?? ch.destination)}{!isSim && acct.kind ? "" : ""}{acct.kind && isSim ? ` · ${acct.kind}` : ""}</div>
+                              <div className="acct-meta">{isSim ? "Simulation destination" : (acct.kind ?? ch.destination)}{acct.kind && isSim ? ` · ${acct.kind}` : ""}</div>
+                              {lastConnected?.provider === p && <div className="acct-success" data-testid={`relay-account-success-${p}`}>{lastConnected.reconnect ? "Reconnected" : "Connected"} at {lastConnected.at}</div>}
                             </>
                           ) : (
                             <>
@@ -1035,14 +1048,14 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                               </>
                             ) : (
                               <>
-                                <button className="primary" onClick={() => reconnectAccount(p)}>Reconnect OAuth</button>
+                                <button className="primary" disabled={connecting === p} onClick={() => reconnectAccount(p)}>{connecting === p ? "Reconnecting…" : "Reconnect OAuth"}</button>
                                 <button onClick={() => setConfirmDisconnect(p)}>Disconnect</button>
                               </>
                             )
                           ) : cfg?.configured ? (
                             <button className="primary" onClick={() => startOAuth(p)}>Connect {ch.name}</button>
                           ) : (
-                            <button className="primary" onClick={() => simulateConnect(p)}>Connect {ch.name}</button>
+                            <button className="primary" disabled={connecting === p} onClick={() => setSimConnect({ provider: p, reconnect: false })}>{connecting === p ? "Connecting…" : `Connect ${ch.name}`}</button>
                           )}
                         </div>
                       </div>
@@ -1091,6 +1104,40 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
           </div>
         </div>
       )}
+
+      {simConnect && (() => {
+        const ch = RELAY_CHANNELS[simConnect.provider];
+        const acct = state.accounts[simConnect.provider];
+        const label = ch?.name ?? simConnect.provider;
+        return (
+          <div className="dialog-back" role="dialog" aria-modal="true" aria-label={`${simConnect.reconnect ? "Reconnect" : "Connect"} ${label}`}>
+            <div className="dialog oauth-dialog">
+              <div className="card-head" style={{ alignItems: "flex-start" }}>
+                <div>
+                  <h2>{simConnect.reconnect ? `Reconnect ${label}` : `Connect ${label}`}</h2>
+                  <p className="small" style={{ marginTop: 4 }}>Authorize this destination for the project.</p>
+                </div>
+                <button className="quiet" onClick={() => setSimConnect(null)}>Close</button>
+              </div>
+              <div className="review-dest" style={{ alignItems: "center" }}>
+                <span className="glyph lg" style={{ background: ch?.color ?? "#333" }}>{ch?.glyph ?? "?"}</span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div><b>{label}</b> · {ch?.destination}</div>
+                  <div className="small">{acct ? `Currently ${acct.name}` : "Project destination will be linked"}</div>
+                </div>
+                <span className="badge warn">Simulation OAuth</span>
+              </div>
+              <p className="oauth-note">No provider request leaves GrowthForge in simulation mode. The destination is linked locally and marked as a simulation account; real OAuth is used automatically once provider credentials are configured.</p>
+              <div className="actions">
+                <button className="primary" disabled={connecting === simConnect.provider} onClick={() => simulateConnect(simConnect.provider, simConnect.reconnect)} data-testid="relay-oauth-authorize">
+                  {connecting === simConnect.provider ? "Authorizing…" : simConnect.reconnect ? "Authorize reconnect" : "Authorize connection"}
+                </button>
+                <button onClick={() => setSimConnect(null)}>Cancel</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {reviewOpen && (
         <div className="dialog-back" role="dialog" aria-modal="true" aria-label="Review publication">
