@@ -39,7 +39,7 @@ interface YT { title?: string; privacy?: string; madeForKids?: boolean; syntheti
 interface TT { caption?: string; privacy?: string; disclosure?: { own?: boolean; paid?: boolean; ai?: boolean; confirmed?: boolean }; allowComment?: boolean; allowDuet?: boolean; allowStitch?: boolean }
 
 const CSS = `
-.rh{--surface:#0b1622;--panel:#0d1926;--raised:#111e2c;--line:#1c2b39;--text:#edf5ff;--muted:#8ba1b8;--soft:#61758c;--accent:#00e081;--accent-bg:#073c29;--warn:#e9b864;--radius:12px;color:var(--text);font-size:14px}
+.rh{--surface:#0b1622;--panel:#0d1926;--raised:#111e2c;--line:#1c2b39;--text:#edf5ff;--muted:#8ba1b8;--soft:#61758c;--accent:#00e081;--accent-bg:#073c29;--warn:#e9b864;--radius:12px;color:var(--text);font-size:14px;width:100%;min-width:0;max-width:1680px;margin:0 auto}
 .rh *{box-sizing:border-box}
 .rh button,.rh input,.rh textarea,.rh select{font:inherit}
 .rh button{cursor:pointer;color:inherit;border:1px solid var(--line);border-radius:8px;background:var(--raised);font-weight:600;padding:9px 13px}
@@ -52,8 +52,8 @@ const CSS = `
 .rh .quiet:hover{color:var(--text);border-color:var(--line)}
 .rh .link{background:transparent;border:none;color:var(--accent);padding:0;font-weight:600}
 .rh .top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px;flex-wrap:wrap}
-.rh h1{font-size:30px;letter-spacing:-1px;line-height:1.15;margin:0 0 4px}
-.rh .sub{font-size:14px;color:var(--muted);margin:0}
+.rh h1{font-size:30px;font-weight:900;letter-spacing:-0.025em;line-height:1.15;margin:0 0 4px;color:var(--text)}
+.rh .sub{font-size:14px;color:var(--muted);margin:4px 0 0}
 .rh .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:0 0 18px;overflow-x:auto}
 .rh .tabs button{border:none;background:transparent;color:var(--muted);border-radius:6px 6px 0 0;padding:12px 15px 13px;white-space:nowrap;border-bottom:2px solid transparent;font-size:13px}
 .rh .tabs button.selected{color:var(--accent);background:#0b261e;border-bottom-color:var(--accent)}
@@ -108,6 +108,22 @@ const CSS = `
 .rh .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px}
 .rh .stat{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:12px}
 .rh .stat b{font-size:22px;display:block}
+.rh .subtabs{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+.rh .subtab{border-radius:999px;padding:7px 14px;font-size:13px;background:var(--panel);border:1px solid var(--line);color:var(--muted)}
+.rh .subtab.on{border-color:var(--accent);background:var(--accent-bg);color:var(--text);font-weight:700}
+.rh .acct-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}
+.rh .acct-card{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:15px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.rh .acct-card .acct-head{display:flex;align-items:flex-start;gap:10px}
+.rh .acct-card .acct-head .glyph{width:28px;height:28px;font-size:11px;border-radius:8px}
+.rh .acct-card .acct-title{font-weight:700;font-size:15px;line-height:1.2}
+.rh .acct-card .acct-dest{font-size:11.5px;color:var(--soft);margin-top:2px}
+.rh .acct-card .acct-name{font-weight:600;font-size:13px;word-break:break-word}
+.rh .acct-card .acct-meta{font-size:12px;color:var(--muted)}
+.rh .acct-card .acct-actions{display:flex;flex-direction:column;gap:7px;margin-top:auto}
+.rh .acct-card .acct-actions button{width:100%;justify-content:center}
+.rh .mode-live{color:#ffb4b4;border-color:#5b2b2b;background:#241414}
+.rh .banner.info{border-color:#2c4254;color:var(--text);background:var(--panel)}
+.rh .banner.warn{border-color:#5b4722;color:var(--warn);background:#201c15}
 .rh .dialog-back{position:fixed;inset:0;background:#020810cc;display:flex;align-items:flex-start;justify-content:center;padding:40px 16px;z-index:60;overflow:auto}
 .rh .dialog{background:var(--surface);border:1px solid var(--line);border-radius:14px;max-width:640px;width:100%;padding:20px}
 .rh .banner{border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:10px 13px;margin-bottom:14px;font-size:13px}
@@ -129,6 +145,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   const [flagState, setFlagState] = useState<"loading" | "on" | "off">("loading");
   const [state, setState] = useState<RelayState | null>(null);
   const [tab, setTab] = useState<Tab>("compose");
+  const [accountView, setAccountView] = useState<"accounts" | "handles">("accounts");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>(["linkedin"]);
@@ -557,7 +574,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   };
 
   return (
-    <div className="rh" data-testid="relay-social-hub">
+    <div className="rh p-4 sm:p-6 md:p-8 w-full" data-testid="relay-social-hub">
       <style>{CSS}</style>
       <div className="top">
         <div>
@@ -565,7 +582,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
           <p className="sub">Create, customize and publish content across your connected social accounts.</p>
         </div>
         <div className="row">
-          <span className="badge warn">SIMULATION MODE · Relay {state.buildVersion}</span>
+          <span className={`badge ${state.livePublish ? "mode-live" : "warn"}`}>{state.livePublish ? "LIVE MODE" : "SIMULATION MODE"} · Relay {state.buildVersion}</span>
           <button className="primary" onClick={() => openGenerate(genPlatforms)}><Zap className="inline w-4 h-4 mr-1" />Generate Posts</button>
         </div>
       </div>
@@ -929,53 +946,119 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       {tab === "accounts" && (
         <div>
           <div className="card">
-            <div className="card-head"><div><h2>Connected accounts</h2><p className="small">Select the exact authorized destination for this project. Tokens are stored encrypted and never shown.</p></div><button onClick={() => setTab("compose")}>Back to Compose</button></div>
-            {PROVIDERS.map(p => {
-              const ch = RELAY_CHANNELS[p]!;
-              const acct = state.accounts[p];
-              const cfg = state.providerConfig[p];
-              return (
-                <div key={p} className="acct-row">
-                  <div className="row">
-                    <span className="glyph" style={{ background: ch.color }}>{ch.glyph}</span>
+            <div className="card-head" style={{ flexWrap: "wrap", alignItems: "flex-start" }}>
+              <div>
+                <h2 style={{ fontSize: 22 }}>Connected accounts</h2>
+                <p className="small" style={{ marginTop: 4 }}>Choose the exact destination for each network.</p>
+              </div>
+              <div className="row">
+                <span className={`badge ${state.livePublish ? "mode-live" : "warn"}`}>{state.livePublish ? "LIVE MODE" : "SIMULATION MODE"}</span>
+                <button onClick={() => { void loadState(); }}><RefreshCw className="inline w-3.5 h-3.5 mr-1" />Refresh</button>
+                <button onClick={() => setTab("compose")}>Back to Compose</button>
+              </div>
+            </div>
+
+            <div className={`banner ${state.livePublish ? "warn" : "info"}`} role="status">
+              {state.livePublish
+                ? "Local live test: real provider requests. Only authorize posts to your own test accounts."
+                : "Simulation mode: no provider requests leave this environment. Real connections unlock once provider apps are configured on this deployment."}
+            </div>
+
+            <div className="subtabs" role="tablist" aria-label="Connected accounts views">
+              <button type="button" role="tab" aria-selected={accountView === "accounts"} className={`subtab ${accountView === "accounts" ? "on" : ""}`} onClick={() => setAccountView("accounts")}>Accounts</button>
+              <button type="button" role="tab" aria-selected={accountView === "handles"} className={`subtab ${accountView === "handles" ? "on" : ""}`} onClick={() => setAccountView("handles")}>Social handles</button>
+            </div>
+
+            {accountView === "accounts" && (
+              <>
+                <div className="acct-grid">
+                  {PROVIDERS.map(p => {
+                    const ch = RELAY_CHANNELS[p]!;
+                    const acct = state.accounts[p];
+                    const cfg = state.providerConfig[p];
+                    const authorized = !!acct;
+                    return (
+                      <div key={p} className="acct-card" data-testid={`relay-account-card-${p}`}>
+                        <div className="acct-head">
+                          <span className="glyph" style={{ background: ch.color }}>{ch.glyph}</span>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div className="acct-title">{ch.name}</div>
+                            <div className="acct-dest">{ch.destination}</div>
+                          </div>
+                          <span className={`badge ${authorized ? "ok" : cfg?.configured ? "warn" : ""}`}>
+                            {authorized ? "Authorized" : cfg?.configured ? "Not connected" : "Unavailable"}
+                          </span>
+                        </div>
+                        <div>
+                          {authorized ? (
+                            <>
+                              <div className="acct-name">{acct.name}</div>
+                              <div className="acct-meta">{acct.kind ?? (p === "linkedin" ? "Member or company" : ch.destination)}{acct.pageId ? ` · ${acct.pageId}` : ""} · ID {acct.id}</div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="acct-name muted">No destination selected</div>
+                              <div className="acct-meta">{cfg?.configured ? `Authorize ${ch.name} for this project.` : (cfg?.reason ?? "Provider app credentials are not configured on this environment.")}</div>
+                            </>
+                          )}
+                        </div>
+                        <div className="acct-actions">
+                          {authorized ? (
+                            <>
+                              <button className="primary" onClick={() => startOAuth(p)}>Reconnect OAuth</button>
+                              <button onClick={() => disconnect(p)}>Disconnect</button>
+                            </>
+                          ) : cfg?.configured ? (
+                            <button className="primary" onClick={() => startOAuth(p)}>Connect {ch.name}</button>
+                          ) : (
+                            <button disabled title={cfg?.reason ?? "Provider not configured"}>Connect unavailable</button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <div className="acct-card" data-testid="relay-account-card-x">
+                    <div className="acct-head">
+                      <span className="glyph" style={{ background: "#000" }}>X</span>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div className="acct-title">X</div>
+                        <div className="acct-dest">Manual sharing only</div>
+                      </div>
+                      <span className="badge">No API adapter</span>
+                    </div>
                     <div>
-                      <b>{ch.name}</b>
-                      <div className="small">{acct ? `Authorized: ${acct.name}` : cfg?.configured ? "Not connected" : (cfg?.reason ?? "Provider app credentials not configured on this environment.")}</div>
+                      <div className="acct-name muted">No destination selected</div>
+                      <div className="acct-meta">Relay v0.2.12 has no X publishing adapter. Use Copy post / Download PNG in Posts to share manually.</div>
+                    </div>
+                    <div className="acct-actions">
+                      <button onClick={() => setTab("posts")}>Open Posts</button>
                     </div>
                   </div>
-                  <div className="row">
-                    {acct ? (
-                      <><span className="badge ok">Connected</span><button onClick={() => startOAuth(p)}>Reconnect</button><button onClick={() => disconnect(p)}>Disconnect</button></>
-                    ) : cfg?.configured ? (
-                      <button className="primary" onClick={() => startOAuth(p)}>Connect</button>
-                    ) : <span className="badge">Unavailable</span>}
-                  </div>
                 </div>
-              );
-            })}
-            <div className="acct-row">
-              <div className="row"><span className="glyph" style={{ background: "#000" }}>X</span><div><b>X</b><div className="small">Manual sharing only — Relay v0.2.12 has no X API adapter. Use Copy post / Download PNG in Posts.</div></div></div>
-              <span className="badge">Manual sharing</span>
-            </div>
-          </div>
+                <p className="small" style={{ marginTop: 12 }}>Tokens are stored encrypted and never displayed. Reconnect before a local live test if a provider session has expired.</p>
+              </>
+            )}
 
-          <div className="card">
-            <div className="card-head">
-              <div><h2>Your social handles</h2><p className="small">Reference only — handles do not grant publishing authorization.</p></div>
-              {!handleEdit ? <button onClick={() => setHandleEdit({ ...handles })}>Edit social handles</button> : (
-                <div className="row"><button onClick={() => setHandleEdit(null)}>Cancel</button><button className="primary" onClick={saveHandles}>Save handles</button></div>
-              )}
-            </div>
-            <div className="stats">
-              {["linkedin", "instagram", "tiktok", "x", "facebook", "youtube"].map(p => (
-                <div key={p} className="stat">
-                  <span className="small">{RELAY_CHANNELS[p]?.name ?? "X"}</span>
-                  {handleEdit ? (
-                    <input type="text" value={handleEdit[p] ?? ""} onChange={e => setHandleEdit({ ...handleEdit, [p]: e.target.value })} aria-label={`${p} handle`} />
-                  ) : <div>{handles[p] || <span className="muted">—</span>}</div>}
+            {accountView === "handles" && (
+              <div>
+                <div className="card-head">
+                  <div><h3 style={{ fontSize: 15 }}>Your social handles</h3><p className="small">Reference only — handles do not grant publishing authorization.</p></div>
+                  {!handleEdit ? <button onClick={() => setHandleEdit({ ...handles })}>Edit social handles</button> : (
+                    <div className="row"><button onClick={() => setHandleEdit(null)}>Cancel</button><button className="primary" onClick={saveHandles}>Save handles</button></div>
+                  )}
                 </div>
-              ))}
-            </div>
+                <div className="stats">
+                  {["linkedin", "instagram", "tiktok", "x", "facebook", "youtube"].map(p => (
+                    <div key={p} className="stat">
+                      <span className="small">{RELAY_CHANNELS[p]?.name ?? "X"}</span>
+                      {handleEdit ? (
+                        <input type="text" value={handleEdit[p] ?? ""} onChange={e => setHandleEdit({ ...handleEdit, [p]: e.target.value })} aria-label={`${p} handle`} />
+                      ) : <div>{handles[p] || <span className="muted">—</span>}</div>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
