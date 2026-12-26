@@ -124,6 +124,9 @@ const CSS = `
 .rh .mode-live{color:#ffb4b4;border-color:#5b2b2b;background:#241414}
 .rh .banner.info{border-color:#2c4254;color:var(--text);background:var(--panel)}
 .rh .banner.warn{border-color:#5b4722;color:var(--warn);background:#201c15}
+.rh .chip .caret{color:var(--muted);font-size:11px;line-height:1}
+.rh .review-dest{display:flex;gap:10px;align-items:flex-start;padding:12px 0;border-top:1px solid var(--line)}
+.rh .review-dest .review-caption{font-size:12px;color:var(--muted);margin-top:4px;white-space:pre-wrap;word-break:break-word}
 .rh .dialog-back{position:fixed;inset:0;background:#020810cc;display:flex;align-items:flex-start;justify-content:center;padding:40px 16px;z-index:60;overflow:auto}
 .rh .dialog{background:var(--surface);border:1px solid var(--line);border-radius:14px;max-width:640px;width:100%;padding:20px}
 .rh .banner{border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:10px 13px;margin-bottom:14px;font-size:13px}
@@ -158,6 +161,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   const [scheduleOn, setScheduleOn] = useState(false);
   const [scheduledAt, setScheduledAt] = useState("");
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [confirmChecked, setConfirmChecked] = useState(false);
   const [checks, setChecks] = useState<CheckResult[]>([]);
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -299,6 +303,8 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   const captionForPreview = ((draft.variants[previewPlatform]?.caption as string | undefined) ?? draft.caption) || "";
   const connectedCount = selected.filter(p => state.accounts[p]).length;
   const yt = (draft.variants.youtube ?? {}) as YT;
+  const fmtSize = (n: number) => n >= 1048576 ? `${(n / 1048576).toFixed(2)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
+  const mediaMeta = asset ? `${asset.mime} · ${fmtSize(asset.size)}${asset.kind === "video" && typeof asset.duration === "number" ? ` · ${asset.duration.toFixed(1)} sec` : ""}` : "";
   const tt = (draft.variants.tiktok ?? {}) as TT;
 
   const patchVariant = (platform: string, patch: Record<string, unknown>) => {
@@ -407,6 +413,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     try {
       const result = await runCheck();
       if (!result.length) throw new Error("Select at least one destination.");
+      setConfirmChecked(false);
       setReviewOpen(true);
     } catch (err) { setError(err instanceof Error ? err.message : "Could not check readiness"); }
   };
@@ -423,6 +430,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
         }),
       }) as Batch;
       setReviewOpen(false);
+      setConfirmChecked(false);
       setNotice(scheduleOn && scheduledAt ? "Scheduled in the publishing queue (simulation mode)." : `Simulated publication created for ${result.jobs.length} destination(s).`);
       setDraft({ caption: "", variants: {} }); setUseCustom({}); setAssetInfo(null); setLocalPreview(null); setDraftDirty(false); setScheduledAt(""); setScheduleOn(false);
       setTab("queue");
@@ -556,7 +564,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
           </div>
           {captionNode}
           {media}
-          <div className="preview-foot"><span>message + media</span><span>{captionForPreview.length} / 63206</span></div>
+          <div className="preview-foot"><span>message / description + media</span><span>{captionForPreview.length} / 63206</span></div>
         </div>
       );
     }
@@ -613,8 +621,11 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       {tab === "compose" && (
         <div className="layout">
           <div className="card">
-            <div className="card-head">
-              <h2>Create a post</h2>
+            <div className="card-head" style={{ alignItems: "flex-start" }}>
+              <div>
+                <h2 style={{ fontSize: 22 }}>Create a post</h2>
+                <p className="small" style={{ marginTop: 4 }}>Prepare your content once. Tailor it to every destination.</p>
+              </div>
               <button className="link" onClick={() => setTab("posts")}>Use generated post ↗</button>
             </div>
             <div className="card-head"><h3>Destinations</h3><button className="quiet" onClick={() => setTab("accounts")}>Manage accounts</button></div>
@@ -626,13 +637,13 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                   <button key={p} type="button" className={`chip ${on ? "on" : ""}`} aria-pressed={on} onClick={() => toggleDestination(p)}>
                     <span className="glyph" style={{ background: ch.color }}>{ch.glyph}</span>
                     <span>{ch.name}</span>
-                    {on && <span className="tick" aria-label="selected">✓</span>}
+                    {on && <><span className="tick" aria-label="selected">✓</span><span className="caret" aria-hidden="true">▾</span></>}
                     <span className="small">{state.accounts[p] ? "connected" : "not connected"}</span>
                   </button>
                 );
               })}
             </div>
-            <p className="small">{connectedCount} of {selected.length} selected accounts connected · X remains manual sharing only.</p>
+            <p className="small">{connectedCount} of {selected.length} selected accounts connected.</p>
 
             <div className="card-head" style={{ marginTop: 14, marginBottom: 4 }}>
               <h3>Shared content</h3>
@@ -678,7 +689,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                   : <img className="mini-preview" src={previewUrl} alt="Attached preview" />)}
                 <div style={{ flex: 1, minWidth: 160 }}>
                   <div className="name">{asset.name ?? asset.id}</div>
-                  <div className="small">{asset.mime} · {asset.size < 1024 ? `${asset.size} B` : `${Math.round(asset.size / 1024)} KB`} · <span className="badge">{asset.kind}</span></div>
+                  <div className="small">{mediaMeta} · <span className="badge">{asset.kind}</span></div>
                 </div>
                 <div className="row">
                   {asset.kind === "image" && (asset.mime !== "image/jpeg" || selected.includes("instagram")) && (
@@ -689,7 +700,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                 </div>
               </div>
             )}
-            <p className="small" style={{ marginTop: 6 }}>You can add a compatible JPEG copy when the provider requires it.</p>
+            {(!asset || asset.kind === "image") && <p className="small" style={{ marginTop: 6 }}>You can add a compatible JPEG copy when the provider requires it.</p>}
 
             <h3 style={{ marginTop: 16 }}>Customize for platforms</h3>
             <div className="chips" role="tablist" aria-label="Platform customization">
@@ -817,7 +828,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
           </div>
 
           <div className="card">
-            <div className="card-head"><h2>Post preview</h2><span className="badge">Stable preview</span></div>
+            <div className="card-head"><h2>Post preview</h2><span className="badge">Illustrative layout</span></div>
             <div className="chips">
               {selected.map(p => <button key={p} type="button" className={`chip ${previewPlatform === p ? "on" : ""}`} onClick={() => setPreviewPlatform(p)}>{RELAY_CHANNELS[p]!.name}</button>)}
             </div>
@@ -837,7 +848,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                   <span className="glyph" style={{ background: RELAY_CHANNELS[c.id]?.color ?? "#333" }}>{RELAY_CHANNELS[c.id]?.glyph ?? "?"}</span>
                   <div style={{ flex: 1 }}>
                     <b>{RELAY_CHANNELS[c.id]?.name ?? c.id}</b>
-                    {ready ? <div className="small">Supported content for {RELAY_CHANNELS[c.id]?.destination}.</div> : c.errors.map((e, i) => <div key={i} className="small" style={{ color: "#ff9a9a" }}>{e}</div>)}
+                    {ready ? <div className="small">{RELAY_CHANNELS[c.id]?.destination}{kind !== "text" ? ` · ${kind}` : ""}.</div> : c.errors.map((e, i) => <div key={i} className="small" style={{ color: "#ff9a9a" }}>{e}</div>)}
                   </div>
                   <span className={`badge ${ready ? "ok" : "warn"}`}>{ready ? "Ready" : "Needs input"}</span>
                 </div>
@@ -1064,26 +1075,51 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       )}
 
       {reviewOpen && (
-        <div className="dialog-back" role="dialog" aria-modal="true" aria-label="Review post">
+        <div className="dialog-back" role="dialog" aria-modal="true" aria-label="Review publication">
           <div className="dialog">
-            <div className="card-head"><h2>Review post</h2><button className="quiet" onClick={() => setReviewOpen(false)}>Close</button></div>
-            <p className="small">Simulation mode: confirming creates a simulated queue entry. Nothing will be posted to any social network.</p>
-            <div style={{ margin: "12px 0" }}>
-              {checks.map(c => (
-                <div key={c.id} className="ready-row">
-                  <span className="glyph" style={{ background: RELAY_CHANNELS[c.id]?.color ?? "#333" }}>{RELAY_CHANNELS[c.id]?.glyph ?? "?"}</span>
-                  <div style={{ flex: 1 }}><b>{RELAY_CHANNELS[c.id]?.name}</b>{c.errors.map((e, i) => <div key={i} className="small" style={{ color: "#ff9a9a" }}>{e}</div>)}</div>
-                  <span className={`badge ${c.errors.length ? "err" : "ok"}`}>{c.errors.length ? "Blocked" : "Ready"}</span>
-                </div>
-              ))}
+            <div className="card-head" style={{ alignItems: "flex-start" }}>
+              <div>
+                <h2>{state.livePublish ? "Review live publication" : "Review publication"}</h2>
+                <p className="small" style={{ marginTop: 4 }}>
+                  {state.livePublish
+                    ? "Publish now. Real content will be sent to the accounts below."
+                    : "Simulation mode. Confirming creates simulated queue entries; nothing will be posted to any social network."}
+                </p>
+              </div>
+              <button className="quiet" onClick={() => { setReviewOpen(false); setConfirmChecked(false); }}>Close</button>
             </div>
-            {scheduleOn && scheduledAt && <p className="small">Scheduled for {new Date(scheduledAt).toLocaleString()}</p>}
-            <p className="small">I confirm the destinations, content and timing above.</p>
+            <div>
+              {checks.map(c => {
+                const ch = RELAY_CHANNELS[c.id];
+                const acct = state.accounts[c.id];
+                const ready = c.errors.length === 0;
+                const cap = ((draft.variants[c.id]?.caption as string | undefined) ?? draft.caption ?? "").trim();
+                return (
+                  <div key={c.id} className="review-dest">
+                    <span className="glyph" style={{ background: ch?.color ?? "#333" }}>{ch?.glyph ?? "?"}</span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div><b>{ch?.name ?? c.id} · {acct?.name ?? `${ch?.name ?? c.id} (not connected)`}</b></div>
+                      <div className="small">{kind}{asset?.name ? ` · ${asset.name}` : ""}{asset ? ` · ${mediaMeta}` : ""}</div>
+                      <div className="review-caption">{cap ? (cap.length > 220 ? `${cap.slice(0, 220)}…` : cap) : "No caption"}</div>
+                      {!ready && c.errors.map((e, i) => <div key={i} className="small" style={{ color: "#ff9a9a", marginTop: 4 }}>{e}</div>)}
+                    </div>
+                    <span className={`badge ${ready ? "ok" : "err"}`}>{ready ? "Ready" : "Blocked"}</span>
+                  </div>
+                );
+              })}
+            </div>
+            {scheduleOn && scheduledAt && <p className="small" style={{ marginTop: 10 }}>Scheduled for {new Date(scheduledAt).toLocaleString()}</p>}
+            <label className="check" style={{ marginTop: 12 }}>
+              <input type="checkbox" checked={confirmChecked} onChange={e => setConfirmChecked(e.target.checked)} data-testid="relay-review-confirm" />
+              {state.livePublish
+                ? "I authorize these exact real posts, including TikTok consent if selected."
+                : "I confirm these destinations and content for simulated publication."}
+            </label>
             <div className="actions">
-              <button onClick={() => setReviewOpen(false)}>Back</button>
-              <button className="primary" onClick={publish} disabled={busy === "publish" || checks.some(c => c.errors.length > 0)}>
-                {busy === "publish" ? "Queueing…" : scheduleOn && scheduledAt ? "Confirm & schedule" : "Confirm publication"}
+              <button className="primary" onClick={publish} disabled={busy === "publish" || !confirmChecked || checks.some(c => c.errors.length > 0)} data-testid="relay-review-authorize">
+                {busy === "publish" ? "Queueing…" : state.livePublish ? "Authorize real publication" : (scheduleOn && scheduledAt ? "Confirm & schedule" : "Confirm simulated publication")}
               </button>
+              <button onClick={() => { setReviewOpen(false); setConfirmChecked(false); }}>Close</button>
             </div>
           </div>
         </div>
