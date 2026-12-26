@@ -618,7 +618,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
             <div className="counter">{draft.caption.length} characters</div>
 
             <label>Media</label>
-            <input ref={fileRef} type="file" accept={MEDIA_ACCEPT} onChange={onFileInput} style={{ display: "none" }} aria-label="Choose an image or video file" data-testid="relay-file-input" />
+            <input ref={fileRef} type="file" accept={MEDIA_ACCEPT} onChange={onFileInput} style={{ position: "absolute", width: 1, height: 1, opacity: 0, overflow: "hidden" }} aria-label="Choose an image or video file" data-testid="relay-file-input" tabIndex={-1} />
             {!asset ? (
               <div
                 className={`dropzone ${dragOver ? "drag" : ""}`}
