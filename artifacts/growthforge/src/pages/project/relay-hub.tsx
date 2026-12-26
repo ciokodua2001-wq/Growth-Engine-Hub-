@@ -111,7 +111,7 @@ const CSS = `
 .rh .subtabs{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
 .rh .subtab{border-radius:999px;padding:7px 14px;font-size:13px;background:var(--panel);border:1px solid var(--line);color:var(--muted)}
 .rh .subtab.on{border-color:var(--accent);background:var(--accent-bg);color:var(--text);font-weight:700}
-.rh .acct-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}
+.rh .acct-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:14px}
 .rh .acct-card{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:15px;display:flex;flex-direction:column;gap:12px;min-width:0}
 .rh .acct-card .acct-head{display:flex;align-items:flex-start;gap:10px}
 .rh .acct-card .acct-head .glyph{width:28px;height:28px;font-size:11px;border-radius:8px}
