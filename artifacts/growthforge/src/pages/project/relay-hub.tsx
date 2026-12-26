@@ -643,7 +643,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                 data-testid="relay-media-input"
                 style={asset
                   ? { position: "absolute", width: 1, height: 1, opacity: 0, overflow: "hidden" }
-                  : { position: "absolute", inset: 0, width: "100%", height: "100%", opacity: 0, cursor: "pointer", zIndex: 2 }}
+                  : { position: "absolute", inset: 0, width: "100%", height: "100%", opacity: 0.01, cursor: "pointer", zIndex: 2 }}
               />
             </div>
             {asset && (
