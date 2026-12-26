@@ -149,6 +149,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   const [state, setState] = useState<RelayState | null>(null);
   const [tab, setTab] = useState<Tab>("compose");
   const [accountView, setAccountView] = useState<"accounts" | "handles">("accounts");
+  const [confirmDisconnect, setConfirmDisconnect] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>(["linkedin"]);
@@ -494,7 +495,6 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     } catch (err) { setError(err instanceof Error ? err.message : "Could not select destination"); }
   };
   const disconnect = async (provider: string) => {
-    if (!window.confirm(`Disconnect ${RELAY_CHANNELS[provider]?.name} from this project?`)) return;
     try { await api("/disconnect", { ...jpost, body: JSON.stringify({ id: provider }) }); if (provider === "tiktok") setTtCreator(null); setNotice("Disconnected."); void loadState(); }
     catch (err) { setError(err instanceof Error ? err.message : "Disconnect failed"); }
   };
@@ -1028,10 +1028,17 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                         </div>
                         <div className="acct-actions">
                           {authorized ? (
-                            <>
-                              <button className="primary" onClick={() => reconnectAccount(p)}>Reconnect OAuth</button>
-                              <button onClick={() => disconnect(p)}>Disconnect</button>
-                            </>
+                            confirmDisconnect === p ? (
+                              <>
+                                <button className="primary" onClick={() => { setConfirmDisconnect(null); void disconnect(p); }}>Confirm disconnect</button>
+                                <button onClick={() => setConfirmDisconnect(null)}>Cancel</button>
+                              </>
+                            ) : (
+                              <>
+                                <button className="primary" onClick={() => reconnectAccount(p)}>Reconnect OAuth</button>
+                                <button onClick={() => setConfirmDisconnect(p)}>Disconnect</button>
+                              </>
+                            )
                           ) : cfg?.configured ? (
                             <button className="primary" onClick={() => startOAuth(p)}>Connect {ch.name}</button>
                           ) : (
