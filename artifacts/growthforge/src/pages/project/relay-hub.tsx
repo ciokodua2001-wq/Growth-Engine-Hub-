@@ -315,7 +315,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body?.error ?? "Upload failed");
-      const meta = { ...(body as AssetMeta), name: (body as AssetMeta).name ?? file.name };
+      const meta = { ...(body as AssetMeta), name: file.name };
       if (localPreview) URL.revokeObjectURL(localPreview);
       setLocalPreview(URL.createObjectURL(file));
       setAssetInfo(meta);
@@ -661,7 +661,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                   : <img className="mini-preview" src={previewUrl} alt="Attached preview" />)}
                 <div style={{ flex: 1, minWidth: 160 }}>
                   <div className="name">{asset.name ?? asset.id}</div>
-                  <div className="small">{asset.mime} · {Math.round(asset.size / 1024)} KB · <span className="badge">{asset.kind}</span></div>
+                  <div className="small">{asset.mime} · {asset.size < 1024 ? `${asset.size} B` : `${Math.round(asset.size / 1024)} KB`} · <span className="badge">{asset.kind}</span></div>
                 </div>
                 <div className="row">
                   {asset.kind === "image" && (asset.mime !== "image/jpeg" || selected.includes("instagram")) && (
