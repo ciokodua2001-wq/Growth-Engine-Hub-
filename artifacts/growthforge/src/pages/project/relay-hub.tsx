@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type ChangeEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type ChangeEvent, type DragEvent } from "react";
 import { useParams, useSearch } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useListSocialPosts, useGenerateSocialPosts, useGetContentCalendar, useGetProject,
   getListSocialPostsQueryKey,
 } from "@workspace/api-client-react";
-import { Loader2, Zap, Copy, Check, Download, RefreshCw, CalendarIcon, AlertCircle } from "lucide-react";
+import { Loader2, Zap, Copy, Download, RefreshCw, AlertCircle, Upload, X } from "lucide-react";
 import GenerateModal from "@/components/ui/generate-modal";
 
 const RELAY_CHANNELS: Record<string, { name: string; glyph: string; color: string; kinds: string[]; max: number; destination: string }> = {
@@ -17,6 +17,8 @@ const RELAY_CHANNELS: Record<string, { name: string; glyph: string; color: strin
 };
 const PROVIDERS = ["linkedin", "instagram", "tiktok", "facebook", "youtube"];
 const SOCIAL_STEPS = ["Analyzing platform trends...", "Crafting platform-native hooks...", "Writing engaging captions...", "Adding hashtag strategy...", "Scheduling content calendar..."];
+const MEDIA_ACCEPT = "image/jpeg,image/png,image/webp,image/gif,image/avif,image/bmp,video/mp4,video/quicktime,video/webm";
+const SAMPLE_CAPTION = "Better decisions start with better insights. Turn your growth opportunities into a focused strategy with GrowthForge AI. #GrowthStrategy #BusinessGrowth";
 
 type Tab = "compose" | "posts" | "calendar" | "queue" | "accounts";
 interface AssetMeta { id: string; name?: string; mime: string; kind: "image" | "video"; size: number; duration?: number; jpegCopy?: AssetMeta }
@@ -27,24 +29,29 @@ interface QueueJob { id: string; channel: string; status: string; caption: strin
 interface Batch { id: string; key: string; createdAt: string; jobs: QueueJob[] }
 interface RelayState {
   buildVersion: string; mode: string; livePublish: boolean; enabled: boolean;
-  channels: typeof RELAY_CHANNELS; accounts: Record<string, Account>; draft: Draft | null; draftRevision: number;
-  batches: Batch[]; assets: Record<string, AssetMeta>; providerConfig: Record<string, ProviderCfg>;
+  accounts: Record<string, Account>; draft: Draft | null; draftRevision: number;
+  batches: Batch[]; providerConfig: Record<string, ProviderCfg>;
 }
 interface LegacyPost { id: number; platform: string; caption: string; hashtags?: string | null; cta?: string | null; status?: string; scheduledAt?: string | null }
+interface TikTokCreator { username: string; nickname: string; privacyOptions: string[]; commentDisabled: boolean; duetDisabled: boolean; stitchDisabled: boolean; maxDuration: number; simulated: boolean; ticket: string }
+interface CheckResult { id: string; errors: string[] }
+interface YT { title?: string; privacy?: string; madeForKids?: boolean; synthetic?: boolean; tags?: string; category?: string; language?: string; license?: string; paidPromotion?: boolean; embeddable?: boolean; notifySubscribers?: boolean }
+interface TT { caption?: string; privacy?: string; disclosure?: { own?: boolean; paid?: boolean; ai?: boolean; confirmed?: boolean }; allowComment?: boolean; allowDuet?: boolean; allowStitch?: boolean }
 
 const CSS = `
-.rh{--bg:#071019;--surface:#0b1622;--panel:#0d1926;--raised:#111e2c;--line:#1c2b39;--text:#edf5ff;--muted:#8ba1b8;--soft:#61758c;--accent:#00e081;--accent-bg:#073c29;--warn:#e9b864;--radius:12px;color:var(--text);font-size:14px}
+.rh{--surface:#0b1622;--panel:#0d1926;--raised:#111e2c;--line:#1c2b39;--text:#edf5ff;--muted:#8ba1b8;--soft:#61758c;--accent:#00e081;--accent-bg:#073c29;--warn:#e9b864;--radius:12px;color:var(--text);font-size:14px}
 .rh *{box-sizing:border-box}
 .rh button,.rh input,.rh textarea,.rh select{font:inherit}
 .rh button{cursor:pointer;color:inherit;border:1px solid var(--line);border-radius:8px;background:var(--raised);font-weight:600;padding:9px 13px}
-.rh button:hover{border-color:#385363}
+.rh button:hover:not(:disabled){border-color:#385363}
 .rh button:disabled{opacity:.46;cursor:default}
-.rh button:focus-visible,.rh select:focus-visible,.rh textarea:focus-visible,.rh input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.rh button:focus-visible,.rh select:focus-visible,.rh textarea:focus-visible,.rh input:focus-visible,.rh .dropzone:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rh .primary{background:var(--accent);border-color:var(--accent);color:#061d13;font-weight:750}
-.rh .primary:hover{background:#25ed98;border-color:#25ed98}
-.rh .quiet{background:transparent;border-color:transparent;color:var(--muted);padding:8px 10px}
+.rh .primary:hover:not(:disabled){background:#25ed98;border-color:#25ed98}
+.rh .quiet{background:transparent;border-color:transparent;color:var(--muted);padding:7px 9px}
 .rh .quiet:hover{color:var(--text);border-color:var(--line)}
-.rh .top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.rh .link{background:transparent;border:none;color:var(--accent);padding:0;font-weight:600}
+.rh .top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px;flex-wrap:wrap}
 .rh h1{font-size:30px;letter-spacing:-1px;line-height:1.15;margin:0 0 4px}
 .rh .sub{font-size:14px;color:var(--muted);margin:0}
 .rh .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:0 0 18px;overflow-x:auto}
@@ -53,29 +60,45 @@ const CSS = `
 .rh .layout{display:grid;grid-template-columns:minmax(0,1.23fr) minmax(340px,1fr);gap:18px;align-items:start}
 @media(max-width:1050px){.rh .layout{grid-template-columns:1fr}}
 .rh .card{border:1px solid var(--line);background:var(--surface);border-radius:var(--radius);padding:18px;margin-bottom:16px}
-.rh .card-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px}
+.rh .card-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}
 .rh h2{font-size:17px;margin:0}
 .rh h3{font-size:14px;margin:0 0 8px}
 .rh .small{font-size:12px;color:var(--muted)}
 .rh label{display:block;font-size:12px;color:var(--muted);margin:10px 0 5px;font-weight:600}
 .rh textarea,.rh input[type=text],.rh input[type=datetime-local],.rh select{width:100%;background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:10px;font-size:13px}
-.rh textarea{min-height:110px;resize:vertical}
+.rh textarea:disabled{opacity:.55}
+.rh textarea{min-height:104px;resize:vertical}
+.rh .counter{text-align:right;font-size:12px;color:var(--soft);margin-top:4px}
 .rh .chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px}
-.rh .chip{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:999px;padding:7px 12px;background:var(--panel);font-size:13px}
-.rh .chip.on{border-color:var(--accent);background:var(--accent-bg);color:var(--text)}
-.rh .glyph{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:#fff}
+.rh .chip{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;padding:7px 11px;background:var(--panel);font-size:13px}
+.rh .chip.on{border-color:var(--accent);background:var(--accent-bg)}
+.rh .chip .tick{color:var(--accent);font-weight:800}
+.rh .glyph{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;color:#fff;flex:none}
 .rh .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .rh .spread{justify-content:space-between}
-.rh .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}
+.rh .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap;align-items:center}
 .rh .badge{font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
 .rh .badge.ok{color:var(--accent);border-color:#1f6b4d;background:#0b261e}
 .rh .badge.warn{color:var(--warn);border-color:#5b4722;background:#201c15}
 .rh .badge.err{color:#ff9a9a;border-color:#6b2b2b;background:#2a1515}
-.rh .preview-phone{border:1px solid var(--line);border-radius:14px;background:var(--panel);padding:14px}
+.rh .dropzone{border:1.5px dashed #2c4254;border-radius:10px;background:var(--panel);padding:20px 14px;text-align:center;cursor:pointer;transition:border-color .15s,background .15s}
+.rh .dropzone:hover,.rh .dropzone.drag{border-color:var(--accent);background:#0c201c}
+.rh .dropzone .drop-title{color:var(--accent);font-weight:700;font-size:13px;margin-top:4px}
+.rh .dropzone .drop-hint{font-size:11.5px;color:var(--soft);margin-top:4px}
+.rh .asset-chip{display:flex;gap:10px;align-items:center;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px;margin-top:10px;flex-wrap:wrap}
+.rh .asset-chip .name{font-size:13px;font-weight:600;word-break:break-all}
+.rh .mini-preview{width:64px;height:64px;border-radius:8px;object-fit:cover;background:#0a1723;border:1px solid var(--line)}
+.rh .panel{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:12px;margin-top:10px}
+.rh .check{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:var(--text);margin:7px 0;font-weight:500}
+.rh .check input{margin-top:2px;accent-color:var(--accent)}
+.rh .custom-cap{display:flex;gap:8px;align-items:center;font-size:13px;margin:4px 0 8px}
+.rh .custom-cap input{accent-color:var(--accent)}
+.rh .preview-phone{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:14px}
 .rh .preview-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .rh .avatar{width:34px;height:34px;border-radius:50%;background:#102535;color:var(--accent);display:flex;align-items:center;justify-content:center;font-weight:800}
-.rh .creative{border:1px solid var(--line);border-radius:10px;background:linear-gradient(135deg,#0f2233,#123a32);min-height:180px;display:flex;align-items:center;justify-content:center;margin:10px 0;overflow:hidden;position:relative}
+.rh .creative{border:1px solid var(--line);border-radius:10px;background:#0a1723;min-height:150px;display:flex;align-items:center;justify-content:center;margin:10px 0;overflow:hidden;position:relative;color:var(--soft);font-size:12.5px}
 .rh .creative img,.rh .creative video{max-width:100%;max-height:320px;display:block}
+.rh .preview-foot{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--soft);border-top:1px solid var(--line);padding-top:8px;margin-top:8px}
 .rh .ready-row{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
 .rh .post-card{border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:14px;margin-bottom:12px}
 .rh .queue-table{width:100%;border-collapse:collapse;font-size:13px}
@@ -114,20 +137,29 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   const [draftDirty, setDraftDirty] = useState(false);
   const [customPlatform, setCustomPlatform] = useState("linkedin");
   const [previewPlatform, setPreviewPlatform] = useState("linkedin");
+  const [useCustom, setUseCustom] = useState<Record<string, boolean>>({});
+  const [scheduleOn, setScheduleOn] = useState(false);
   const [scheduledAt, setScheduledAt] = useState("");
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [checks, setChecks] = useState<Array<{ id: string; errors: string[] }>>([]);
+  const [checks, setChecks] = useState<CheckResult[]>([]);
+  const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [localPreview, setLocalPreview] = useState<string | null>(null);
   const [assetInfo, setAssetInfo] = useState<AssetMeta | null>(null);
   const [assetUploading, setAssetUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [jpegBusy, setJpegBusy] = useState(false);
   const [oauthSelection, setOauthSelection] = useState<{ provider: string; select: string; choices: Account[] } | null>(null);
   const [genOpen, setGenOpen] = useState(false);
   const [genPlatforms, setGenPlatforms] = useState<string[]>(["linkedin", "instagram", "facebook"]);
   const [handles, setHandles] = useState<Record<string, string>>({});
   const [handleEdit, setHandleEdit] = useState<Record<string, string> | null>(null);
-  const [expandedBatch, setExpandedBatch] = useState<string | null>(null);
+  const [expandedJob, setExpandedJob] = useState<string | null>(null);
+  const [ytAdvanced, setYtAdvanced] = useState(false);
+  const [ttCreator, setTtCreator] = useState<TikTokCreator | null>(null);
+  const [ttLoading, setTtLoading] = useState(false);
+  const [ttError, setTtError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const loadedRef = useRef(false);
 
@@ -143,33 +175,32 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     return body as never;
   }, [projectId]);
 
+  const jpost = { method: "POST", headers: { "Content-Type": "application/json" } };
+
   const loadState = useCallback(async () => {
     try {
       const res = await fetch(`/api/projects/${projectId}/relay/state`, { credentials: "include" });
-      if (res.status === 404 || res.status === 403) { setFlagState("off"); return; }
-      if (res.status === 401) { setFlagState("off"); return; }
       if (!res.ok) { setFlagState("off"); return; }
       const s = await res.json() as RelayState;
-      setState(s);
-      setFlagState("on");
+      setState(s); setFlagState("on");
       if (!loadedRef.current) {
         loadedRef.current = true;
-        if (s.draft) { setDraft(s.draft); }
+        if (s.draft) {
+          setDraft(s.draft);
+          const cu: Record<string, boolean> = {};
+          for (const [k, v] of Object.entries(s.draft.variants ?? {})) if (typeof v?.caption === "string") cu[k] = true;
+          setUseCustom(cu);
+        }
         setDraftRevision(s.draftRevision);
         const connected = PROVIDERS.filter(p => s.accounts[p]);
         const initial = connected.length ? connected.slice(0, 1) : ["linkedin"];
-        setSelected(initial);
-        setCustomPlatform(initial[0]!);
-        setPreviewPlatform(initial[0]!);
+        setSelected(initial); setCustomPlatform(initial[0]!); setPreviewPlatform(initial[0]!);
       }
-    } catch {
-      setFlagState("off");
-    }
+    } catch { setFlagState("off"); }
   }, [projectId]);
 
   useEffect(() => { void loadState(); }, [loadState]);
 
-  // Handle OAuth return params (?oauth=select|ready|failed&provider=...&select=...)
   useEffect(() => {
     if (flagState !== "on") return;
     const sp = new URLSearchParams(search);
@@ -181,14 +212,13 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     else if (oauth === "select") {
       const select = sp.get("select") ?? "";
       setTab("accounts");
-      api("/oauth/choices", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: provider, select }) })
+      api("/oauth/choices", { ...jpost, body: JSON.stringify({ id: provider, select }) })
         .then((r: { choices: Account[] }) => setOauthSelection({ provider, select, choices: r.choices }))
         .catch((e: Error) => setError(e.message));
     }
     window.history.replaceState({}, "", window.location.pathname);
   }, [flagState, search, api, loadState]);
 
-  // Load existing social handles (reference only — handles do not grant authorization)
   useEffect(() => {
     if (!projectId) return;
     fetch(`/api/projects/${projectId}/social-handles`, { credentials: "include" })
@@ -197,13 +227,11 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       .catch(() => undefined);
   }, [projectId]);
 
-  // Preview media: local object URL for fresh uploads, authenticated blob for persisted assets
   useEffect(() => {
     if (localPreview) { setPreviewUrl(localPreview); return; }
     const assetId = draft.asset?.id;
     if (!assetId) { setPreviewUrl(null); return; }
-    let url: string | null = null;
-    let cancelled = false;
+    let url: string | null = null; let cancelled = false;
     fetch(`/api/projects/${projectId}/relay/assets/${assetId}`, { credentials: "include" })
       .then(r => r.ok ? r.blob() : null)
       .then(blob => { if (!cancelled && blob) { url = URL.createObjectURL(blob); setPreviewUrl(url); } })
@@ -213,18 +241,57 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
 
   const asset = assetInfo ?? draft.asset ?? null;
   const kind = asset?.kind ?? "text";
-  const channelForPreview = RELAY_CHANNELS[previewPlatform] ?? RELAY_CHANNELS.linkedin!;
-  const captionForPreview = ((draft.variants[previewPlatform]?.caption as string | undefined) ?? draft.caption) || "";
+
+  // Live readiness check (debounced) whenever destinations/draft/ticket change.
+  useEffect(() => {
+    if (flagState !== "on" || !selected.length) { setChecks([]); return; }
+    const t = setTimeout(() => {
+      api("/check", { ...jpost, body: JSON.stringify({ draft, channels: selected, tiktokTicket: ttCreator?.ticket }) })
+        .then((r: CheckResult[]) => setChecks(r))
+        .catch(() => undefined);
+    }, 350);
+    return () => clearTimeout(t);
+  }, [flagState, draft, selected, ttCreator?.ticket, api]);
+
+  // Auto-load TikTok creator settings whenever TikTok is a selected destination.
+  useEffect(() => {
+    if (!selected.includes("tiktok") || ttCreator || ttLoading) return;
+    void refreshCreator();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected]);
+
+  const refreshCreator = async () => {
+    setTtLoading(true); setTtError(null);
+    try {
+      const info = await api("/tiktok/creator", { ...jpost, body: "{}" }) as TikTokCreator;
+      setTtCreator(info);
+      setDraft(d => {
+        const cur = (d.variants.tiktok ?? {}) as TT;
+        const keep = typeof cur.privacy === "string" && info.privacyOptions.includes(cur.privacy) ? cur.privacy : undefined;
+        return { ...d, variants: { ...d.variants, tiktok: { ...cur, ...(keep ? {} : { privacy: undefined }) } } };
+      });
+    } catch (e) { setTtError(e instanceof Error ? e.message : "Could not load TikTok creator settings"); }
+    finally { setTtLoading(false); }
+  };
 
   if (flagState === "loading") return <div className="flex items-center justify-center py-24 text-sm text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin mr-2" /> Loading Social Media Hub…</div>;
   if (flagState === "off" || !state) return <>{legacy}</>;
 
   const account = state.accounts[previewPlatform];
-  const setVariant = (platform: string, patch: Record<string, unknown>) => {
+  const channelForPreview = RELAY_CHANNELS[previewPlatform] ?? RELAY_CHANNELS.linkedin!;
+  const captionForPreview = ((draft.variants[previewPlatform]?.caption as string | undefined) ?? draft.caption) || "";
+  const connectedCount = selected.filter(p => state.accounts[p]).length;
+  const yt = (draft.variants.youtube ?? {}) as YT;
+  const tt = (draft.variants.tiktok ?? {}) as TT;
+
+  const patchVariant = (platform: string, patch: Record<string, unknown>) => {
     setDraftDirty(true);
     setDraft(d => ({ ...d, variants: { ...d.variants, [platform]: { ...(d.variants[platform] ?? {}), ...patch } } }));
   };
+  const setYT = (patch: Partial<YT>) => patchVariant("youtube", patch as Record<string, unknown>);
+  const setTT = (patch: Partial<TT>) => patchVariant("tiktok", patch as Record<string, unknown>);
   const setCaption = (v: string) => { setDraftDirty(true); setDraft(d => ({ ...d, caption: v })); };
+
   const toggleDestination = (p: string) => {
     setDraftDirty(true);
     setSelected(sel => {
@@ -234,10 +301,13 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       return next;
     });
   };
+  const toggleCustomCaption = (p: string, on: boolean) => {
+    setUseCustom(c => ({ ...c, [p]: on }));
+    if (!on) { setDraft(d => { const v = { ...(d.variants[p] ?? {}) }; delete v.caption; return { ...d, variants: { ...d.variants, [p]: v } }; }); setDraftDirty(true); }
+    else setCustomPlatform(p);
+  };
 
-  const uploadAsset = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const uploadFile = async (file: File) => {
     setAssetUploading(true); setError(null);
     try {
       const res = await fetch(`/api/projects/${projectId}/relay/asset?name=${encodeURIComponent(file.name)}`, {
@@ -246,8 +316,8 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       const body = await res.json();
       if (!res.ok) throw new Error(body?.error ?? "Upload failed");
       const meta = body as AssetMeta;
-      const local = URL.createObjectURL(file);
-      setLocalPreview(local);
+      if (localPreview) URL.revokeObjectURL(localPreview);
+      setLocalPreview(URL.createObjectURL(file));
       setAssetInfo(meta);
       setDraftDirty(true);
       setDraft(d => ({ ...d, asset: meta }));
@@ -255,23 +325,56 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     } catch (err) { setError(err instanceof Error ? err.message : "Upload failed"); }
     finally { setAssetUploading(false); if (fileRef.current) fileRef.current.value = ""; }
   };
-  const removeAsset = () => { setLocalPreview(null); setAssetInfo(null); setPreviewUrl(null); setDraftDirty(true); setDraft(d => { const { asset: _drop, ...rest } = d; return rest; }); };
+  const onFileInput = (e: ChangeEvent<HTMLInputElement>) => { const f = e.target.files?.[0]; if (f) void uploadFile(f); };
+  const onDrop = (e: DragEvent<HTMLDivElement>) => { e.preventDefault(); setDragOver(false); const f = e.dataTransfer.files?.[0]; if (f) void uploadFile(f); };
+  const removeAsset = () => {
+    setLocalPreview(null); setAssetInfo(null); setPreviewUrl(null); setDraftDirty(true);
+    setDraft(d => { const { asset: _drop, ...rest } = d; return rest; });
+  };
+
+  // Client-side JPEG copy generation for providers that require JPEG/WebP delivery.
+  const createJpegCopy = async () => {
+    if (!draft.asset || !previewUrl || kind !== "image") return;
+    setJpegBusy(true); setError(null);
+    try {
+      const img = new Image();
+      img.src = previewUrl;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+      canvas.getContext("2d")!.drawImage(img, 0, 0);
+      const blob = await new Promise<Blob | null>(r => canvas.toBlob(r, "image/jpeg", 0.9));
+      if (!blob) throw new Error("Could not create JPEG copy");
+      const res = await fetch(`/api/projects/${projectId}/relay/asset?name=${encodeURIComponent((draft.asset.name ?? "image").replace(/\.[^.]+$/, "") + ".jpg")}&derivedFrom=${encodeURIComponent(draft.asset.id)}`, {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/octet-stream" }, body: blob,
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body?.error ?? "JPEG copy upload failed");
+      const updated = body as AssetMeta;
+      setAssetInfo(updated); setDraftDirty(true);
+      setDraft(d => ({ ...d, asset: updated }));
+      setNotice("Compatible JPEG copy created.");
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not create JPEG copy"); }
+    finally { setJpegBusy(false); }
+  };
 
   const saveDraft = async () => {
     setBusy("save"); setError(null);
     try {
-      const saved = await api("/draft", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft) });
-      const s = saved as Draft & { draftRevision: number };
-      setDraftRevision(s.draftRevision); setDraft(s); setDraftDirty(false);
+      const saved = await api("/draft", { ...jpost, body: JSON.stringify(draft) }) as Draft & { draftRevision: number };
+      setDraftRevision(saved.draftRevision); setDraft(saved); setDraftDirty(false);
       setNotice("Draft saved.");
     } catch (err) { setError(err instanceof Error ? err.message : "Could not save draft"); }
     finally { setBusy(null); }
   };
 
-  const runCheck = async (): Promise<Array<{ id: string; errors: string[] }>> => {
-    const result = await api("/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ draft, channels: selected }) }) as Array<{ id: string; errors: string[] }>;
-    setChecks(result);
-    return result;
+  const runCheck = async (): Promise<CheckResult[]> => {
+    setChecking(true);
+    try {
+      const result = await api("/check", { ...jpost, body: JSON.stringify({ draft, channels: selected, tiktokTicket: ttCreator?.ticket }) }) as CheckResult[];
+      setChecks(result);
+      return result;
+    } finally { setChecking(false); }
   };
 
   const openReview = async () => {
@@ -287,12 +390,16 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     setBusy("publish"); setError(null);
     try {
       const result = await api("/publish", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ draft, channels: selected, key: crypto.randomUUID(), confirmed: true, draftRevision, at: scheduledAt ? new Date(scheduledAt).toISOString() : undefined }),
+        ...jpost,
+        body: JSON.stringify({
+          draft, channels: selected, key: crypto.randomUUID(), confirmed: true, draftRevision,
+          tiktokTicket: ttCreator?.ticket,
+          at: scheduleOn && scheduledAt ? new Date(scheduledAt).toISOString() : undefined,
+        }),
       }) as Batch;
       setReviewOpen(false);
-      setNotice(scheduledAt ? "Scheduled in the publishing queue (simulation mode)." : `Simulated publication created for ${result.jobs.length} destination(s).`);
-      setDraft({ caption: "", variants: {} }); setAssetInfo(null); setLocalPreview(null); setDraftDirty(false); setScheduledAt("");
+      setNotice(scheduleOn && scheduledAt ? "Scheduled in the publishing queue (simulation mode)." : `Simulated publication created for ${result.jobs.length} destination(s).`);
+      setDraft({ caption: "", variants: {} }); setUseCustom({}); setAssetInfo(null); setLocalPreview(null); setDraftDirty(false); setScheduledAt(""); setScheduleOn(false);
       setTab("queue");
       void loadState();
     } catch (err) { setError(err instanceof Error ? err.message : "Publish failed"); }
@@ -303,8 +410,8 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     if (!window.confirm("Clear the current draft?")) return;
     try {
       const empty = { caption: "", variants: {} };
-      const saved = await api("/draft", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(empty) }) as Draft & { draftRevision: number };
-      setDraft(empty); setDraftRevision(saved.draftRevision); setAssetInfo(null); setLocalPreview(null); setDraftDirty(false);
+      const saved = await api("/draft", { ...jpost, body: JSON.stringify(empty) }) as Draft & { draftRevision: number };
+      setDraft(empty); setUseCustom({}); setDraftRevision(saved.draftRevision); setAssetInfo(null); setLocalPreview(null); setDraftDirty(false);
       setNotice("Draft cleared.");
     } catch (err) { setError(err instanceof Error ? err.message : "Could not clear draft"); }
   };
@@ -312,8 +419,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   const openInCompose = (post: LegacyPost) => {
     const platform = post.platform?.toLowerCase();
     const inRelay = PROVIDERS.includes(platform);
-    const caption = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
-    setDraft(d => ({ ...d, caption }));
+    setDraft(d => ({ ...d, caption: [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n") }));
     setDraftDirty(true);
     setSelected(inRelay ? [platform] : []);
     if (inRelay) { setCustomPlatform(platform); setPreviewPlatform(platform); }
@@ -323,42 +429,39 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
 
   const queueAction = async (id: string, action: "retry" | "cancel") => {
     setError(null);
-    try { await api(`/${action}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: Number(id) }) }); void loadState(); }
+    try { await api(`/${action}`, { ...jpost, body: JSON.stringify({ id: Number(id) }) }); void loadState(); }
     catch (err) { setError(err instanceof Error ? err.message : "Queue action failed"); }
   };
-
   const startOAuth = async (provider: string) => {
     setError(null);
     try {
-      const r = await api("/oauth/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: provider }) }) as { url: string };
+      const r = await api("/oauth/start", { ...jpost, body: JSON.stringify({ id: provider }) }) as { url: string };
       window.location.href = r.url;
     } catch (err) { setError(err instanceof Error ? err.message : "Could not start connection"); }
   };
   const finishSelect = async (accountId: string) => {
     if (!oauthSelection) return;
     try {
-      await api("/oauth/select", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: oauthSelection.provider, accountId, select: oauthSelection.select }) });
+      await api("/oauth/select", { ...jpost, body: JSON.stringify({ id: oauthSelection.provider, accountId, select: oauthSelection.select }) });
       setOauthSelection(null); setNotice("Destination connected."); void loadState();
     } catch (err) { setError(err instanceof Error ? err.message : "Could not select destination"); }
   };
   const disconnect = async (provider: string) => {
     if (!window.confirm(`Disconnect ${RELAY_CHANNELS[provider]?.name} from this project?`)) return;
-    try { await api("/disconnect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: provider }) }); setNotice("Disconnected."); void loadState(); }
+    try { await api("/disconnect", { ...jpost, body: JSON.stringify({ id: provider }) }); if (provider === "tiktok") setTtCreator(null); setNotice("Disconnected."); void loadState(); }
     catch (err) { setError(err instanceof Error ? err.message : "Disconnect failed"); }
   };
   const saveHandles = async () => {
     if (!handleEdit) return;
     try {
-      const r = await fetch(`/api/projects/${projectId}/social-handles`, { method: "PUT", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ handles: handleEdit }) });
+      const r = await fetch(`/api/projects/${projectId}/social-handles`, { ...jpost, credentials: "include", method: "PUT", body: JSON.stringify({ handles: handleEdit }) });
       if (!r.ok) throw new Error("Could not save handles");
       setHandles(handleEdit); setHandleEdit(null); setNotice("Social handles saved.");
     } catch (err) { setError(err instanceof Error ? err.message : "Could not save handles"); }
   };
 
-  const allBatches = state.batches;
-  const jobsFlat = allBatches.flatMap(b => b.jobs.map(j => ({ ...j, batchId: b.id, createdAt: b.createdAt })));
+  const jobsFlat = state.batches.flatMap(b => b.jobs.map(j => ({ ...j, batchId: b.id, createdAt: b.createdAt })));
   const countStatus = (pred: (s: string) => boolean) => jobsFlat.filter(j => pred(j.status)).length;
-
   const openGenerate = (platforms: string[]) => { setGenPlatforms(platforms); setGenOpen(true); };
   const handleGenerateSubmit = (_url: string, _instructions: string, locale: string): Promise<void> => new Promise((resolve, reject) => {
     generatePosts.mutate({ id: projectId, data: { platforms: genPlatforms, targetLocale: locale || undefined } }, {
@@ -366,8 +469,84 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       onError: (e: unknown) => reject(e instanceof Error ? e : new Error("Generation failed")),
     });
   });
-
   const postList = (posts ?? []) as LegacyPost[];
+  const readyCount = checks.filter(c => c.errors.length === 0).length;
+
+  const renderPreviewBody = () => {
+    const p = previewPlatform;
+    const media = previewUrl ? (
+      <div className="creative">
+        {asset?.kind === "video" ? <video src={previewUrl} controls muted playsInline /> : <img src={previewUrl} alt="Attached media preview" style={{ maxWidth: "100%", maxHeight: 300 }} />}
+      </div>
+    ) : <div className="creative">Your media appears here.</div>;
+    const captionNode = captionForPreview
+      ? <div style={{ whiteSpace: "pre-wrap" }}>{captionForPreview}</div>
+      : <span className="muted">Your caption appears here.</span>;
+    if (p === "youtube") {
+      return (
+        <div className="preview-phone">
+          <div className="preview-head">
+            <div className="avatar" style={{ background: "#e33442", color: "#fff" }}>YT</div>
+            <div><b>{account?.name ?? "YouTube (not connected)"}</b><div className="small">Channel video / eligible Short</div></div>
+          </div>
+          {media}
+          <div style={{ marginTop: 8 }}><b>{yt.title?.trim() || "Video title"}</b></div>
+          <div className="small" style={{ marginTop: 4, whiteSpace: "pre-wrap" }}>{captionForPreview || "Video description."}</div>
+          <div className="preview-foot"><span>video title + description</span><span>{captionForPreview.length} / 5000</span></div>
+        </div>
+      );
+    }
+    if (p === "tiktok") {
+      return (
+        <div className="preview-phone">
+          <div className="preview-head">
+            <div className="avatar" style={{ background: "#111", color: "#fff" }}>TT</div>
+            <div><b>{ttCreator?.simulated || (!account && ttCreator) ? ttCreator.username : (account?.name ?? ttCreator?.username ?? "TikTok (not connected)")}</b><div className="small">Photo post / video</div></div>
+          </div>
+          {captionNode}
+          {media}
+          <div className="preview-foot"><span>title / description + media</span><span>{captionForPreview.length} / 2200</span></div>
+        </div>
+      );
+    }
+    if (p === "instagram") {
+      return (
+        <div className="preview-phone">
+          <div className="preview-head">
+            <div className="avatar" style={{ background: "#d54b83", color: "#fff" }}>IG</div>
+            <div><b>{account?.name ?? "Instagram (not connected)"}</b><div className="small">Photo feed / Reel</div></div>
+          </div>
+          {media}
+          {captionNode}
+          <div className="preview-foot"><span>caption + media container</span><span>{captionForPreview.length} / 2200</span></div>
+        </div>
+      );
+    }
+    if (p === "facebook") {
+      return (
+        <div className="preview-phone">
+          <div className="preview-head">
+            <div className="avatar" style={{ background: "#1877f2", color: "#fff" }}>f</div>
+            <div><b>{account?.name ?? "Facebook (not connected)"}</b><div className="small">Business Page</div></div>
+          </div>
+          {captionNode}
+          {media}
+          <div className="preview-foot"><span>message + media</span><span>{captionForPreview.length} / 63206</span></div>
+        </div>
+      );
+    }
+    return (
+      <div className="preview-phone">
+        <div className="preview-head">
+          <div className="avatar" style={{ background: "#0a66c2", color: "#fff" }}>in</div>
+          <div><b>{account?.name ?? "LinkedIn (not connected)"}</b><div className="small">{channelForPreview.destination}</div></div>
+        </div>
+        {captionNode}
+        {previewUrl && media}
+        <div className="preview-foot"><span>commentary + media URN</span><span>{captionForPreview.length} / 3000</span></div>
+      </div>
+    );
+  };
 
   return (
     <div className="rh" data-testid="relay-social-hub">
@@ -408,143 +587,232 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
 
       {tab === "compose" && (
         <div className="layout">
-          <div>
-            <div className="card">
-              <div className="card-head">
-                <h2>Create a post</h2>
-                <button className="quiet" onClick={() => setTab("posts")}>Use generated post ↗</button>
-              </div>
-              <div className="card-head"><h3>Destinations</h3><button className="quiet" onClick={() => setTab("accounts")}>Manage accounts</button></div>
-              <div className="chips">
-                {PROVIDERS.map(p => {
-                  const ch = RELAY_CHANNELS[p]!;
-                  const on = selected.includes(p);
-                  const connected = !!state.accounts[p];
-                  return (
-                    <button key={p} type="button" className={`chip ${on ? "on" : ""}`} aria-pressed={on} onClick={() => toggleDestination(p)}>
-                      <span className="glyph" style={{ background: ch.color }}>{ch.glyph}</span>
-                      <span>{ch.name}</span>
-                      {connected ? <span title="Connected" style={{ color: "var(--accent)" }}>●</span> : <span className="small">not connected</span>}
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="small">{selected.length} destination{selected.length === 1 ? "" : "s"} selected · X remains manual sharing only.</p>
+          <div className="card">
+            <div className="card-head">
+              <h2>Create a post</h2>
+              <button className="link" onClick={() => setTab("posts")}>Use generated post ↗</button>
+            </div>
+            <div className="card-head"><h3>Destinations</h3><button className="quiet" onClick={() => setTab("accounts")}>Manage accounts</button></div>
+            <div className="chips">
+              {PROVIDERS.map(p => {
+                const ch = RELAY_CHANNELS[p]!;
+                const on = selected.includes(p);
+                return (
+                  <button key={p} type="button" className={`chip ${on ? "on" : ""}`} aria-pressed={on} onClick={() => toggleDestination(p)}>
+                    <span className="glyph" style={{ background: ch.color }}>{ch.glyph}</span>
+                    <span>{ch.name}</span>
+                    {on && <span className="tick" aria-label="selected">✓</span>}
+                    <span className="small">{state.accounts[p] ? "connected" : "not connected"}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="small">{connectedCount} of {selected.length} selected accounts connected · X remains manual sharing only.</p>
 
-              <label htmlFor="rh-caption">Caption</label>
-              <textarea id="rh-caption" value={draft.caption} maxLength={64000} onChange={e => setCaption(e.target.value)} placeholder="Write a caption shared across your selected platforms…" />
-              <div className="row spread"><span className="small">{draft.caption.length} characters</span><span className="small">Captions are validated per destination before publishing.</span></div>
+            <div className="card-head" style={{ marginTop: 14, marginBottom: 4 }}>
+              <h3>Shared content</h3>
+              <button className="quiet" onClick={() => setCaption(SAMPLE_CAPTION)}>Use sample text</button>
+            </div>
+            <label htmlFor="rh-caption">Caption</label>
+            <textarea id="rh-caption" value={draft.caption} maxLength={64000} onChange={e => setCaption(e.target.value)} placeholder="Write something worth sharing..." />
+            <div className="counter">{draft.caption.length} characters</div>
 
-              <label>Media</label>
-              <div className="row">
-                <input ref={fileRef} type="file" accept="image/*,video/mp4,video/quicktime,video/webm" onChange={uploadAsset} disabled={assetUploading} aria-label="Upload media" />
-                {assetUploading && <Loader2 className="w-4 h-4 animate-spin" />}
-                {asset && <button type="button" onClick={removeAsset}>Remove</button>}
+            <label>Media</label>
+            <input ref={fileRef} type="file" accept={MEDIA_ACCEPT} onChange={onFileInput} style={{ display: "none" }} aria-label="Choose an image or video file" data-testid="relay-file-input" />
+            {!asset ? (
+              <div
+                className={`dropzone ${dragOver ? "drag" : ""}`}
+                role="button" tabIndex={0} aria-label="Choose an image or video"
+                data-testid="relay-media-dropzone"
+                onClick={() => fileRef.current?.click()}
+                onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileRef.current?.click(); } }}
+                onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={onDrop}
+              >
+                {assetUploading ? (
+                  <div className="row" style={{ justifyContent: "center" }}><Loader2 className="w-5 h-5 animate-spin" /><span className="small">Uploading…</span></div>
+                ) : (
+                  <>
+                    <Upload className="w-5 h-5 mx-auto" style={{ color: "var(--accent)" }} />
+                    <div className="drop-title">Choose an image or video</div>
+                    <div className="drop-hint">JPEG, PNG, WebP, GIF, AVIF, BMP, MP4, MOV, WebM · 100 MB max</div>
+                  </>
+                )}
               </div>
-              {asset && <p className="small">{asset.name ?? asset.id} · {asset.mime} · {Math.round(asset.size / 1024)} KB · <span className="badge">{asset.kind}</span></p>}
-              <p className="small">You can add a compatible JPEG copy when the provider requires it.</p>
-
-              <div className="card-head" style={{ marginTop: 14 }}><h3>Customize for platforms</h3></div>
-              <div className="chips" role="tablist" aria-label="Platform customization">
-                {selected.map(p => <button key={p} type="button" role="tab" aria-selected={customPlatform === p} className={`chip ${customPlatform === p ? "on" : ""}`} onClick={() => setCustomPlatform(p)}>{RELAY_CHANNELS[p]!.name}</button>)}
-              </div>
-              {selected.includes(customPlatform) ? (
-                <div>
-                  <p className="small">Destination: {RELAY_CHANNELS[customPlatform]!.destination} · limit {RELAY_CHANNELS[customPlatform]!.max.toLocaleString()} chars</p>
-                  <label htmlFor={`rh-${customPlatform}-caption`}>{RELAY_CHANNELS[customPlatform]!.name} caption</label>
-                  <textarea
-                    id={`rh-${customPlatform}-caption`}
-                    value={(draft.variants[customPlatform]?.caption as string | undefined) ?? ""}
-                    placeholder="Using the shared caption."
-                    onChange={e => setVariant(customPlatform, { caption: e.target.value || undefined })}
-                  />
-                  {customPlatform === "linkedin" && kind === "video" && (
-                    <><label htmlFor="rh-li-title">LinkedIn video title (max 100)</label><input id="rh-li-title" type="text" maxLength={100} value={(draft.variants.linkedin?.title as string | undefined) ?? ""} onChange={e => setVariant("linkedin", { title: e.target.value || undefined })} /></>
-                  )}
-                  {customPlatform === "youtube" && (
-                    <>
-                      <label htmlFor="rh-yt-title">YouTube title (required, max 100)</label>
-                      <input id="rh-yt-title" type="text" maxLength={100} value={(draft.variants.youtube?.title as string | undefined) ?? ""} onChange={e => setVariant("youtube", { title: e.target.value })} />
-                      <label htmlFor="rh-yt-privacy">Visibility</label>
-                      <select id="rh-yt-privacy" value={(draft.variants.youtube?.privacy as string | undefined) ?? "private"} onChange={e => setVariant("youtube", { privacy: e.target.value })}>
-                        <option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option>
-                      </select>
-                      <div className="row" style={{ marginTop: 8 }}>
-                        <label style={{ margin: 0 }}><input type="checkbox" checked={draft.variants.youtube?.madeForKids === true} onChange={e => setVariant("youtube", { madeForKids: e.target.checked })} /> Made for kids</label>
-                        <label style={{ margin: 0 }}><input type="checkbox" checked={draft.variants.youtube?.synthetic === true} onChange={e => setVariant("youtube", { synthetic: e.target.checked })} /> Altered / synthetic content</label>
-                      </div>
-                    </>
-                  )}
-                  {customPlatform === "tiktok" && (
-                    <>
-                      <label htmlFor="rh-tt-privacy">TikTok visibility</label>
-                      <select id="rh-tt-privacy" value={(draft.variants.tiktok?.privacy as string | undefined) ?? "SELF_ONLY"} onChange={e => setVariant("tiktok", { privacy: e.target.value })}>
-                        <option value="SELF_ONLY">Private (only me)</option>
-                        <option value="PUBLIC_TO_EVERYONE">Public</option>
-                        <option value="MUTUAL_FOLLOW_FRIENDS">Friends</option>
-                        <option value="FOLLOWER_OF_CREATOR">Followers</option>
-                      </select>
-                      <div className="row" style={{ marginTop: 8 }}>
-                        <label style={{ margin: 0 }}><input type="checkbox" checked={!!(draft.variants.tiktok?.disclosure as { confirmed?: boolean } | undefined)?.confirmed} onChange={e => setVariant("tiktok", { disclosure: { ...((draft.variants.tiktok?.disclosure as object | undefined) ?? {}), confirmed: e.target.checked } })} /> Confirm disclosure choices</label>
-                      </div>
-                      <p className="small">TikTok requires refreshed creator settings and consent before a real post.</p>
-                    </>
-                  )}
+            ) : (
+              <div className="asset-chip" data-testid="relay-asset-chip">
+                {previewUrl && (asset.kind === "video"
+                  ? <video className="mini-preview" src={previewUrl} muted playsInline />
+                  : <img className="mini-preview" src={previewUrl} alt="Attached preview" />)}
+                <div style={{ flex: 1, minWidth: 160 }}>
+                  <div className="name">{asset.name ?? asset.id}</div>
+                  <div className="small">{asset.mime} · {Math.round(asset.size / 1024)} KB · <span className="badge">{asset.kind}</span></div>
                 </div>
-              ) : <p className="small">Select a destination to customize its caption.</p>}
-
-              <div className="card-head" style={{ marginTop: 14 }}><h3>Timing</h3></div>
-              <label htmlFor="rh-schedule">Schedule for later (optional)</label>
-              <input id="rh-schedule" type="datetime-local" value={scheduledAt} onChange={e => { setScheduledAt(e.target.value); setDraftDirty(true); }} />
-              <div className="actions">
-                <button onClick={clearDraft}>Clear draft</button>
-                <button onClick={saveDraft} disabled={busy === "save"}>{busy === "save" ? "Saving…" : "Save draft"}</button>
-                <button className="primary" onClick={openReview} disabled={!selected.length}>Review post</button>
+                <div className="row">
+                  {asset.kind === "image" && (asset.mime !== "image/jpeg" || selected.includes("instagram")) && (
+                    <button type="button" onClick={createJpegCopy} disabled={jpegBusy}>{jpegBusy ? "Creating…" : asset.jpegCopy ? "Recreate JPEG copy" : "Create compatible JPEG copy"}</button>
+                  )}
+                  <button type="button" onClick={() => fileRef.current?.click()} disabled={assetUploading}>Replace</button>
+                  <button type="button" onClick={removeAsset} aria-label="Remove media"><X className="inline w-3.5 h-3.5 mr-1" />Remove</button>
+                </div>
               </div>
-              {draftDirty && <p className="small">Unsaved changes · revision {draftRevision}</p>}
+            )}
+            <p className="small" style={{ marginTop: 6 }}>You can add a compatible JPEG copy when the provider requires it.</p>
+
+            <h3 style={{ marginTop: 16 }}>Customize for platforms</h3>
+            <div className="chips" role="tablist" aria-label="Platform customization">
+              {selected.map(p => <button key={p} type="button" role="tab" aria-selected={customPlatform === p} className={`chip ${customPlatform === p ? "on" : ""}`} onClick={() => setCustomPlatform(p)}>{RELAY_CHANNELS[p]!.name}</button>)}
+            </div>
+            {!selected.includes(customPlatform) ? <p className="small">Select a destination to customize its settings.</p> : (
+              <div className="panel" key={customPlatform}>
+                <label className="custom-cap">
+                  <input type="checkbox" checked={!!useCustom[customPlatform]} onChange={e => toggleCustomCaption(customPlatform, e.target.checked)} data-testid="relay-use-custom-caption" />
+                  Use a custom caption for {RELAY_CHANNELS[customPlatform]!.name}
+                </label>
+                <textarea
+                  aria-label={`${RELAY_CHANNELS[customPlatform]!.name} custom caption`}
+                  disabled={!useCustom[customPlatform]}
+                  value={(draft.variants[customPlatform]?.caption as string | undefined) ?? ""}
+                  placeholder={useCustom[customPlatform] ? `Write a caption for ${RELAY_CHANNELS[customPlatform]!.name}...` : "Using the shared caption."}
+                  onChange={e => patchVariant(customPlatform, { caption: e.target.value })}
+                  style={{ minHeight: 76 }}
+                />
+                <div className="small" style={{ marginTop: 6 }}>Destination: {RELAY_CHANNELS[customPlatform]!.destination} · limit {RELAY_CHANNELS[customPlatform]!.max.toLocaleString()} chars</div>
+
+                {customPlatform === "linkedin" && kind === "video" && (
+                  <><label htmlFor="rh-li-title">LinkedIn video title (optional, max 100)</label><input id="rh-li-title" type="text" maxLength={100} value={(draft.variants.linkedin?.title as string | undefined) ?? ""} onChange={e => patchVariant("linkedin", { title: e.target.value })} /></>
+                )}
+
+                {customPlatform === "tiktok" && (
+                  <>
+                    <div className="panel">
+                      <b style={{ fontSize: 13 }}>TikTok creator settings</b>
+                      <div className="small" style={{ marginTop: 4 }}>Load authorized creator identity and available controls.</div>
+                      <div className="row" style={{ marginTop: 10 }}>
+                        <button type="button" onClick={refreshCreator} disabled={ttLoading} data-testid="relay-tiktok-refresh">
+                          {ttLoading ? <><Loader2 className="inline w-3.5 h-3.5 mr-1 animate-spin" />Refreshing…</> : "Refresh creator settings"}
+                        </button>
+                        {ttCreator && <span className="badge ok">Creator: @{ttCreator.username}{ttCreator.simulated ? " · simulation" : ""}</span>}
+                      </div>
+                      {ttError && <div className="small" style={{ color: "#ff9a9a", marginTop: 6 }}>{ttError}</div>}
+                    </div>
+                    <label htmlFor="rh-tt-privacy">Visibility</label>
+                    <select id="rh-tt-privacy" value={tt.privacy ?? ""} onChange={e => setTT({ privacy: e.target.value || undefined })} disabled={!ttCreator}>
+                      <option value="">{ttCreator ? "Choose visibility" : "Refresh creator settings first"}</option>
+                      {(ttCreator?.privacyOptions ?? []).map(o => <option key={o} value={o}>{o === "SELF_ONLY" ? "Private (only me)" : o === "PUBLIC_TO_EVERYONE" ? "Public" : o === "MUTUAL_FOLLOW_FRIENDS" ? "Friends" : "Followers"}</option>)}
+                    </select>
+                    <div style={{ marginTop: 8 }}>
+                      <label className="check"><input type="checkbox" checked={!!tt.disclosure?.own} onChange={e => setTT({ disclosure: { ...(tt.disclosure ?? {}), own: e.target.checked } })} />Promotes my own brand</label>
+                      <label className="check"><input type="checkbox" checked={!!tt.disclosure?.paid} onChange={e => setTT({ disclosure: { ...(tt.disclosure ?? {}), paid: e.target.checked } })} />Paid third-party promotion</label>
+                      <label className="check"><input type="checkbox" checked={!!tt.disclosure?.ai} onChange={e => setTT({ disclosure: { ...(tt.disclosure ?? {}), ai: e.target.checked } })} />AI-generated content</label>
+                      <label className="check"><input type="checkbox" checked={!!tt.disclosure?.confirmed} onChange={e => setTT({ disclosure: { ...(tt.disclosure ?? {}), confirmed: e.target.checked } })} data-testid="relay-tiktok-confirm-disclosure" />I have reviewed these disclosure choices</label>
+                      <label className="check"><input type="checkbox" checked={tt.allowComment ?? true} disabled={ttCreator?.commentDisabled} onChange={e => setTT({ allowComment: e.target.checked })} />Allow comments</label>
+                      <label className="check"><input type="checkbox" checked={tt.allowDuet ?? true} disabled={ttCreator?.duetDisabled || kind !== "video"} onChange={e => setTT({ allowDuet: e.target.checked })} />Allow Duet (video)</label>
+                      <label className="check"><input type="checkbox" checked={tt.allowStitch ?? true} disabled={ttCreator?.stitchDisabled || kind !== "video"} onChange={e => setTT({ allowStitch: e.target.checked })} />Allow Stitch (video)</label>
+                    </div>
+                    <div className="small" style={{ marginTop: 6 }}>Creator limits: up to {ttCreator?.maxDuration ?? 600}s per video. Settings expire after 10 minutes — refresh before publishing.</div>
+                  </>
+                )}
+
+                {customPlatform === "youtube" && (
+                  <>
+                    <label htmlFor="rh-yt-title">Video title</label>
+                    <input id="rh-yt-title" type="text" maxLength={100} placeholder="Enter a video title" value={yt.title ?? ""} onChange={e => setYT({ title: e.target.value })} />
+                    <label htmlFor="rh-yt-privacy">Visibility</label>
+                    <select id="rh-yt-privacy" value={yt.privacy ?? ""} onChange={e => setYT({ privacy: e.target.value || undefined })}>
+                      <option value="">Choose visibility</option>
+                      <option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option>
+                    </select>
+                    <label htmlFor="rh-yt-audience">Audience</label>
+                    <select id="rh-yt-audience" value={yt.madeForKids === undefined ? "" : yt.madeForKids ? "true" : "false"} onChange={e => setYT({ madeForKids: e.target.value === "" ? undefined : e.target.value === "true" })}>
+                      <option value="">Select audience</option>
+                      <option value="true">Yes, made for kids</option>
+                      <option value="false">No, not made for kids</option>
+                    </select>
+                    <div style={{ marginTop: 8 }}>
+                      <label className="check"><input type="checkbox" checked={yt.synthetic === true} onChange={e => setYT({ synthetic: e.target.checked })} />Contains realistic altered or synthetic content</label>
+                    </div>
+                    <button type="button" className="quiet" style={{ marginTop: 8 }} aria-expanded={ytAdvanced} onClick={() => setYtAdvanced(v => !v)}>{ytAdvanced ? "▾" : "▸"} YouTube advanced settings</button>
+                    {ytAdvanced && (
+                      <div className="panel">
+                        <label htmlFor="rh-yt-tags">Tags (comma separated, 2–100 chars each, max 500 total)</label>
+                        <input id="rh-yt-tags" type="text" value={yt.tags ?? ""} onChange={e => setYT({ tags: e.target.value || undefined })} placeholder="growth, marketing, ai" />
+                        <div className="row" style={{ gap: 10, alignItems: "flex-start", marginTop: 8 }}>
+                          <div style={{ flex: 1, minWidth: 140 }}>
+                            <label htmlFor="rh-yt-category">Category</label>
+                            <select id="rh-yt-category" value={yt.category ?? "22"} onChange={e => setYT({ category: e.target.value })}>
+                              <option value="22">People &amp; Blogs</option><option value="1">Film &amp; Animation</option><option value="2">Autos &amp; Vehicles</option><option value="10">Music</option><option value="15">Pets &amp; Animals</option><option value="17">Sports</option><option value="19">Travel &amp; Events</option><option value="20">Gaming</option><option value="23">Comedy</option><option value="24">Entertainment</option><option value="25">News &amp; Politics</option><option value="26">How-to &amp; Style</option><option value="27">Education</option><option value="28">Science &amp; Technology</option><option value="29">Nonprofits &amp; Activism</option>
+                            </select>
+                          </div>
+                          <div style={{ flex: 1, minWidth: 140 }}>
+                            <label htmlFor="rh-yt-language">Metadata language</label>
+                            <select id="rh-yt-language" value={yt.language ?? ""} onChange={e => setYT({ language: e.target.value || undefined })}>
+                              <option value="">Not specified</option><option value="en">English</option><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="fr">French</option><option value="es">Spanish</option><option value="pt">Portuguese</option><option value="de">German</option><option value="ar">Arabic</option><option value="hi">Hindi</option><option value="ja">Japanese</option>
+                            </select>
+                          </div>
+                          <div style={{ flex: 1, minWidth: 140 }}>
+                            <label htmlFor="rh-yt-license">License</label>
+                            <select id="rh-yt-license" value={yt.license ?? "youtube"} onChange={e => setYT({ license: e.target.value })}>
+                              <option value="youtube">Standard YouTube License</option><option value="creativeCommon">Creative Commons</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div style={{ marginTop: 8 }}>
+                          <label className="check"><input type="checkbox" checked={yt.embeddable !== false} onChange={e => setYT({ embeddable: e.target.checked })} />Allow embedding</label>
+                          <label className="check"><input type="checkbox" checked={yt.notifySubscribers !== false} onChange={e => setYT({ notifySubscribers: e.target.checked })} />Notify subscribers</label>
+                          <label className="check"><input type="checkbox" checked={yt.paidPromotion === true} onChange={e => setYT({ paidPromotion: e.target.checked })} />Paid promotion</label>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            <h3 style={{ marginTop: 16 }}>Timing</h3>
+            <label className="check"><input type="checkbox" checked={scheduleOn} onChange={e => { setScheduleOn(e.target.checked); if (!e.target.checked) setScheduledAt(""); }} />Schedule for later</label>
+            {scheduleOn && (
+              <><label htmlFor="rh-schedule">Date and time</label>
+              <input id="rh-schedule" type="datetime-local" value={scheduledAt} onChange={e => setScheduledAt(e.target.value)} /></>
+            )}
+
+            <div className="actions">
+              {draftDirty && <span className="small" style={{ marginRight: "auto" }}>Unsaved changes · revision {draftRevision}</span>}
+              <button onClick={clearDraft}>Clear draft</button>
+              <button onClick={saveDraft} disabled={busy === "save"}>{busy === "save" ? "Saving…" : "Save draft"}</button>
+              <button className="primary" onClick={openReview} disabled={!selected.length}>Review post</button>
             </div>
           </div>
 
-          <div>
-            <div className="card">
-              <div className="card-head"><h2>Post preview</h2><span className="badge">Stable preview</span></div>
-              <div className="chips">
-                {selected.map(p => <button key={p} type="button" className={`chip ${previewPlatform === p ? "on" : ""}`} onClick={() => setPreviewPlatform(p)}>{RELAY_CHANNELS[p]!.name}</button>)}
-              </div>
-              <div className="preview-phone">
-                <div className="preview-head">
-                  <div className="avatar">GF</div>
-                  <div>
-                    <b>{account?.name ?? `${channelForPreview.name} (not connected)`}</b>
-                    <div className="small">{channelForPreview.destination}</div>
-                  </div>
-                  <span className="badge" style={{ marginLeft: "auto", background: channelForPreview.color, color: "#fff", borderColor: "transparent" }}>{channelForPreview.glyph}</span>
-                </div>
-                <div style={{ whiteSpace: "pre-wrap" }}>{captionForPreview || <span className="muted">Your caption preview will appear here.</span>}</div>
-                {previewUrl ? (
-                  <div className="creative">
-                    {asset?.kind === "video" ? <video src={previewUrl} controls muted playsInline /> : <img src={previewUrl} alt="Attached media preview" />}
-                  </div>
-                ) : <div className="creative"><span className="muted">No media attached</span></div>}
-                <div className="row spread"><span className="small">{captionForPreview.length} / {channelForPreview.max}</span><span className="small">{asset ? "Caption + media" : "Caption only"}</span></div>
+          <div className="card">
+            <div className="card-head"><h2>Post preview</h2><span className="badge">Stable preview</span></div>
+            <div className="chips">
+              {selected.map(p => <button key={p} type="button" className={`chip ${previewPlatform === p ? "on" : ""}`} onClick={() => setPreviewPlatform(p)}>{RELAY_CHANNELS[p]!.name}</button>)}
+            </div>
+            {renderPreviewBody()}
+            <div className="row spread" style={{ marginTop: 16 }}>
+              <h2 style={{ fontSize: 15 }}>Readiness check</h2>
+              <div className="row">
+                <span className="small">{readyCount} / {checks.length} ready</span>
+                <button className="quiet" onClick={() => { void runCheck().catch((e: Error) => setError(e.message)); }} disabled={checking}><RefreshCw className={`inline w-3.5 h-3.5 mr-1 ${checking ? "animate-spin" : ""}`} />Check</button>
               </div>
             </div>
-
-            <div className="card">
-              <div className="card-head"><h2>Readiness check</h2><button className="quiet" onClick={() => { void runCheck().catch((e: Error) => setError(e.message)); }}><RefreshCw className="inline w-3.5 h-3.5 mr-1" />Check</button></div>
-              {checks.length === 0 && <p className="small">Run a readiness check or open Review to validate each destination.</p>}
-              {checks.map(c => (
+            {checks.length === 0 && <p className="small">Select a destination to run the readiness check.</p>}
+            {checks.map(c => {
+              const ready = c.errors.length === 0;
+              return (
                 <div key={c.id} className="ready-row">
                   <span className="glyph" style={{ background: RELAY_CHANNELS[c.id]?.color ?? "#333" }}>{RELAY_CHANNELS[c.id]?.glyph ?? "?"}</span>
                   <div style={{ flex: 1 }}>
                     <b>{RELAY_CHANNELS[c.id]?.name ?? c.id}</b>
-                    {c.errors.length === 0 ? <div className="small">Supported content for {RELAY_CHANNELS[c.id]?.destination}.</div> : c.errors.map((e, i) => <div key={i} className="small" style={{ color: "#ff9a9a" }}>{e}</div>)}
+                    {ready ? <div className="small">Supported content for {RELAY_CHANNELS[c.id]?.destination}.</div> : c.errors.map((e, i) => <div key={i} className="small" style={{ color: "#ff9a9a" }}>{e}</div>)}
                   </div>
-                  <span className={`badge ${c.errors.length ? "err" : "ok"}`}>{c.errors.length ? "Needs attention" : "Ready"}</span>
+                  <span className={`badge ${ready ? "ok" : "warn"}`}>{ready ? "Ready" : "Needs input"}</span>
                 </div>
-              ))}
-              <p className="small" style={{ marginTop: 10 }}>Live publishing is disabled: Review creates a simulated queue entry only. Real provider posting requires enabled credentials and explicit activation.</p>
-            </div>
+              );
+            })}
+            <p className="small" style={{ marginTop: 10 }}>Live publishing is disabled: Review creates a simulated queue entry only. Real provider posting requires enabled credentials and explicit activation.</p>
           </div>
         </div>
       )}
@@ -585,7 +853,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
 
       {tab === "calendar" && (
         <div className="card">
-          <div className="card-head"><div><h2>Content Calendar</h2><p className="small">View draft and scheduled content without duplicate dispatch.</p></div><CalendarIcon className="w-4 h-4 text-muted-foreground" /></div>
+          <div className="card-head"><div><h2>Content Calendar</h2><p className="small">View draft and scheduled content without duplicate dispatch.</p></div></div>
           {(!calendar || (calendar as unknown[]).length === 0) && <p className="small">No scheduled or drafted calendar entries yet.</p>}
           {((calendar ?? []) as Array<{ date: string; posts?: LegacyPost[] }>).map(day => (
             <div key={day.date} className="post-card">
@@ -629,9 +897,9 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                             <div className="row">
                               {["queued", "scheduled"].includes(j.status) && <button onClick={() => queueAction(j.id, "cancel")}>Cancel</button>}
                               {j.status === "failed" && <button onClick={() => queueAction(j.id, "retry")}>Retry</button>}
-                              <button className="quiet" onClick={() => setExpandedBatch(expandedBatch === j.id ? null : j.id)}>Details</button>
+                              <button className="quiet" onClick={() => setExpandedJob(expandedJob === j.id ? null : j.id)}>Details</button>
                             </div>
-                            {expandedBatch === j.id && (j.events ?? []).map((ev, i) => <div key={i} className="small">{new Date(ev.at).toLocaleString()} · {ev.message}</div>)}
+                            {expandedJob === j.id && (j.events ?? []).map((ev, i) => <div key={i} className="small">{new Date(ev.at).toLocaleString()} · {ev.message}</div>)}
                           </td>
                         </tr>
                       );
@@ -681,7 +949,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
             <div className="card-head">
               <div><h2>Your social handles</h2><p className="small">Reference only — handles do not grant publishing authorization.</p></div>
               {!handleEdit ? <button onClick={() => setHandleEdit({ ...handles })}>Edit social handles</button> : (
-                <div className="row"><button onClick={() => setHandleEdit(null)}>Cancel</button><button className="primary" onClick={saveHandles}>Save</button></div>
+                <div className="row"><button onClick={() => setHandleEdit(null)}>Cancel</button><button className="primary" onClick={saveHandles}>Save handles</button></div>
               )}
             </div>
             <div className="stats">
@@ -707,17 +975,17 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
               {checks.map(c => (
                 <div key={c.id} className="ready-row">
                   <span className="glyph" style={{ background: RELAY_CHANNELS[c.id]?.color ?? "#333" }}>{RELAY_CHANNELS[c.id]?.glyph ?? "?"}</span>
-                  <div style={{ flex: 1 }}><b>{RELAY_CHANNELS[c.id]?.name}</b>{c.errors.length > 0 && c.errors.map((e, i) => <div key={i} className="small" style={{ color: "#ff9a9a" }}>{e}</div>)}</div>
+                  <div style={{ flex: 1 }}><b>{RELAY_CHANNELS[c.id]?.name}</b>{c.errors.map((e, i) => <div key={i} className="small" style={{ color: "#ff9a9a" }}>{e}</div>)}</div>
                   <span className={`badge ${c.errors.length ? "err" : "ok"}`}>{c.errors.length ? "Blocked" : "Ready"}</span>
                 </div>
               ))}
             </div>
-            {scheduledAt && <p className="small">Scheduled for {new Date(scheduledAt).toLocaleString()}</p>}
+            {scheduleOn && scheduledAt && <p className="small">Scheduled for {new Date(scheduledAt).toLocaleString()}</p>}
             <p className="small">I confirm the destinations, content and timing above.</p>
             <div className="actions">
               <button onClick={() => setReviewOpen(false)}>Back</button>
               <button className="primary" onClick={publish} disabled={busy === "publish" || checks.some(c => c.errors.length > 0)}>
-                {busy === "publish" ? "Queueing…" : scheduledAt ? "Confirm & schedule" : "Confirm publication"}
+                {busy === "publish" ? "Queueing…" : scheduleOn && scheduledAt ? "Confirm & schedule" : "Confirm publication"}
               </button>
             </div>
           </div>

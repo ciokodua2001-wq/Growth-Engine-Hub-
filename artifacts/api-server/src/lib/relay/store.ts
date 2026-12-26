@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { CHANNELS, validate, route, youtubeSettingsErrors } from "./model.js";
+import { validateTikTokTicket } from "./tiktok.js";
 
 export const RELAY_BUILD_VERSION = "0.2.12";
 export type RelayProvider = "linkedin" | "instagram" | "tiktok" | "facebook" | "youtube";
@@ -243,12 +244,16 @@ export async function listRelayBatches(projectId: number) {
   return Promise.all(jobs.map(j => loadBatch(projectId, j)));
 }
 
-export function relayChecks(draft: RelayDraft, ids: string[], connected: Record<string, boolean>) {
-  return ids.map(id => ({ id, errors: validate(draft, id, !!(connected as Record<string, boolean | undefined>)[id]), payload: route(draft, id) }));
+export function relayChecks(draft: RelayDraft, ids: string[], connected: Record<string, boolean>, tiktokTicket?: string, projectId?: number) {
+  return ids.map(id => {
+    const errors: string[] = [...validate(draft, id, !!(connected as Record<string, boolean | undefined>)[id])];
+    if (id === "tiktok" && typeof projectId === "number") errors.push(...validateTikTokTicket(projectId, draft, tiktokTicket));
+    return { id, errors, payload: route(draft, id) };
+  });
 }
 
 export async function publishRelaySimulation(projectId: number, userId: string, body: {
-  draft?: unknown; channels?: string[]; key?: string; at?: string; confirmed?: boolean; draftRevision?: number;
+  draft?: unknown; channels?: string[]; key?: string; at?: string; confirmed?: boolean; draftRevision?: number; tiktokTicket?: string;
 }) {
   const draft = await cleanRelayDraft(projectId, body.draft);
   if (body.confirmed !== true) throw new Error("Confirm the destination accounts and content.");
@@ -274,7 +279,7 @@ export async function publishRelaySimulation(projectId: number, userId: string, 
   // Simulation mode: every destination is treated as a demo account so the
   // composer/queue can be exercised without provider credentials.
   for (const id of ids) connected[id] = true;
-  const checks = relayChecks(draft, ids as string[], connected);
+  const checks = relayChecks(draft, ids as string[], connected, body.tiktokTicket, projectId);
   if (checks.some(c => c.errors.length)) {
     throw new Error(checks.filter(c => c.errors.length).map(c => `${relayChannel(String(c.id))?.name ?? c.id}: ${c.errors.join(" ")}`).join(" | "));
   }

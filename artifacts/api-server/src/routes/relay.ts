@@ -12,6 +12,7 @@ import {
   listRelayAccounts, deleteRelayAccount, getRelayAssetRow, insertRelayAsset, listRelayAssets,
   retryRelayJob, cancelRelayJob,
 } from "../lib/relay/store.js";
+import { refreshTikTokCreator } from "../lib/relay/tiktok.js";
 import { saveRelayAssetBytes, readRelayAssetBytes, verifyRelayMediaSignature, relayMediaPath } from "../lib/relay/mediaBridge.js";
 import {
   beginRelayOAuth, handleRelayOAuthCallback, listRelayOAuthSelection, selectRelayOAuthDestination,
@@ -123,7 +124,7 @@ router.post("/projects/:projectId/relay/check", async (req, res): Promise<void> 
     const connected: Record<string, boolean> = {};
     for (const a of accounts) connected[a.provider] = a.status === "connected";
     for (const id of ids) connected[id] = true; // simulation mode previews all destinations
-    res.json(relayChecks(draft, ids, connected));
+    res.json(relayChecks(draft, ids, connected, typeof req.body?.tiktokTicket === "string" ? req.body.tiktokTicket : undefined, projectId));
   } catch (err) { fail(res, err); }
 });
 
@@ -164,6 +165,13 @@ router.post("/projects/:projectId/relay/oauth/select", async (req, res): Promise
     const userId = getAuth(req).userId!;
     const account = await selectRelayOAuthDestination(projectIdOf(req), userId, String(req.body?.id ?? ""), String(req.body?.accountId ?? ""), String(req.body?.select ?? ""));
     res.json(account);
+  } catch (err) { fail(res, err); }
+});
+
+/** POST /api/projects/:projectId/relay/tiktok/creator — load creator identity, privacy options and a short-lived publish ticket */
+router.post("/projects/:projectId/relay/tiktok/creator", async (req, res): Promise<void> => {
+  try {
+    res.json(await refreshTikTokCreator(projectIdOf(req)));
   } catch (err) { fail(res, err); }
 });
 

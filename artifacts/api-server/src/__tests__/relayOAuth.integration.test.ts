@@ -13,6 +13,15 @@ import { decryptToken } from "../lib/tokenCrypto.js";
 const { USER_A, USER_B } = vi.hoisted(() => ({ USER_A: "__relay_oauth_user_a__", USER_B: "__relay_oauth_user_b__" }));
 let currentUser = USER_A;
 
+const assetStore = new Map<string, Buffer>();
+vi.mock("../lib/relay/mediaBridge.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/relay/mediaBridge.js")>();
+  return { ...actual,
+    saveRelayAssetBytes: async (projectId: number, assetId: string, bytes: Buffer) => { assetStore.set(`${projectId}/${assetId}`, bytes); },
+    readRelayAssetBytes: async (projectId: number, assetId: string) => assetStore.get(`${projectId}/${assetId}`) ?? null,
+  };
+});
+
 vi.mock("../lib/supabaseAuth.js", () => ({
   getAuth: () => ({ userId: currentUser, sessionClaims: null }),
   supabaseAuthMiddleware: (_req: unknown, _res: unknown, next: () => void) => next(),
@@ -21,6 +30,7 @@ vi.mock("../lib/supabaseAuth.js", () => ({
 const { default: relayRouter, relayMediaRouter } = await import("../routes/relay.js");
 
 const app = express();
+app.use("/api/projects/:projectId/relay/asset", express.raw({ type: () => true, limit: "110mb" }));
 app.use(express.json({ limit: "2mb" }));
 app.use("/api", relayMediaRouter);
 app.use("/api", relayRouter);
@@ -239,5 +249,56 @@ describe("Relay OAuth callback", () => {
     // Selection is single-use
     const second = await request(app).post(`/api/projects/${projectA}/relay/oauth/select`).send({ id: "facebook", accountId: "page-1", select });
     expect(second.status).toBe(400);
+  });
+});
+
+describe("TikTok creator ticket flow", () => {
+  const webp = () => { const b = Buffer.alloc(32); b.write("RIFF", 0, "ascii"); b.writeUInt32LE(24, 4); b.write("WEBP", 8, "ascii"); b.write("VP8 ", 12, "ascii"); return b; };
+  async function upload() {
+    const r = await request(app).post(`/api/projects/${projectA}/relay/asset?name=blob.webp`).set("Content-Type", "application/octet-stream").send(webp());
+    expect(r.status).toBe(201);
+    return r.body as { id: string };
+  }
+  const tiktokDraft = (assetId: string) => ({ caption: "TikTok simulation test", asset: { id: assetId }, variants: { tiktok: { privacy: "SELF_ONLY", disclosure: { own: true, confirmed: true } } } });
+
+  it("returns creator settings + signed ticket and enforces it on check and publish", async () => {
+    const asset = await upload();
+    const creator = await request(app).post(`/api/projects/${projectA}/relay/tiktok/creator`).send({});
+    expect(creator.status).toBe(200);
+    expect(creator.body.username).toBe("demo_creator");
+    expect(creator.body.privacyOptions).toEqual(["SELF_ONLY"]);
+    expect(typeof creator.body.ticket).toBe("string");
+    const draft = tiktokDraft(asset.id);
+
+    const noTicket = await request(app).post(`/api/projects/${projectA}/relay/check`).send({ draft, channels: ["tiktok"] });
+    expect(noTicket.status).toBe(200);
+    expect(noTicket.body[0].errors).toContain("Refresh TikTok creator settings before publishing.");
+
+    const badTicket = await request(app).post(`/api/projects/${projectA}/relay/check`).send({ draft, channels: ["tiktok"], tiktokTicket: "tampered.ticket" });
+    expect(badTicket.body[0].errors.join(" ")).toMatch(/creator settings expired/i);
+
+    const okCheck = await request(app).post(`/api/projects/${projectA}/relay/check`).send({ draft, channels: ["tiktok"], tiktokTicket: creator.body.ticket });
+    expect(okCheck.body[0].errors).toEqual([]);
+
+    const noTicketPublish = await request(app).post(`/api/projects/${projectA}/relay/publish`).send({ draft, channels: ["tiktok"], key: crypto.randomUUID(), confirmed: true });
+    expect(noTicketPublish.status).toBe(400);
+
+    const payload = { draft, channels: ["tiktok"], key: crypto.randomUUID(), confirmed: true, tiktokTicket: creator.body.ticket };
+    const pub = await request(app).post(`/api/projects/${projectA}/relay/publish`).send(payload);
+    expect(pub.status).toBe(201);
+    expect(pub.body.jobs[0].status).toBe("simulated");
+    expect(pub.body.jobs[0].channel).toBe("tiktok");
+
+    const replay = await request(app).post(`/api/projects/${projectA}/relay/publish`).send(payload);
+    expect([200, 201]).toContain(replay.status);
+    expect(replay.body.id).toBe(pub.body.id);
+  });
+
+  it("rejects a ticket whose privacy option is not allowed for the creator", async () => {
+    const asset = await upload();
+    const creator = await request(app).post(`/api/projects/${projectA}/relay/tiktok/creator`).send({});
+    const draft = { ...tiktokDraft(asset.id), variants: { tiktok: { privacy: "PUBLIC_TO_EVERYONE", disclosure: { confirmed: true } } } };
+    const check = await request(app).post(`/api/projects/${projectA}/relay/check`).send({ draft, channels: ["tiktok"], tiktokTicket: creator.body.ticket });
+    expect(check.body[0].errors.join(" ")).toMatch(/Choose a TikTok visibility/);
   });
 });
