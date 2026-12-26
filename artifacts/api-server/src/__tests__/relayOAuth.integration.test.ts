@@ -302,3 +302,38 @@ describe("TikTok creator ticket flow", () => {
     expect(check.body[0].errors.join(" ")).toMatch(/Choose a TikTok visibility/);
   });
 });
+
+describe("Simulation connect/reconnect cycle", () => {
+  it("connects, reconnects and disconnects a simulated destination only while provider creds are absent", async () => {
+    const bad = await request(app).post(`/api/projects/${projectA}/relay/oauth/connect`).send({ id: "nope" });
+    expect(bad.status).toBeGreaterThanOrEqual(400);
+
+    // Configured providers must refuse the simulation path and use OAuth instead.
+    const configured = await request(app).post(`/api/projects/${projectA}/relay/oauth/connect`).send({ id: "linkedin" });
+    expect(configured.status).toBe(400);
+    expect(String(configured.body?.error ?? "")).toMatch(/configured/i);
+
+    const savedId = process.env.LINKEDIN_CLIENT_ID; const savedSecret = process.env.LINKEDIN_CLIENT_SECRET;
+    delete process.env.LINKEDIN_CLIENT_ID; delete process.env.LINKEDIN_CLIENT_SECRET;
+    try {
+    const connect = await request(app).post(`/api/projects/${projectA}/relay/oauth/connect`).send({ id: "linkedin" });
+    expect(connect.status).toBe(201);
+    expect(connect.body).toMatchObject({ id: "sim_linkedin_demo", name: "Charles Okodua", mode: "simulation", kind: "Member" });
+
+    const state1 = await request(app).get(`/api/projects/${projectA}/relay/state`);
+    expect(state1.body.accounts.linkedin?.name).toBe("Charles Okodua");
+    expect(state1.body.accounts.linkedin?.mode).toBe("simulation");
+
+    const reconnect = await request(app).post(`/api/projects/${projectA}/relay/oauth/connect`).send({ id: "linkedin" });
+    expect(reconnect.status).toBe(201);
+
+    const off = await request(app).post(`/api/projects/${projectA}/relay/disconnect`).send({ id: "linkedin" });
+    expect(off.status).toBe(200);
+    const state2 = await request(app).get(`/api/projects/${projectA}/relay/state`);
+    expect(state2.body.accounts.linkedin).toBeUndefined();
+    } finally {
+      if (savedId) process.env.LINKEDIN_CLIENT_ID = savedId;
+      if (savedSecret) process.env.LINKEDIN_CLIENT_SECRET = savedSecret;
+    }
+  });
+});

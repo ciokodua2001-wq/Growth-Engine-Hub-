@@ -304,6 +304,33 @@ async function upsertAccount(projectId: number, provider: RelayProvider, candida
   return { id: candidate.id, name: candidate.name, mode: "live", ...(candidate.metadata ?? {}) };
 }
 
+const SIM_DESTINATIONS: Record<RelayProvider, { name: string; kind: string }> = {
+  linkedin: { name: "Charles Okodua", kind: "Member" },
+  instagram: { name: "@officialmolife", kind: "Professional account" },
+  tiktok: { name: "usegrowthforge", kind: "Creator profile" },
+  facebook: { name: "Alberta & BC Property Insurance", kind: "Business Page" },
+  youtube: { name: "GrowthForge AI", kind: "Channel" },
+};
+
+/**
+ * Simulation-mode connection/reconnection. Only allowed while the provider has
+ * no OAuth credentials configured, so a simulated account can never shadow a
+ * real connection. Stored with mode=simulation and never used for live posting.
+ */
+export async function simulateRelayConnect(projectId: number, provider: RelayProvider, actingUserId: string): Promise<Record<string, unknown>> {
+  if (!RELAY_PROVIDERS.includes(provider)) throw new Error("Unknown destination.");
+  if (relayProviderConfig(provider).configured) throw new Error("Provider is configured; use the OAuth authorization flow.");
+  const demo = SIM_DESTINATIONS[provider];
+  const accountId = `sim_${provider}_demo`;
+  const metadata = { kind: demo.kind, mode: "simulation", simulated: true, connectedBy: actingUserId };
+  const encrypted = encryptToken(JSON.stringify({ token: null, refreshToken: null, simulated: true }));
+  await db.execute(sql`insert into relay_accounts (project_id, provider, provider_account_id, display_name, account_metadata, encrypted_tokens, scopes, status, updated_at)
+    values (${projectId}, ${provider}, ${accountId}, ${demo.name}, ${JSON.stringify(metadata)}::jsonb, ${JSON.stringify({ token: encrypted })}::jsonb, '', 'connected', now())
+    on conflict (project_id, provider) do update set provider_account_id = excluded.provider_account_id, display_name = excluded.display_name,
+      account_metadata = excluded.account_metadata, encrypted_tokens = excluded.encrypted_tokens, scopes = excluded.scopes, status = 'connected', updated_at = now()`);
+  return { id: accountId, name: demo.name, mode: "simulation", kind: demo.kind };
+}
+
 export interface CallbackResult {
   /** Relative frontend path (never an external URL). */
   path: string;

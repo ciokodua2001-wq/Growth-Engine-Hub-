@@ -111,12 +111,12 @@ const CSS = `
 .rh .subtabs{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
 .rh .subtab{border-radius:999px;padding:7px 14px;font-size:13px;background:var(--panel);border:1px solid var(--line);color:var(--muted)}
 .rh .subtab.on{border-color:var(--accent);background:var(--accent-bg);color:var(--text);font-weight:700}
-.rh .acct-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:14px}
+.rh .acct-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}
 .rh .acct-card{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:15px;display:flex;flex-direction:column;gap:12px;min-width:0}
-.rh .acct-card .acct-head{display:flex;align-items:flex-start;gap:10px}
+.rh .acct-card .acct-head{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:9px}
 .rh .acct-card .acct-head .glyph{width:28px;height:28px;font-size:11px;border-radius:8px}
-.rh .acct-card .acct-title{font-weight:700;font-size:15px;line-height:1.2}
-.rh .acct-card .acct-dest{font-size:11.5px;color:var(--soft);margin-top:2px}
+.rh .acct-card .acct-title{font-weight:700;font-size:15px;line-height:1.2;min-width:0;overflow-wrap:anywhere}
+.rh .acct-card .acct-dest{font-size:11.5px;color:var(--soft);margin-top:-4px;padding-left:37px}
 .rh .acct-card .acct-name{font-weight:600;font-size:13px;word-break:break-word}
 .rh .acct-card .acct-meta{font-size:12px;color:var(--muted)}
 .rh .acct-card .acct-actions{display:flex;flex-direction:column;gap:7px;margin-top:auto}
@@ -471,6 +471,20 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       const r = await api("/oauth/start", { ...jpost, body: JSON.stringify({ id: provider }) }) as { url: string };
       window.location.href = r.url;
     } catch (err) { setError(err instanceof Error ? err.message : "Could not start connection"); }
+  };
+  const simulateConnect = async (provider: string) => {
+    setError(null);
+    try {
+      await api("/oauth/connect", { ...jpost, body: JSON.stringify({ id: provider }) });
+      setNotice(`${RELAY_CHANNELS[provider]?.name ?? provider} ${state?.accounts[provider] ? "reconnected" : "connected"} (simulation destination).`);
+      void loadState();
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not connect destination"); }
+  };
+  const reconnectAccount = async (provider: string) => {
+    const acct = state?.accounts[provider];
+    const cfg = state?.providerConfig[provider];
+    if (acct?.mode === "simulation" || !cfg?.configured) { await simulateConnect(provider); return; }
+    await startOAuth(provider);
   };
   const finishSelect = async (accountId: string) => {
     if (!oauthSelection) return;
@@ -972,7 +986,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
             <div className={`banner ${state.livePublish ? "warn" : "info"}`} role="status">
               {state.livePublish
                 ? "Local live test: real provider requests. Only authorize posts to your own test accounts."
-                : "Simulation mode: no provider requests leave this environment. Real connections unlock once provider apps are configured on this deployment."}
+                : "Simulation mode: no provider requests leave this environment. Connect a simulated destination below for local testing, or configure provider apps for real OAuth connections."}
             </div>
 
             <div className="subtabs" role="tablist" aria-label="Connected accounts views">
@@ -988,41 +1002,40 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                     const acct = state.accounts[p];
                     const cfg = state.providerConfig[p];
                     const authorized = !!acct;
+                    const isSim = acct?.mode === "simulation";
                     return (
                       <div key={p} className="acct-card" data-testid={`relay-account-card-${p}`}>
                         <div className="acct-head">
                           <span className="glyph" style={{ background: ch.color }}>{ch.glyph}</span>
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div className="acct-title">{ch.name}</div>
-                            <div className="acct-dest">{ch.destination}</div>
-                          </div>
+                          <div className="acct-title">{ch.name}</div>
                           <span className={`badge ${authorized ? "ok" : cfg?.configured ? "warn" : ""}`}>
-                            {authorized ? "Authorized" : cfg?.configured ? "Not connected" : "Unavailable"}
+                            {authorized ? "Authorized" : cfg?.configured ? "Not connected" : "Not connected"}
                           </span>
                         </div>
+                        <div className="acct-dest">{ch.destination}</div>
                         <div>
                           {authorized ? (
                             <>
                               <div className="acct-name">{acct.name}</div>
-                              <div className="acct-meta">{acct.kind ?? (p === "linkedin" ? "Member or company" : ch.destination)}{acct.pageId ? ` · ${acct.pageId}` : ""} · ID {acct.id}</div>
+                              <div className="acct-meta">{isSim ? "Simulation destination" : (acct.kind ?? ch.destination)}{!isSim && acct.kind ? "" : ""}{acct.kind && isSim ? ` · ${acct.kind}` : ""}</div>
                             </>
                           ) : (
                             <>
                               <div className="acct-name muted">No destination selected</div>
-                              <div className="acct-meta">{cfg?.configured ? `Authorize ${ch.name} for this project.` : (cfg?.reason ?? "Provider app credentials are not configured on this environment.")}</div>
+                              <div className="acct-meta">{cfg?.configured ? `Authorize ${ch.name} for this project via OAuth.` : "Connect a local simulation destination, or configure provider app credentials for real OAuth."}</div>
                             </>
                           )}
                         </div>
                         <div className="acct-actions">
                           {authorized ? (
                             <>
-                              <button className="primary" onClick={() => startOAuth(p)}>Reconnect OAuth</button>
+                              <button className="primary" onClick={() => reconnectAccount(p)}>Reconnect OAuth</button>
                               <button onClick={() => disconnect(p)}>Disconnect</button>
                             </>
                           ) : cfg?.configured ? (
                             <button className="primary" onClick={() => startOAuth(p)}>Connect {ch.name}</button>
                           ) : (
-                            <button disabled title={cfg?.reason ?? "Provider not configured"}>Connect unavailable</button>
+                            <button className="primary" onClick={() => simulateConnect(p)}>Connect {ch.name}</button>
                           )}
                         </div>
                       </div>
@@ -1031,12 +1044,10 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                   <div className="acct-card" data-testid="relay-account-card-x">
                     <div className="acct-head">
                       <span className="glyph" style={{ background: "#000" }}>X</span>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div className="acct-title">X</div>
-                        <div className="acct-dest">Manual sharing only</div>
-                      </div>
-                      <span className="badge">No API adapter</span>
+                      <div className="acct-title">X</div>
+                      <span className="badge">Manual</span>
                     </div>
+                    <div className="acct-dest" style={{ marginTop: -4 }}>Manual sharing only</div>
                     <div>
                       <div className="acct-name muted">No destination selected</div>
                       <div className="acct-meta">Relay v0.2.12 has no X publishing adapter. Use Copy post / Download PNG in Posts to share manually.</div>

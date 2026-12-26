@@ -13,6 +13,7 @@ import {
   retryRelayJob, cancelRelayJob,
 } from "../lib/relay/store.js";
 import { refreshTikTokCreator } from "../lib/relay/tiktok.js";
+import { simulateRelayConnect } from "../lib/relay/oauth.js";
 import { saveRelayAssetBytes, readRelayAssetBytes, verifyRelayMediaSignature, relayMediaPath } from "../lib/relay/mediaBridge.js";
 import {
   beginRelayOAuth, handleRelayOAuthCallback, listRelayOAuthSelection, selectRelayOAuthDestination,
@@ -147,6 +148,16 @@ router.post("/projects/:projectId/relay/oauth/start", async (req, res): Promise<
     const userId = getAuth(req).userId!;
     const result = await beginRelayOAuth(projectIdOf(req), userId, String(req.body?.id ?? ""));
     res.json(result);
+  } catch (err) { fail(res, err); }
+});
+
+/** POST /api/projects/:projectId/relay/oauth/connect — simulation-only connect/reconnect when provider creds are absent */
+router.post("/projects/:projectId/relay/oauth/connect", async (req, res): Promise<void> => {
+  try {
+    const userId = getAuth(req).userId!;
+    const provider = String(req.body?.id ?? "") as RelayProvider;
+    const account = await simulateRelayConnect(projectIdOf(req), provider, userId);
+    res.status(201).json(account);
   } catch (err) { fail(res, err); }
 });
 
