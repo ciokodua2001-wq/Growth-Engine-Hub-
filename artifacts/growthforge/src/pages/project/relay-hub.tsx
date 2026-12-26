@@ -618,29 +618,35 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
             <div className="counter">{draft.caption.length} characters</div>
 
             <label>Media</label>
-            <input ref={fileRef} type="file" accept={MEDIA_ACCEPT} onChange={onFileInput} style={{ position: "absolute", width: 1, height: 1, opacity: 0, overflow: "hidden" }} aria-label="Choose an image or video file" data-testid="relay-file-input" tabIndex={-1} />
-            {!asset ? (
-              <div
-                className={`dropzone ${dragOver ? "drag" : ""}`}
-                role="button" tabIndex={0} aria-label="Choose an image or video"
-                data-testid="relay-media-dropzone"
-                onClick={() => fileRef.current?.click()}
-                onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileRef.current?.click(); } }}
-                onDragOver={e => { e.preventDefault(); setDragOver(true); }}
-                onDragLeave={() => setDragOver(false)}
-                onDrop={onDrop}
-              >
-                {assetUploading ? (
-                  <div className="row" style={{ justifyContent: "center" }}><Loader2 className="w-5 h-5 animate-spin" /><span className="small">Uploading…</span></div>
-                ) : (
-                  <>
-                    <Upload className="w-5 h-5 mx-auto" style={{ color: "var(--accent)" }} />
-                    <div className="drop-title">Choose an image or video</div>
-                    <div className="drop-hint">JPEG, PNG, WebP, GIF, AVIF, BMP, MP4, MOV, WebM · 100 MB max</div>
-                  </>
-                )}
-              </div>
-            ) : (
+            <div
+              style={{ position: "relative" }}
+              onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={onDrop}
+            >
+              {!asset && (
+                <div className={`dropzone ${dragOver ? "drag" : ""}`} style={{ pointerEvents: "none" }} aria-hidden="true" data-testid="relay-media-dropzone">
+                  {assetUploading ? (
+                    <div className="row" style={{ justifyContent: "center" }}><Loader2 className="w-5 h-5 animate-spin" /><span className="small">Uploading…</span></div>
+                  ) : (
+                    <>
+                      <Upload className="w-5 h-5 mx-auto" style={{ color: "var(--accent)" }} />
+                      <div className="drop-title">Choose an image or video</div>
+                      <div className="drop-hint">JPEG, PNG, WebP, GIF, AVIF, BMP, MP4, MOV, WebM · 100 MB max</div>
+                    </>
+                  )}
+                </div>
+              )}
+              <input
+                ref={fileRef} type="file" accept={MEDIA_ACCEPT} onChange={onFileInput}
+                aria-label="Choose an image or video" title="Choose an image or video"
+                data-testid="relay-media-input"
+                style={asset
+                  ? { position: "absolute", width: 1, height: 1, opacity: 0, overflow: "hidden" }
+                  : { position: "absolute", inset: 0, width: "100%", height: "100%", opacity: 0, cursor: "pointer", zIndex: 2 }}
+              />
+            </div>
+            {asset && (
               <div className="asset-chip" data-testid="relay-asset-chip">
                 {previewUrl && (asset.kind === "video"
                   ? <video className="mini-preview" src={previewUrl} muted playsInline />
