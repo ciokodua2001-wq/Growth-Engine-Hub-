@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { createProviders } from "../lib/relay/providers.js";
+import { createProviders, ensureFileExtension } from "../lib/relay/providers.js";
 
 function jsonResponse(body: unknown, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json", ...headers } });
@@ -103,5 +103,23 @@ describe("Relay live provider adapters", () => {
     expect(r).toEqual({ status: "processing", externalId: "tt_pub_1" });
     expect(calls.some(c => c.includes("creator_info/query"))).toBe(true);
     expect(calls.some(c => c.startsWith("PUT https://open.tiktokapis.com/upload/1"))).toBe(true);
+  });
+
+  it("always supplies an upload filename with a real extension", () => {
+    expect(ensureFileExtension("c3404a78-766d-48ed-a40e-1e5d8c3332dd", "fallback", "mp4")).toBe("c3404a78-766d-48ed-a40e-1e5d8c3332dd.mp4");
+    expect(ensureFileExtension("video.mp4", "fallback", "mp4")).toBe("video.mp4");
+    expect(ensureFileExtension("", "abc", "jpg")).toBe("abc.jpg");
+    expect(ensureFileExtension(undefined, "abc", "png")).toBe("abc.png");
+  });
+
+  it("surfaces the provider's safe error message on HTTP 400", async () => {
+    const fetcher = (async () => new Response(JSON.stringify({
+      error: { message: "The video file you selected is in a format that we don't support.", code: 352 },
+    }), { status: 400 })) as unknown as typeof fetch;
+    const api = createProviders({ allowLive: true, fetcher });
+    await expect(api.facebook(
+      { id: "page-1", token: "tok", graphVersion: "v24.0" },
+      { kind: "video", message: "hi", asset: { bytes: Buffer.from("x"), mime: "video/mp4", name: "x" } },
+    )).rejects.toThrow(/HTTP 400 \[352\]: The video file you selected/);
   });
 });

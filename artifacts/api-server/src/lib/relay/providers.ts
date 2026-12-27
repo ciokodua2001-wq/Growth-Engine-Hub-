@@ -17,6 +17,11 @@ const uploadHost = (url, allowed) => {
 const auth = token => ({ Authorization: "Bearer " + requireValue(token, "Access token") });
 const json = { "Content-Type": "application/json" };
 const ttErrors = new Set(["invalid_param","access_token_invalid","scope_not_authorized","privacy_level_option_mismatch","reached_active_user_cap","spam_risk_too_many_posts","spam_risk_user_banned_from_posting","unaudited_client_can_only_post_to_private_accounts","url_ownership_unverified","rate_limit_exceeded","internal_error","spam_risk_too_many_pending_share"]);
+/** Upload filenames must carry a real extension or Facebook rejects video bytes (error 352). */
+export function ensureFileExtension(name: string | undefined | null, fallbackBase: string, ext: string): string {
+  const raw = typeof name === "string" ? name.trim() : "";
+  return /\.[a-z0-9]{2,5}$/i.test(raw) ? raw : `${raw || fallbackBase}.${ext}`;
+}
 
 export interface ProviderAdapterOptions {
   fetcher?: typeof fetch;
@@ -40,7 +45,15 @@ export function createProviders({
     let data: any = {};
     try { data = raw ? (JSON.parse(raw) ?? {}) : {}; } catch { data = {}; }
     const code = new URL(url).hostname === "open.tiktokapis.com" && ttErrors.has(data?.error?.code) ? " (" + data.error.code + ")" : "";
-    if (!res.ok) throw Error("Provider HTTP " + res.status + code + "; reconcile before retrying.");
+    const payErr = data?.error;
+    const detail = String(
+      (typeof payErr?.error_user_msg === "string" && payErr.error_user_msg)
+      || (typeof payErr?.message === "string" && payErr.message)
+      || (typeof data?.error_description === "string" && data.error_description)
+      || (typeof data?.message === "string" && data.message) || "",
+    ).replace(/\s+/g, " ").slice(0, 200);
+    const numeric = typeof payErr?.code === "number" ? " [" + payErr.code + "]" : "";
+    if (!res.ok) throw Error("Provider HTTP " + res.status + code + (!code && detail ? numeric + ": " + detail : "") + "; reconcile before retrying.");
     if (data?.error && data.error.code !== "ok") throw Error("Provider reported an API error" + code + "; reconcile before retrying.");
     return { data, headers: res.headers };
   };

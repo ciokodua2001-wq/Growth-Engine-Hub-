@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { encryptToken, decryptToken } from "../tokenCrypto.js";
 import { relayProviderConfig } from "./oauth.js";
-import { createProviders } from "./providers.js";
+import { createProviders, ensureFileExtension } from "./providers.js";
 import { readRelayAssetBytes, relayPublicMediaUrl } from "./mediaBridge.js";
 import { decodeTikTokTicket } from "./tiktok.js";
 import {
@@ -160,10 +160,12 @@ async function enrichPayload(projectId: number, payload: Record<string, unknown>
   if (!row) throw new Error("Attached media is no longer available. Upload it again.");
   const bytes = await readRelayAssetBytes(projectId, row.id);
   const ext = extensionFor(row.mime);
+  // Facebook rejects video bytes whose multipart filename has no real extension (error 352).
+  const uploadName = ensureFileExtension(asset.name, row.id, ext);
   const enriched: Record<string, unknown> = {
     ...asset,
     id: row.id,
-    name: asset.name ?? `${row.id}.${ext}`,
+    name: uploadName,
     mime: row.mime,
     kind: row.kind,
     size: Number(row.size_bytes ?? bytes.length),
