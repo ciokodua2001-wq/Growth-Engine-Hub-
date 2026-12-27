@@ -627,7 +627,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
           <p className="sub">Create, customize and publish content across your connected social accounts.</p>
         </div>
         <div className="row">
-          <span className={`badge ${state.livePublish ? "mode-live" : "warn"}`}>{state.livePublish ? "LIVE MODE" : "SIMULATION MODE"} · Relay {state.buildVersion}</span>
+          <span className={`badge ${state.livePublish ? "mode-live" : "warn"}`}>{state.livePublish ? "LIVE MODE" : "SIMULATION MODE"}</span>
           <button className="primary" onClick={() => openGenerate(genPlatforms)}><Zap className="inline w-4 h-4 mr-1" />Generate Posts</button>
         </div>
       </div>
@@ -923,7 +923,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                 <p style={{ whiteSpace: "pre-wrap", margin: "12px 0 6px" }}>{post.caption}</p>
                 {post.hashtags && <p className="small" style={{ color: "var(--accent)" }}>{post.hashtags}</p>}
                 {post.cta && <p className="small" style={{ fontStyle: "italic" }}>{post.cta}</p>}
-                {isX && <p className="small">X has no direct publishing adapter in Relay v0.2.12 - copy or download the post and share it manually.</p>}
+                {isX && <p className="small">X has no direct publishing adapter - copy or download the post and share it manually.</p>}
               </div>
             );
           })}
@@ -1000,7 +1000,6 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                 <p className="small" style={{ marginTop: 4 }}>Choose the exact destination for each network.</p>
               </div>
               <div className="row">
-                <span className={`badge ${state.livePublish ? "mode-live" : "warn"}`}>{state.livePublish ? "LIVE MODE" : "SIMULATION MODE"}</span>
                 <button onClick={() => { void loadState(); }}><RefreshCw className="inline w-3.5 h-3.5 mr-1" />Refresh</button>
                 <button onClick={() => setTab("compose")}>Back to Compose</button>
               </div>
@@ -1081,7 +1080,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                     <div className="acct-dest" style={{ marginTop: -4 }}>Manual sharing only</div>
                     <div>
                       <div className="acct-name muted">No destination selected</div>
-                      <div className="acct-meta">Relay v0.2.12 has no X publishing adapter. Use Copy post / Download PNG in Posts to share manually.</div>
+                      <div className="acct-meta">X has no publishing adapter. Use Copy post / Download PNG in Posts to share manually.</div>
                     </div>
                     <div className="acct-actions">
                       <button onClick={() => setTab("posts")}>Open Posts</button>
