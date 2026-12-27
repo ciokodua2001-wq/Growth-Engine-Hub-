@@ -14,7 +14,7 @@ import {
 } from "../lib/relay/store.js";
 import { refreshTikTokCreator } from "../lib/relay/tiktok.js";
 import { simulateRelayConnect } from "../lib/relay/oauth.js";
-import { publishRelayLive, retryRelayLiveDestination, relayDestinationIsLive } from "../lib/relay/live.js";
+import { publishRelayLive, retryRelayLiveDestination, relayDestinationIsLive, refreshProcessingDestinations } from "../lib/relay/live.js";
 import { saveRelayAssetBytes, readRelayAssetBytes, verifyRelayMediaSignature, relayMediaPath } from "../lib/relay/mediaBridge.js";
 import {
   beginRelayOAuth, handleRelayOAuthCallback, listRelayOAuthSelection, selectRelayOAuthDestination,
@@ -47,6 +47,7 @@ function projectIdOf(req: Request): number {
 router.get("/projects/:projectId/relay/state", async (req, res): Promise<void> => {
   try {
     const userId = getAuth(req).userId;
+    await refreshProcessingDestinations(projectIdOf(req));
     const state = await relayState(projectIdOf(req), {
       livePublish: isRelayLivePublishEnabled(),
       enabled: !!userId,

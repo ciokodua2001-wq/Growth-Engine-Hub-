@@ -182,6 +182,22 @@ export function createProviders({
   };
 
   const tiktokStatus = async (a: any, id: string) => (await post(TT + "/status/fetch/", a.token, { publish_id: id })).data.data;
+  const youtubeStatus = async (a: any, id: string) => {
+    const r = await call("https://www.googleapis.com/youtube/v3/videos?part=status,processingDetails&id=" + encodeURIComponent(id), { headers: auth(a.token) });
+    const video = r.data.items?.[0];
+    if (!video) throw Error("Video not returned by authorized channel.");
+    const status = video.status?.uploadStatus;
+    const processing = video.processingDetails?.processingStatus;
+    if (["failed", "rejected", "deleted"].includes(status) || ["failed", "terminated"].includes(processing)) return { status: "provider_failed", detail: "YouTube rejected or failed processing." };
+    if (status === "processed" || processing === "succeeded") return { status: "processed", detail: "YouTube reports processed; visibility " + (video.status?.privacyStatus || "unknown") + "." };
+    return { status: "processing", detail: "YouTube is still processing the video." };
+  };
+  const facebookStatus = async (a: any, id: string) => {
+    const r = await call("https://graph.facebook.com/" + requireValue(a.graphVersion, "Graph API version") + "/" + encodeURIComponent(id) + "?fields=status,published", { headers: auth(a.token) });
+    if (r.data.status?.video_status === "error") return { status: "provider_failed", detail: "Facebook reports video processing error." };
+    if (r.data.status?.video_status === "ready") return { status: "processed", detail: "Facebook video ready; published flag " + String(r.data.published ?? "unknown") + "." };
+    return { status: "processing", detail: "Facebook video is still processing." };
+  };
 
   const youtube = async (a: any, p: any) => {
     if (p.kind !== "video") throw Error("YouTube requires video");
@@ -197,5 +213,5 @@ export function createProviders({
     return { status: "processing", externalId: requireValue(upload.data.id, "Video ID") };
   };
 
-  return { linkedin: linkedIn, instagram, tiktok, facebook, youtube, creatorInfo, tiktokStatus };
+  return { linkedin: linkedIn, instagram, tiktok, facebook, youtube, creatorInfo, tiktokStatus, youtubeStatus, facebookStatus };
 }

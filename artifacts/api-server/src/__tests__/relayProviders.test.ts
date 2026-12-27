@@ -122,4 +122,27 @@ describe("Relay live provider adapters", () => {
       { kind: "video", message: "hi", asset: { bytes: Buffer.from("x"), mime: "video/mp4", name: "x" } },
     )).rejects.toThrow(/HTTP 400 \[352\]: The video file you selected/);
   });
+
+  it("reports YouTube processing status and detects finished videos", async () => {
+    const fetcher = (async () => jsonResponse({
+      items: [{ status: { uploadStatus: "processed", privacyStatus: "public" }, processingDetails: { processingStatus: "succeeded" } }],
+    })) as unknown as typeof fetch;
+    const api = createProviders({ allowLive: true, fetcher });
+    const r = await api.youtubeStatus({ token: "tok" }, "P4b9DxhFivU");
+    expect(r.status).toBe("processed");
+    expect(r.detail).toContain("visibility public");
+  });
+
+  it("reports Facebook video status ready/error", async () => {
+    let mode: "ready" | "error" = "ready";
+    const fetcher = (async () => jsonResponse(mode === "ready"
+      ? { status: { video_status: "ready" }, published: true }
+      : { status: { video_status: "error" }, published: false })) as unknown as typeof fetch;
+    const api = createProviders({ allowLive: true, fetcher });
+    const ready = await api.facebookStatus({ token: "tok", graphVersion: "v24.0" }, "1482412106877703");
+    expect(ready.status).toBe("processed");
+    mode = "error";
+    const bad = await api.facebookStatus({ token: "tok", graphVersion: "v24.0" }, "1482412106877703");
+    expect(bad.status).toBe("provider_failed");
+  });
 });

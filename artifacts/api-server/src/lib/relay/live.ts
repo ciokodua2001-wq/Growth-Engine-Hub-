@@ -368,3 +368,52 @@ export async function relayDestinationIsLive(projectId: number, destinationId: n
     where d.id = ${destinationId} and d.project_id = ${projectId} limit 1`))[0];
   return row?.mode === "live";
 }
+
+/**
+ * Advance destinations that the provider accepted as "processing" (YouTube,
+ * Facebook and TikTok videos) by polling their status endpoints. Called from
+ * GET /relay/state so the queue updates as the UI polls; each destination is
+ * checked at most every 5 seconds, and transient poll failures leave the post
+ * in "processing" rather than marking it failed.
+ */
+export async function refreshProcessingDestinations(projectId: number): Promise<void> {
+  const pending = rows<{ id: number; job_id: string; provider: RelayProvider; provider_post_id: string | null }>(await db.execute(sql`
+    select id, job_id, provider, provider_post_id from relay_job_destinations
+    where project_id = ${projectId} and status = 'processing' and provider_post_id is not null
+      and updated_at < now() - interval '5 seconds' limit 20`));
+  if (!pending.length) return;
+  const api = adapters();
+  for (const d of pending) {
+    if (!d.provider_post_id) continue;
+    try {
+      const account = await buildAccount(projectId, d.provider);
+      let result: { status: string; detail: string };
+      if (d.provider === "youtube") {
+        result = await (api as unknown as { youtubeStatus: (a: unknown, id: string) => Promise<{ status: string; detail: string }> }).youtubeStatus(account, d.provider_post_id);
+      } else if (d.provider === "facebook") {
+        result = await (api as unknown as { facebookStatus: (a: unknown, id: string) => Promise<{ status: string; detail: string }> }).facebookStatus(account, d.provider_post_id);
+      } else if (d.provider === "tiktok") {
+        const raw = await api.tiktokStatus(account, d.provider_post_id) as { status?: string; fail_reason?: string };
+        result = raw?.status === "PUBLISH_COMPLETE"
+          ? { status: "processed", detail: "TikTok reports the post is published." }
+          : raw?.status === "FAILED"
+            ? { status: "provider_failed", detail: `TikTok failed: ${String(raw?.fail_reason ?? "unknown reason")}` }
+            : { status: "processing", detail: "TikTok is still processing the post." };
+      } else continue;
+      if (result.status === "processed") {
+        await updateDestination(projectId, d.id, { status: "published", provider_post_id: d.provider_post_id, provider_receipt: { message: result.detail, live: true, externalId: d.provider_post_id } });
+        await db.execute(sql`insert into relay_events (project_id, job_id, event_type, payload) values (${projectId}, ${d.job_id}, 'job.published', ${JSON.stringify({ provider: d.provider, externalId: d.provider_post_id })}::jsonb)`);
+      } else if (result.status === "provider_failed") {
+        await updateDestination(projectId, d.id, { status: "failed", provider_post_id: d.provider_post_id, provider_receipt: { message: result.detail, live: true, externalId: d.provider_post_id }, error_message: result.detail, error_code: "provider_failed" });
+        await db.execute(sql`insert into relay_events (project_id, job_id, event_type, payload) values (${projectId}, ${d.job_id}, 'job.failed', ${JSON.stringify({ provider: d.provider, error: result.detail })}::jsonb)`);
+      } else {
+        await updateDestination(projectId, d.id, { status: "processing", provider_post_id: d.provider_post_id, provider_receipt: { message: result.detail, live: true, externalId: d.provider_post_id } });
+      }
+    } catch (err) {
+      console.warn("[relay/live] status refresh failed", d.provider, sanitizeError(err));
+    }
+  }
+  await db.execute(sql`update relay_jobs j set status = 'completed', updated_at = now()
+    where j.project_id = ${projectId} and j.mode = 'live' and j.status in ('queued', 'processing')
+      and not exists (select 1 from relay_job_destinations d where d.job_id = j.id and d.status in ('queued', 'processing'))`);
+}
