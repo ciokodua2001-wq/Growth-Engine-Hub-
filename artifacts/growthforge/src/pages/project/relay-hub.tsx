@@ -229,6 +229,13 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   }, [projectId]);
 
   useEffect(() => { void loadState(); }, [loadState]);
+  useEffect(() => {
+    if (flagState !== "on" || tab !== "queue") return;
+    const pending = (state?.batches ?? []).some(b => b.jobs.some(j => j.status === "queued" || j.status === "processing"));
+    if (!pending) return;
+    const t = window.setInterval(() => { void loadState(); }, 4000);
+    return () => window.clearInterval(t);
+  }, [flagState, tab, state, loadState]);
 
   useEffect(() => {
     if (flagState !== "on") return;
@@ -523,12 +530,6 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   };
 
   const jobsFlat = state.batches.flatMap(b => b.jobs.map(j => ({ ...j, batchId: b.id, createdAt: b.createdAt })));
-  useEffect(() => {
-    if (tab !== "queue") return;
-    if (!jobsFlat.some(j => j.status === "queued" || j.status === "processing")) return;
-    const t = window.setInterval(() => { void loadState(); }, 4000);
-    return () => window.clearInterval(t);
-  }, [tab, jobsFlat, loadState]);
   const countStatus = (pred: (s: string) => boolean) => jobsFlat.filter(j => pred(j.status)).length;
   const openGenerate = (platforms: string[]) => { setGenPlatforms(platforms); setGenOpen(true); };
   const handleGenerateSubmit = (_url: string, _instructions: string, locale: string): Promise<void> => new Promise((resolve, reject) => {
