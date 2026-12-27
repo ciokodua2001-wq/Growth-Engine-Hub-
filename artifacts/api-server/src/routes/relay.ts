@@ -14,6 +14,7 @@ import {
 } from "../lib/relay/store.js";
 import { refreshTikTokCreator } from "../lib/relay/tiktok.js";
 import { simulateRelayConnect } from "../lib/relay/oauth.js";
+import { publishRelayLive, retryRelayLiveDestination, relayDestinationIsLive } from "../lib/relay/live.js";
 import { saveRelayAssetBytes, readRelayAssetBytes, verifyRelayMediaSignature, relayMediaPath } from "../lib/relay/mediaBridge.js";
 import {
   beginRelayOAuth, handleRelayOAuthCallback, listRelayOAuthSelection, selectRelayOAuthDestination,
@@ -100,7 +101,7 @@ router.post(
   },
 );
 
-/** GET/HEAD /api/projects/:projectId/relay/assets/:assetId — authenticated, tenant-owned bytes */
+/** GET/HEAD /api/projects/:projectId/relay/assets/:assetId - authenticated, tenant-owned bytes */
 router.get("/projects/:projectId/relay/assets/:assetId", async (req, res): Promise<void> => {
   try {
     const projectId = projectIdOf(req);
@@ -124,15 +125,21 @@ router.post("/projects/:projectId/relay/check", async (req, res): Promise<void> 
     const accounts = await listRelayAccounts(projectId);
     const connected: Record<string, boolean> = {};
     for (const a of accounts) connected[a.provider] = a.status === "connected";
-    for (const id of ids) connected[id] = true; // simulation mode previews all destinations
+    // In live mode only real connected accounts count; simulation previews all destinations.
+    if (!isRelayLivePublishEnabled()) for (const id of ids) connected[id] = true;
     res.json(relayChecks(draft, ids, connected, typeof req.body?.tiktokTicket === "string" ? req.body.tiktokTicket : undefined, projectId));
   } catch (err) { fail(res, err); }
 });
 
-/** POST /api/projects/:projectId/relay/publish — simulation only in this slice */
+/** POST /api/projects/:projectId/relay/publish - live when RELAY_LIVE_PUBLISH is enabled, otherwise simulation. */
 router.post("/projects/:projectId/relay/publish", async (req, res): Promise<void> => {
   try {
     const userId = getAuth(req).userId!;
+    if (isRelayLivePublishEnabled()) {
+      const batch = await publishRelayLive(projectIdOf(req), userId, req.body ?? {});
+      res.status(201).json(batch);
+      return;
+    }
     if (req.body?.confirmLive === true) {
       res.status(409).json({ error: "Live publishing is not enabled. Simulation mode only." });
       return;
@@ -142,7 +149,7 @@ router.post("/projects/:projectId/relay/publish", async (req, res): Promise<void
   } catch (err) { fail(res, err); }
 });
 
-/** POST /api/projects/:projectId/relay/oauth/start — returns provider authorization URL */
+/** POST /api/projects/:projectId/relay/oauth/start - returns provider authorization URL */
 router.post("/projects/:projectId/relay/oauth/start", async (req, res): Promise<void> => {
   try {
     const userId = getAuth(req).userId!;
@@ -151,7 +158,7 @@ router.post("/projects/:projectId/relay/oauth/start", async (req, res): Promise<
   } catch (err) { fail(res, err); }
 });
 
-/** POST /api/projects/:projectId/relay/oauth/connect — simulation-only connect/reconnect when provider creds are absent */
+/** POST /api/projects/:projectId/relay/oauth/connect - simulation-only connect/reconnect when provider creds are absent */
 router.post("/projects/:projectId/relay/oauth/connect", async (req, res): Promise<void> => {
   try {
     const userId = getAuth(req).userId!;
@@ -161,7 +168,7 @@ router.post("/projects/:projectId/relay/oauth/connect", async (req, res): Promis
   } catch (err) { fail(res, err); }
 });
 
-/** POST /api/projects/:projectId/relay/oauth/choices — list pending destination candidates */
+/** POST /api/projects/:projectId/relay/oauth/choices - list pending destination candidates */
 router.post("/projects/:projectId/relay/oauth/choices", async (req, res): Promise<void> => {
   try {
     const userId = getAuth(req).userId!;
@@ -170,7 +177,7 @@ router.post("/projects/:projectId/relay/oauth/choices", async (req, res): Promis
   } catch (err) { fail(res, err); }
 });
 
-/** POST /api/projects/:projectId/relay/oauth/select — bind an exact destination account */
+/** POST /api/projects/:projectId/relay/oauth/select - bind an exact destination account */
 router.post("/projects/:projectId/relay/oauth/select", async (req, res): Promise<void> => {
   try {
     const userId = getAuth(req).userId!;
@@ -179,7 +186,7 @@ router.post("/projects/:projectId/relay/oauth/select", async (req, res): Promise
   } catch (err) { fail(res, err); }
 });
 
-/** POST /api/projects/:projectId/relay/tiktok/creator — load creator identity, privacy options and a short-lived publish ticket */
+/** POST /api/projects/:projectId/relay/tiktok/creator - load creator identity, privacy options and a short-lived publish ticket */
 router.post("/projects/:projectId/relay/tiktok/creator", async (req, res): Promise<void> => {
   try {
     res.json(await refreshTikTokCreator(projectIdOf(req)));
@@ -191,6 +198,10 @@ router.post("/projects/:projectId/relay/retry", async (req, res): Promise<void> 
   try {
     const id = Number(req.body?.id);
     if (!Number.isInteger(id)) { res.status(400).json({ error: "Job not found." }); return; }
+    if (await relayDestinationIsLive(projectIdOf(req), id)) {
+      res.json(await retryRelayLiveDestination(projectIdOf(req), id));
+      return;
+    }
     res.json(await retryRelayJob(projectIdOf(req), id));
   } catch (err) { fail(res, err); }
 });

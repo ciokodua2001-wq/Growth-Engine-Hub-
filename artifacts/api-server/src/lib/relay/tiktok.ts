@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { relayMediaSecret } from "./mediaBridge.js";
 import type { RelayDraft } from "./store.js";
+import { loadRelayCredential } from "./oauth.js";
 
 /**
  * TikTok creator settings + short-lived publish ticket (Relay v0.2.12 parity).
@@ -22,7 +23,7 @@ export interface TikTokCreatorInfo {
   simulated: boolean;
   ticket: string;
 }
-interface TicketPayload { v: 1; p: number; a: string; pr: string[]; md: number; exp: number }
+interface TicketPayload { v: 1; p: number; a: string; u?: string; pr: string[]; md: number; exp: number }
 
 function sign(payloadB64: string): string {
   return createHmac("sha256", relayMediaSecret()).update(`relay-tiktok-ticket|${payloadB64}`).digest("base64url");
@@ -56,24 +57,40 @@ export function allowedTikTokPrivacy(): string[] {
 export async function refreshTikTokCreator(projectId: number): Promise<TikTokCreatorInfo> {
   const r = await db.execute(sql`select provider_account_id, display_name from relay_accounts where project_id = ${projectId} and provider = 'tiktok' and status = 'connected' limit 1`);
   const row = ((r as unknown as { rows?: Array<{ provider_account_id: string; display_name: string | null }> }).rows ?? [])[0];
-  // Live provider call is not enabled on DEV (no TikTok credentials / audited app).
-  const accountId = row?.provider_account_id ?? "demo-tiktok-creator";
-  const username = row ? (row.display_name ?? "tiktok_creator").replace(/^@/, "") : "demo_creator";
-  const privacyOptions = allowedTikTokPrivacy();
-  const info = {
-    username,
-    nickname: row?.display_name ?? "Demo TikTok Creator (simulation)",
-    privacyOptions,
-    commentDisabled: false,
-    duetDisabled: false,
-    stitchDisabled: false,
-    maxDuration: 600,
-    simulated: !row,
-  };
+  const allowed = allowedTikTokPrivacy();
+  let accountId = row?.provider_account_id ?? "demo-tiktok-creator";
+  let username = row ? (row.display_name ?? "tiktok_creator").replace(/^@/, "") : "demo_creator";
+  let nickname = row?.display_name ?? "Demo TikTok Creator (simulation)";
+  let privacyOptions = allowed;
+  let commentDisabled = false, duetDisabled = false, stitchDisabled = false, maxDuration = 600;
+  let simulated = !row;
+  const credential = row ? await loadRelayCredential(projectId, "tiktok") : null;
+  if (credential && credential.token) {
+    // Live creator settings come straight from TikTok's creator_info API.
+    const res = await fetch("https://open.tiktokapis.com/v2/post/publish/creator_info/query/", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${credential.token}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const body = (await res.json().catch(() => ({}))) as { data?: Record<string, unknown> };
+    const info = body.data;
+    if (!res.ok || !info?.creator_username) throw new Error("Could not load TikTok creator settings. Reconnect TikTok and try again.");
+    accountId = credential.id;
+    username = String(info.creator_username).replace(/^@/, "");
+    nickname = String(info.creator_nickname ?? info.creator_username);
+    const options = Array.isArray(info.privacy_level_options) ? info.privacy_level_options.map(String) : [];
+    privacyOptions = options.filter(o => allowed.includes(o));
+    commentDisabled = !!info.comment_disabled;
+    duetDisabled = !!info.duet_disabled;
+    stitchDisabled = !!info.stitch_disabled;
+    maxDuration = Number(info.max_video_post_duration_sec) || 600;
+    simulated = false;
+  }
   const payload: TicketPayload = {
-    v: 1, p: projectId, a: accountId, pr: privacyOptions, md: info.maxDuration,
+    v: 1, p: projectId, a: accountId, ...(simulated ? {} : { u: username }), pr: privacyOptions, md: maxDuration,
     exp: Date.now() + 10 * 60 * 1000,
   };
+  const info = { username, nickname, privacyOptions, commentDisabled, duetDisabled, stitchDisabled, maxDuration, simulated };
   return { ...info, ticket: encode(payload) };
 }
 

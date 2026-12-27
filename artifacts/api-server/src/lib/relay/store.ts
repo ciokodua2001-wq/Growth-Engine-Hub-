@@ -206,13 +206,13 @@ export interface RelayJobRow {
   updated_at: string;
 }
 
-async function loadBatch(projectId: number, job: RelayJobRow) {
+export async function loadBatch(projectId: number, job: RelayJobRow) {
   const dests = rows<RelayDestination & { provider_account_id: string | null; provider?: string }>(
     await db.execute(sql`select * from relay_job_destinations where job_id = ${job.id} and project_id = ${projectId} order by id`),
   );
   const snapshot = job.content_snapshot as {
     draft?: RelayDraft; channels?: RelayProvider[]; at?: string | null; key?: string; input?: string;
-    jobs?: Array<{ channel: RelayProvider; account?: unknown; payload?: unknown; caption?: string; dueAt?: string }>;
+    jobs?: Array<{ channel: RelayProvider; account?: { id?: string; name?: string; mode?: string }; payload?: unknown; caption?: string; dueAt?: string }>;
   };
   return {
     id: job.id,
@@ -222,10 +222,15 @@ async function loadBatch(projectId: number, job: RelayJobRow) {
     mode: job.mode,
     jobs: (snapshot.jobs ?? []).map((j, i) => {
       const dest = dests[i];
+      const live = job.mode === "live";
       return {
         id: dest ? String(dest.id) : `${job.id}:${j.channel}`,
         channel: j.channel,
-        account: j.account ? { id: `demo-${j.channel}`, name: `Demo ${relayChannel(String(j.channel))?.name ?? j.channel} account`, mode: "simulation" } : null,
+        account: j.account
+          ? live
+            ? { id: j.account.id ?? dest?.provider_account_id ?? `live-${j.channel}`, name: j.account.name ?? relayChannel(String(j.channel))?.name ?? String(j.channel), mode: "live" }
+            : { id: `demo-${j.channel}`, name: `Demo ${relayChannel(String(j.channel))?.name ?? j.channel} account`, mode: "simulation" }
+          : null,
         payload: j.payload,
         caption: j.caption ?? "",
         dueAt: j.dueAt ?? job.created_at,
@@ -233,7 +238,7 @@ async function loadBatch(projectId: number, job: RelayJobRow) {
         attempts: 1,
         externalId: dest?.provider_post_id ?? null,
         error: dest?.error_message ?? null,
-        events: [{ at: dest?.updated_at ?? job.updated_at, message: dest?.provider_receipt?.["message"] ?? "Simulated provider accepted content; nothing posted externally." }],
+        events: [{ at: dest?.updated_at ?? job.updated_at, message: dest?.provider_receipt?.["message"] ?? (live ? "Awaiting provider dispatch." : "Simulated provider accepted content; nothing posted externally.") }],
       };
     }),
   };

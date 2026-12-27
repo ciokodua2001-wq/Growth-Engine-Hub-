@@ -303,7 +303,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     finally { setTtLoading(false); }
   };
 
-  if (flagState === "loading") return <div className="flex items-center justify-center py-24 text-sm text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin mr-2" /> Loading Social Media Hub…</div>;
+  if (flagState === "loading") return <div className="flex items-center justify-center py-24 text-sm text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin mr-2" /> Loading Social Media Hub...</div>;
   if (flagState === "off" || !state) return <>{legacy}</>;
 
   const account = state.accounts[previewPlatform];
@@ -434,12 +434,15 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
         body: JSON.stringify({
           draft, channels: selected, key: crypto.randomUUID(), confirmed: true, draftRevision,
           tiktokTicket: ttCreator?.ticket,
+          confirmLive: state.livePublish,
           at: scheduleOn && scheduledAt ? new Date(scheduledAt).toISOString() : undefined,
         }),
       }) as Batch;
       setReviewOpen(false);
       setConfirmChecked(false);
-      setNotice(scheduleOn && scheduledAt ? "Scheduled in the publishing queue (simulation mode)." : `Simulated publication created for ${result.jobs.length} destination(s).`);
+      setNotice(scheduleOn && scheduledAt
+        ? (state.livePublish ? "Scheduled for live publication." : "Scheduled in the publishing queue (simulation mode).")
+        : (state.livePublish ? `Live publication queued for ${result.jobs.length} destination(s).` : `Simulated publication created for ${result.jobs.length} destination(s).`));
       setDraft({ caption: "", variants: {} }); setUseCustom({}); setAssetInfo(null); setLocalPreview(null); setDraftDirty(false); setScheduledAt(""); setScheduleOn(false);
       setTab("queue");
       void loadState();
@@ -465,7 +468,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     setSelected(inRelay ? [platform] : []);
     if (inRelay) { setCustomPlatform(platform); setPreviewPlatform(platform); }
     setTab("compose");
-    setNotice(inRelay ? "Draft loaded into Compose — review and confirm before publishing." : "X is manual sharing only — copy or download the post; it cannot be published directly.");
+    setNotice(inRelay ? "Draft loaded into Compose - review and confirm before publishing." : "X is manual sharing only - copy or download the post; it cannot be published directly.");
   };
 
   const queueAction = async (id: string, action: "retry" | "cancel") => {
@@ -520,6 +523,12 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   };
 
   const jobsFlat = state.batches.flatMap(b => b.jobs.map(j => ({ ...j, batchId: b.id, createdAt: b.createdAt })));
+  useEffect(() => {
+    if (tab !== "queue") return;
+    if (!jobsFlat.some(j => j.status === "queued" || j.status === "processing")) return;
+    const t = window.setInterval(() => { void loadState(); }, 4000);
+    return () => window.clearInterval(t);
+  }, [tab, jobsFlat, loadState]);
   const countStatus = (pred: (s: string) => boolean) => jobsFlat.filter(j => pred(j.status)).length;
   const openGenerate = (platforms: string[]) => { setGenPlatforms(platforms); setGenOpen(true); };
   const handleGenerateSubmit = (_url: string, _instructions: string, locale: string): Promise<void> => new Promise((resolve, reject) => {
@@ -689,7 +698,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
               {!asset && (
                 <div className={`dropzone ${dragOver ? "drag" : ""}`} style={{ pointerEvents: "none" }} aria-hidden="true" data-testid="relay-media-dropzone">
                   {assetUploading ? (
-                    <div className="row" style={{ justifyContent: "center" }}><Loader2 className="w-5 h-5 animate-spin" /><span className="small">Uploading…</span></div>
+                    <div className="row" style={{ justifyContent: "center" }}><Loader2 className="w-5 h-5 animate-spin" /><span className="small">Uploading...</span></div>
                   ) : (
                     <>
                       <Upload className="w-5 h-5 mx-auto" style={{ color: "var(--accent)" }} />
@@ -719,7 +728,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                 </div>
                 <div className="row">
                   {asset.kind === "image" && (asset.mime !== "image/jpeg" || selected.includes("instagram")) && (
-                    <button type="button" onClick={createJpegCopy} disabled={jpegBusy}>{jpegBusy ? "Creating…" : asset.jpegCopy ? "Recreate JPEG copy" : "Create compatible JPEG copy"}</button>
+                    <button type="button" onClick={createJpegCopy} disabled={jpegBusy}>{jpegBusy ? "Creating..." : asset.jpegCopy ? "Recreate JPEG copy" : "Create compatible JPEG copy"}</button>
                   )}
                   <button type="button" onClick={() => fileRef.current?.click()} disabled={assetUploading}>Replace</button>
                   <button type="button" onClick={removeAsset} aria-label="Remove media"><X className="inline w-3.5 h-3.5 mr-1" />Remove</button>
@@ -759,7 +768,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                       <div className="small" style={{ marginTop: 4 }}>Load authorized creator identity and available controls.</div>
                       <div className="row" style={{ marginTop: 10 }}>
                         <button type="button" onClick={refreshCreator} disabled={ttLoading} data-testid="relay-tiktok-refresh">
-                          {ttLoading ? <><Loader2 className="inline w-3.5 h-3.5 mr-1 animate-spin" />Refreshing…</> : "Refresh creator settings"}
+                          {ttLoading ? <><Loader2 className="inline w-3.5 h-3.5 mr-1 animate-spin" />Refreshing...</> : "Refresh creator settings"}
                         </button>
                         {ttCreator && <span className="badge ok">Creator: @{ttCreator.username}{ttCreator.simulated ? " · simulation" : ""}</span>}
                       </div>
@@ -779,7 +788,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                       <label className="check"><input type="checkbox" checked={tt.allowDuet ?? true} disabled={ttCreator?.duetDisabled || kind !== "video"} onChange={e => setTT({ allowDuet: e.target.checked })} />Allow Duet (video)</label>
                       <label className="check"><input type="checkbox" checked={tt.allowStitch ?? true} disabled={ttCreator?.stitchDisabled || kind !== "video"} onChange={e => setTT({ allowStitch: e.target.checked })} />Allow Stitch (video)</label>
                     </div>
-                    <div className="small" style={{ marginTop: 6 }}>Creator limits: up to {ttCreator?.maxDuration ?? 600}s per video. Settings expire after 10 minutes — refresh before publishing.</div>
+                    <div className="small" style={{ marginTop: 6 }}>Creator limits: up to {ttCreator?.maxDuration ?? 600}s per video. Settings expire after 10 minutes - refresh before publishing.</div>
                   </>
                 )}
 
@@ -804,7 +813,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                     <button type="button" className="quiet" style={{ marginTop: 8 }} aria-expanded={ytAdvanced} onClick={() => setYtAdvanced(v => !v)}>{ytAdvanced ? "▾" : "▸"} YouTube advanced settings</button>
                     {ytAdvanced && (
                       <div className="panel">
-                        <label htmlFor="rh-yt-tags">Tags (comma separated, 2–100 chars each, max 500 total)</label>
+                        <label htmlFor="rh-yt-tags">Tags (comma separated, 2-100 chars each, max 500 total)</label>
                         <input id="rh-yt-tags" type="text" value={yt.tags ?? ""} onChange={e => setYT({ tags: e.target.value || undefined })} placeholder="growth, marketing, ai" />
                         <div className="row" style={{ gap: 10, alignItems: "flex-start", marginTop: 8 }}>
                           <div style={{ flex: 1, minWidth: 140 }}>
@@ -848,7 +857,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
             <div className="actions">
               {draftDirty && <span className="small" style={{ marginRight: "auto" }}>Unsaved changes · revision {draftRevision}</span>}
               <button onClick={clearDraft}>Clear draft</button>
-              <button onClick={saveDraft} disabled={busy === "save"}>{busy === "save" ? "Saving…" : "Save draft"}</button>
+              <button onClick={saveDraft} disabled={busy === "save"}>{busy === "save" ? "Saving..." : "Save draft"}</button>
               <button className="primary" onClick={openReview} disabled={!selected.length}>Review post</button>
             </div>
           </div>
@@ -880,7 +889,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                 </div>
               );
             })}
-            <p className="small" style={{ marginTop: 10 }}>Live publishing is disabled: Review creates a simulated queue entry only. Real provider posting requires enabled credentials and explicit activation.</p>
+            <p className="small" style={{ marginTop: 10 }}>{state.livePublish ? "Live publishing is active: Review sends these posts to the connected provider accounts." : "Live publishing is disabled: Review creates a simulated queue entry only. Real provider posting requires enabled credentials and explicit activation."}</p>
           </div>
         </div>
       )}
@@ -912,7 +921,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                 <p style={{ whiteSpace: "pre-wrap", margin: "12px 0 6px" }}>{post.caption}</p>
                 {post.hashtags && <p className="small" style={{ color: "var(--accent)" }}>{post.hashtags}</p>}
                 {post.cta && <p className="small" style={{ fontStyle: "italic" }}>{post.cta}</p>}
-                {isX && <p className="small">X has no direct publishing adapter in Relay v0.2.12 — copy or download the post and share it manually.</p>}
+                {isX && <p className="small">X has no direct publishing adapter in Relay v0.2.12 - copy or download the post and share it manually.</p>}
               </div>
             );
           })}
@@ -946,7 +955,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
             <div className="stat"><b>{countStatus(s => ["failed", "needs_attention", "unknown"].includes(s))}</b><span className="small">Needs attention</span></div>
           </div>
           <div className="card">
-            <div className="card-head"><div><h2>Publishing queue</h2><p className="small">Track the result of every destination independently. Simulation mode — nothing is posted externally.</p></div><button className="primary" onClick={() => setTab("compose")}>New post</button></div>
+            <div className="card-head"><div><h2>Publishing queue</h2><p className="small">{state.livePublish ? "Track the result of every destination independently. Live mode - provider receipts appear here as each post is dispatched." : "Track the result of every destination independently. Simulation mode - nothing is posted externally."}</p></div><button className="primary" onClick={() => setTab("compose")}>New post</button></div>
             {jobsFlat.length === 0 && <p className="small">Nothing in the queue yet. Create a post in Compose and review it.</p>}
             {jobsFlat.length > 0 && (
               <div style={{ overflowX: "auto" }}>
@@ -958,9 +967,9 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                       return (
                         <tr key={j.id}>
                           <td><span className="glyph" style={{ background: ch?.color ?? "#333", marginRight: 6 }}>{ch?.glyph ?? "?"}</span><b>{ch?.name ?? j.channel}</b><div className="small">{j.dueAt ? new Date(j.dueAt).toLocaleString() : ""}</div></td>
-                          <td style={{ maxWidth: 320 }}>{j.caption?.slice(0, 140) ?? "—"}</td>
+                          <td style={{ maxWidth: 320 }}>{j.caption?.slice(0, 140) ?? "-"}</td>
                           <td><span className={`badge ${["simulated", "processed", "published", "accepted"].includes(j.status) ? "ok" : j.status === "failed" ? "err" : "warn"}`}>{j.status}</span>{j.error && <div className="small" style={{ color: "#ff9a9a" }}>{j.error}</div>}</td>
-                          <td className="small">{j.externalId ?? "—"}</td>
+                          <td className="small">{j.externalId ?? "-"}</td>
                           <td>
                             <div className="row">
                               {["queued", "scheduled"].includes(j.status) && <button onClick={() => queueAction(j.id, "cancel")}>Cancel</button>}
@@ -1048,14 +1057,14 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                               </>
                             ) : (
                               <>
-                                <button className="primary" disabled={connecting === p} onClick={() => reconnectAccount(p)}>{connecting === p ? "Reconnecting…" : "Reconnect OAuth"}</button>
+                                <button className="primary" disabled={connecting === p} onClick={() => reconnectAccount(p)}>{connecting === p ? "Reconnecting..." : "Reconnect OAuth"}</button>
                                 <button onClick={() => setConfirmDisconnect(p)}>Disconnect</button>
                               </>
                             )
                           ) : cfg?.configured ? (
                             <button className="primary" onClick={() => startOAuth(p)}>Connect {ch.name}</button>
                           ) : (
-                            <button className="primary" disabled={connecting === p} onClick={() => setSimConnect({ provider: p, reconnect: false })}>{connecting === p ? "Connecting…" : `Connect ${ch.name}`}</button>
+                            <button className="primary" disabled={connecting === p} onClick={() => setSimConnect({ provider: p, reconnect: false })}>{connecting === p ? "Connecting..." : `Connect ${ch.name}`}</button>
                           )}
                         </div>
                       </div>
@@ -1084,7 +1093,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
             {accountView === "handles" && (
               <div>
                 <div className="card-head">
-                  <div><h3 style={{ fontSize: 15 }}>Your social handles</h3><p className="small">Reference only — handles do not grant publishing authorization.</p></div>
+                  <div><h3 style={{ fontSize: 15 }}>Your social handles</h3><p className="small">Reference only - handles do not grant publishing authorization.</p></div>
                   {!handleEdit ? <button onClick={() => setHandleEdit({ ...handles })}>Edit social handles</button> : (
                     <div className="row"><button onClick={() => setHandleEdit(null)}>Cancel</button><button className="primary" onClick={saveHandles}>Save handles</button></div>
                   )}
@@ -1095,7 +1104,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                       <span className="small">{RELAY_CHANNELS[p]?.name ?? "X"}</span>
                       {handleEdit ? (
                         <input type="text" value={handleEdit[p] ?? ""} onChange={e => setHandleEdit({ ...handleEdit, [p]: e.target.value })} aria-label={`${p} handle`} />
-                      ) : <div>{handles[p] || <span className="muted">—</span>}</div>}
+                      ) : <div>{handles[p] || <span className="muted">-</span>}</div>}
                     </div>
                   ))}
                 </div>
@@ -1130,7 +1139,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
               <p className="oauth-note">No provider request leaves GrowthForge in simulation mode. The destination is linked locally and marked as a simulation account; real OAuth is used automatically once provider credentials are configured.</p>
               <div className="actions">
                 <button className="primary" disabled={connecting === simConnect.provider} onClick={() => simulateConnect(simConnect.provider, simConnect.reconnect)} data-testid="relay-oauth-authorize">
-                  {connecting === simConnect.provider ? "Authorizing…" : simConnect.reconnect ? "Authorize reconnect" : "Authorize connection"}
+                  {connecting === simConnect.provider ? "Authorizing..." : simConnect.reconnect ? "Authorize reconnect" : "Authorize connection"}
                 </button>
                 <button onClick={() => setSimConnect(null)}>Cancel</button>
               </div>
@@ -1165,7 +1174,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div><b>{ch?.name ?? c.id} · {acct?.name ?? `${ch?.name ?? c.id} (not connected)`}</b></div>
                       <div className="small">{kind}{asset?.name ? ` · ${asset.name}` : ""}{asset ? ` · ${mediaMeta}` : ""}</div>
-                      <div className="review-caption">{cap ? (cap.length > 220 ? `${cap.slice(0, 220)}…` : cap) : "No caption"}</div>
+                      <div className="review-caption">{cap ? (cap.length > 220 ? `${cap.slice(0, 220)}...` : cap) : "No caption"}</div>
                       {!ready && c.errors.map((e, i) => <div key={i} className="small" style={{ color: "#ff9a9a", marginTop: 4 }}>{e}</div>)}
                     </div>
                     <span className={`badge ${ready ? "ok" : "err"}`}>{ready ? "Ready" : "Blocked"}</span>
@@ -1182,7 +1191,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
             </label>
             <div className="actions">
               <button className="primary" onClick={publish} disabled={busy === "publish" || !confirmChecked || checks.some(c => c.errors.length > 0)} data-testid="relay-review-authorize">
-                {busy === "publish" ? "Queueing…" : state.livePublish ? "Authorize real publication" : (scheduleOn && scheduledAt ? "Confirm & schedule" : "Confirm simulated publication")}
+                {busy === "publish" ? "Queueing..." : state.livePublish ? "Authorize real publication" : (scheduleOn && scheduledAt ? "Confirm & schedule" : "Confirm simulated publication")}
               </button>
               <button onClick={() => { setReviewOpen(false); setConfirmChecked(false); }}>Close</button>
             </div>
