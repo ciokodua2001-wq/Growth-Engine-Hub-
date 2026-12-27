@@ -499,7 +499,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   const reconnectAccount = async (provider: string) => {
     const acct = state?.accounts[provider];
     const cfg = state?.providerConfig[provider];
-    if (acct?.mode === "simulation" || !cfg?.configured) { setSimConnect({ provider, reconnect: true }); return; }
+    if (!cfg?.configured) { setSimConnect({ provider, reconnect: true }); return; }
     await startOAuth(provider);
   };
   const finishSelect = async (accountId: string) => {
@@ -1022,7 +1022,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                     const ch = RELAY_CHANNELS[p]!;
                     const acct = state.accounts[p];
                     const cfg = state.providerConfig[p];
-                    const authorized = !!acct;
+                    const authorized = !!acct && acct.mode !== "simulation";
                     const isSim = acct?.mode === "simulation";
                     return (
                       <div key={p} className="acct-card" data-testid={`relay-account-card-${p}`}>

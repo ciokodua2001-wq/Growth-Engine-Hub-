@@ -370,8 +370,8 @@ export async function relayState(projectId: number, options: { livePublish: bool
   }
   return {
     buildVersion: RELAY_BUILD_VERSION,
-    mode: "simulation",
-    livePublish: false,
+    mode: options.livePublish ? "live" : "simulation",
+    livePublish: options.livePublish,
     livePublishConfigured: options.livePublish,
     enabled: options.enabled,
     channels: CHANNELS,

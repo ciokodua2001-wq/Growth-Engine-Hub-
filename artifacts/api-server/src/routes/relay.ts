@@ -32,6 +32,7 @@ function requireRelayEnabled(req: Request, res: Response, next: NextFunction): v
   next();
 }
 router.use("/projects/:projectId/relay", requireRelayEnabled);
+router.use((_req, res, next) => { res.setHeader("Cache-Control", "no-store"); next(); });
 
 function fail(res: Response, err: unknown, status = 400): void {
   const message = err instanceof Error ? err.message : "Request failed";
@@ -124,7 +125,8 @@ router.post("/projects/:projectId/relay/check", async (req, res): Promise<void> 
     const ids = Array.isArray(req.body?.channels) ? req.body.channels.filter((id: string) => !!relayChannel(id)) : [];
     const accounts = await listRelayAccounts(projectId);
     const connected: Record<string, boolean> = {};
-    for (const a of accounts) connected[a.provider] = a.status === "connected";
+    const liveOnly = isRelayLivePublishEnabled();
+    for (const a of accounts) connected[a.provider] = a.status === "connected" && (!liveOnly || (a.account_metadata as { mode?: string } | null)?.mode !== "simulation");
     // In live mode only real connected accounts count; simulation previews all destinations.
     if (!isRelayLivePublishEnabled()) for (const id of ids) connected[id] = true;
     res.json(relayChecks(draft, ids, connected, typeof req.body?.tiktokTicket === "string" ? req.body.tiktokTicket : undefined, projectId));
