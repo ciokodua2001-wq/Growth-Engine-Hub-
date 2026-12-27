@@ -5,7 +5,7 @@ import {
   useListSocialPosts, useGenerateSocialPosts, useGetContentCalendar, useGetProject,
   getListSocialPostsQueryKey,
 } from "@workspace/api-client-react";
-import { Loader2, Zap, Copy, Download, RefreshCw, AlertCircle, Upload, X } from "lucide-react";
+import { Loader2, Zap, Copy, Download, RefreshCw, AlertCircle, Upload, X, FolderOpen } from "lucide-react";
 import GenerateModal from "@/components/ui/generate-modal";
 
 const RELAY_CHANNELS: Record<string, { name: string; glyph: string; color: string; kinds: string[]; max: number; destination: string }> = {
@@ -34,6 +34,7 @@ interface RelayState {
   batches: Batch[]; providerConfig: Record<string, ProviderCfg>;
 }
 interface LegacyPost { id: number; platform: string; caption: string; hashtags?: string | null; cta?: string | null; status?: string; scheduledAt?: string | null }
+interface LibraryItem { id: number; category: string; label: string; title: string; previewUrl: string | null; downloadUrl: string | null; sourceModule: string; createdAt: string }
 interface TikTokCreator { username: string; nickname: string; privacyOptions: string[]; commentDisabled: boolean; duetDisabled: boolean; stitchDisabled: boolean; maxDuration: number; simulated: boolean; ticket: string }
 interface CheckResult { id: string; errors: string[] }
 interface YT { title?: string; privacy?: string; madeForKids?: boolean; synthetic?: boolean; tags?: string; category?: string; language?: string; license?: string; paidPromotion?: boolean; embeddable?: boolean; notifySubscribers?: boolean }
@@ -180,6 +181,11 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   const [assetInfo, setAssetInfo] = useState<AssetMeta | null>(null);
   const [assetUploading, setAssetUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryItems, setLibraryItems] = useState<LibraryItem[] | null>(null);
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [libraryBusy, setLibraryBusy] = useState<string | null>(null);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
   const [jpegBusy, setJpegBusy] = useState(false);
   const [oauthSelection, setOauthSelection] = useState<{ provider: string; select: string; choices: Account[] } | null>(null);
   const [genOpen, setGenOpen] = useState(false);
@@ -371,7 +377,39 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     setLocalPreview(null); setAssetInfo(null); setPreviewUrl(null); setDraftDirty(true);
     setDraft(d => { const { asset: _drop, ...rest } = d; return rest; });
   };
-
+  const openLibrary = async () => {
+    setLibraryOpen(true); setLibraryError(null); setLibraryLoading(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/library`, { credentials: "include" });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body?.error ?? "Could not load Asset Library");
+      const usable = ((body.items ?? []) as LibraryItem[]).filter(i =>
+        i.category === "image" || i.category === "video" || (["social", "ad"].includes(i.category) && !!i.previewUrl));
+      setLibraryItems(usable);
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : "Could not load Asset Library");
+      setLibraryItems([]);
+    } finally { setLibraryLoading(false); }
+  };
+  const attachFromLibrary = async (item: LibraryItem) => {
+    const key = `${item.sourceModule}-${item.id}`;
+    setLibraryBusy(key); setLibraryError(null);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/relay/asset/from-library`, {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceModule: item.sourceModule, id: item.id }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body?.error ?? "Could not attach library asset");
+      const meta = { ...(body as AssetMeta), name: (body as AssetMeta).name ?? item.title };
+      if (localPreview) URL.revokeObjectURL(localPreview);
+      setLocalPreview(null); setAssetInfo(meta); setDraftDirty(true);
+      setDraft(d => ({ ...d, asset: meta }));
+      setNotice(`Attached ${meta.name ?? "asset"} from Asset Library.`);
+      setLibraryOpen(false);
+    } catch (err) { setLibraryError(err instanceof Error ? err.message : "Could not attach library asset"); }
+    finally { setLibraryBusy(null); }
+  };
   // Client-side JPEG copy generation for providers that require JPEG/WebP delivery.
   const createJpegCopy = async () => {
     if (!draft.asset || !previewUrl || kind !== "image") return;
@@ -722,6 +760,12 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                   : { position: "absolute", inset: 0, width: "100%", height: "100%", opacity: 0.01, cursor: "pointer", zIndex: 2 }}
               />
             </div>
+            <div className="row" style={{ marginTop: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <button type="button" onClick={() => void openLibrary()} disabled={assetUploading} data-testid="relay-open-library">
+                <FolderOpen className="inline w-3.5 h-3.5 mr-1" />Choose from Asset Library
+              </button>
+              <span className="small">{asset ? "or replace it with a local file or another library item." : "or drag an image or video here from your device."}</span>
+            </div>
             {asset && (
               <div className="asset-chip" data-testid="relay-asset-chip">
                 {previewUrl && (asset.kind === "video"
@@ -735,6 +779,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                   {asset.kind === "image" && (asset.mime !== "image/jpeg" || selected.includes("instagram")) && (
                     <button type="button" onClick={createJpegCopy} disabled={jpegBusy}>{jpegBusy ? "Creating..." : asset.jpegCopy ? "Recreate JPEG copy" : "Create compatible JPEG copy"}</button>
                   )}
+                  <button type="button" onClick={() => void openLibrary()} disabled={assetUploading}>Asset Library</button>
                   <button type="button" onClick={() => fileRef.current?.click()} disabled={assetUploading}>Replace</button>
                   <button type="button" onClick={removeAsset} aria-label="Remove media"><X className="inline w-3.5 h-3.5 mr-1" />Remove</button>
                 </div>
@@ -1137,6 +1182,45 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
           </div>
         );
       })()}
+
+      {libraryOpen && (
+        <div className="dialog-back" role="dialog" aria-modal="true" aria-label="Asset Library" onClick={() => { if (!libraryBusy) setLibraryOpen(false); }}>
+          <div className="dialog" style={{ maxWidth: 780 }} onClick={e => e.stopPropagation()}>
+            <div className="card-head" style={{ alignItems: "flex-start" }}>
+              <div>
+                <h2>Asset Library</h2>
+                <p className="small" style={{ marginTop: 4 }}>Choose an image or video already in this project.</p>
+              </div>
+              <button className="quiet" onClick={() => setLibraryOpen(false)} disabled={!!libraryBusy}>Close</button>
+            </div>
+            {libraryError && <p className="small" style={{ color: "#ff9a9a", marginTop: 8 }}>{libraryError}</p>}
+            {libraryLoading && <div className="row" style={{ justifyContent: "center", padding: 24 }}><Loader2 className="w-5 h-5 animate-spin" /><span className="small">Loading Asset Library...</span></div>}
+            {!libraryLoading && libraryItems && libraryItems.length === 0 && <p className="small" style={{ marginTop: 12 }}>No images or videos in the Asset Library yet.</p>}
+            {!libraryLoading && libraryItems && libraryItems.length > 0 && (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(160px,1fr))", gap: 12, marginTop: 12, maxHeight: "55vh", overflowY: "auto" }}>
+                {libraryItems.map(item => {
+                  const key = `${item.sourceModule}-${item.id}`;
+                  const busy = libraryBusy === key;
+                  return (
+                    <div key={key} style={{ border: "1px solid var(--line)", borderRadius: 10, background: "var(--panel)", overflow: "hidden", display: "flex", flexDirection: "column" }}>
+                      <div style={{ aspectRatio: "16 / 10", background: "#0b1216", display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
+                        {item.previewUrl ? <img src={item.previewUrl} alt={item.title} style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <span className="small">No preview</span>}
+                      </div>
+                      <div style={{ padding: 8, display: "flex", flexDirection: "column", gap: 6, flex: 1 }}>
+                        <div className="small" style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={item.title}>{item.title}</div>
+                        <div className="small" style={{ opacity: 0.75 }}>{item.label} · {item.category}</div>
+                        <button type="button" className="primary" style={{ marginTop: "auto" }} disabled={!!libraryBusy} onClick={() => void attachFromLibrary(item)} data-testid={`relay-library-item-${key}`}>
+                          {busy ? "Attaching..." : "Attach"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {reviewOpen && (
         <div className="dialog-back" role="dialog" aria-modal="true" aria-label="Review publication">

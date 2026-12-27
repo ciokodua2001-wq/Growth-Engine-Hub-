@@ -1,6 +1,9 @@
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import express from "express";
 import { randomUUID } from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import { db, videosTable, assetsTable, socialPostsTable, adCreativesTable } from "@workspace/db";
+import { refreshSignedObjectURL } from "../lib/objectStorage.js";
 import { requireProjectOwnershipParam } from "../lib/authz.js";
 import { getAuth } from "../lib/supabaseAuth.js";
 import { isRelayPublishingEnabled, isRelayLivePublishEnabled } from "../lib/relayFeature.js";
@@ -102,6 +105,55 @@ router.post(
     } catch (err) { fail(res, err); }
   },
 );
+
+/** POST /api/projects/:projectId/relay/asset/from-library - copy an Asset Library image/video into Relay media */
+router.post("/projects/:projectId/relay/asset/from-library", async (req, res): Promise<void> => {
+  try {
+    const projectId = projectIdOf(req);
+    const sourceModule = String(req.body?.sourceModule ?? "");
+    const id = Number(req.body?.id);
+    if (!Number.isInteger(id) || id <= 0) throw new Error("Choose an image or video from the Asset Library.");
+    let sourceUrl: string | null | undefined = null;
+    let title = "asset";
+    if (sourceModule === "videos") {
+      const [row] = await db.select().from(videosTable).where(and(eq(videosTable.id, id), eq(videosTable.projectId, projectId)));
+      sourceUrl = row?.videoUrl; title = row?.title || `video-${id}`;
+    } else if (sourceModule === "assets") {
+      const [row] = await db.select().from(assetsTable).where(and(eq(assetsTable.id, id), eq(assetsTable.projectId, projectId)));
+      sourceUrl = row?.url; title = row?.name || `asset-${id}`;
+    } else if (sourceModule === "social") {
+      const [row] = await db.select().from(socialPostsTable).where(and(eq(socialPostsTable.id, id), eq(socialPostsTable.projectId, projectId)));
+      sourceUrl = row?.imageUrl; title = `social-${id}`;
+    } else if (sourceModule === "ads") {
+      const [row] = await db.select().from(adCreativesTable).where(and(eq(adCreativesTable.id, id), eq(adCreativesTable.projectId, projectId)));
+      sourceUrl = row?.imageUrl; title = row?.headline || `ad-${id}`;
+    } else {
+      throw new Error("That Asset Library item cannot be attached.");
+    }
+    if (!sourceUrl) throw new Error("That Asset Library item has no downloadable image or video.");
+    let fetchUrl: string;
+    try { fetchUrl = await refreshSignedObjectURL(sourceUrl); } catch { fetchUrl = sourceUrl; }
+    const url = new URL(fetchUrl);
+    if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("Unsupported Asset Library media URL.");
+    const upstream = await fetch(url.href, { redirect: "follow", signal: AbortSignal.timeout(90000) });
+    if (!upstream.ok) throw new Error(`Could not download that Asset Library item (HTTP ${upstream.status}).`);
+    const declaredLength = Number(upstream.headers.get("content-length") ?? 0);
+    if (declaredLength > 100 * 1024 * 1024) throw new Error("Asset Library media must be 100 MB or smaller.");
+    const bytes = Buffer.from(await upstream.arrayBuffer());
+    if (!bytes.length) throw new Error("That Asset Library item is empty.");
+    if (bytes.length > 100 * 1024 * 1024) throw new Error("Asset Library media must be 100 MB or smaller.");
+    const identified = identifyUpload(bytes, upstream.headers.get("content-type") ?? "", title);
+    const assetId = randomUUID();
+    const duration = identified.mime === "video/mp4" ? mp4Duration(bytes) : null;
+    await saveRelayAssetBytes(projectId, assetId, bytes, identified.mime);
+    const asset = await insertRelayAsset(projectId, {
+      id: assetId, mime: identified.mime, kind: identified.kind, size: identified.size,
+      duration: Number.isFinite(duration) ? duration : null,
+      derivedFrom: null, storageKey: relayMediaPath(projectId, assetId),
+    });
+    res.status(201).json({ ...asset, name: identified.name, url: `/api/projects/${projectId}/relay/assets/${assetId}` });
+  } catch (err) { fail(res, err); }
+});
 
 /** GET/HEAD /api/projects/:projectId/relay/assets/:assetId - authenticated, tenant-owned bytes */
 router.get("/projects/:projectId/relay/assets/:assetId", async (req, res): Promise<void> => {
