@@ -3,7 +3,7 @@ import express from "express";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { db, videosTable, assetsTable, socialPostsTable, adCreativesTable } from "@workspace/db";
-import { refreshSignedObjectURL } from "../lib/objectStorage.js";
+import { refreshSignedObjectURL, signObjectURL } from "../lib/objectStorage.js";
 import { requireProjectOwnershipParam } from "../lib/authz.js";
 import { getAuth } from "../lib/supabaseAuth.js";
 import { isRelayPublishingEnabled, isRelayLivePublishEnabled } from "../lib/relayFeature.js";
@@ -132,7 +132,20 @@ router.post("/projects/:projectId/relay/asset/from-library", async (req, res): P
     }
     if (!sourceUrl) throw new Error("That Asset Library item has no downloadable image or video.");
     let fetchUrl: string;
-    try { fetchUrl = await refreshSignedObjectURL(sourceUrl); } catch { fetchUrl = sourceUrl; }
+    if (sourceUrl.startsWith("grok-object://")) {
+      // Rendered videos persist stable object references instead of HTTP URLs.
+      const ref = sourceUrl.slice("grok-object://".length);
+      const slash = ref.indexOf("/");
+      if (slash <= 0) throw new Error("Stored video reference is invalid.");
+      const bucketName = decodeURIComponent(ref.slice(0, slash));
+      const objectName = ref.slice(slash + 1).split("/").map(decodeURIComponent).join("/");
+      if (!bucketName || !objectName) throw new Error("Stored video reference is invalid.");
+      fetchUrl = await signObjectURL({ bucketName, objectName, method: "GET", ttlSec: 300 });
+    } else if (sourceUrl.startsWith("http")) {
+      try { fetchUrl = await refreshSignedObjectURL(sourceUrl); } catch { fetchUrl = sourceUrl; }
+    } else {
+      throw new Error("Unsupported Asset Library media URL.");
+    }
     const url = new URL(fetchUrl);
     if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("Unsupported Asset Library media URL.");
     const upstream = await fetch(url.href, { redirect: "follow", signal: AbortSignal.timeout(90000) });
