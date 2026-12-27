@@ -113,11 +113,12 @@ const CSS = `
 .rh .subtab.on{border-color:var(--accent);background:var(--accent-bg);color:var(--text);font-weight:700}
 .rh .acct-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}
 .rh .acct-card{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:15px;display:flex;flex-direction:column;gap:12px;min-width:0}
-.rh .acct-card .acct-head{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:9px}
+.rh .acct-card .acct-head{display:flex;flex-wrap:wrap;align-items:center;gap:9px}
 .rh .acct-card .acct-head .glyph{width:28px;height:28px;font-size:11px;border-radius:8px}
-.rh .acct-card .acct-title{font-weight:700;font-size:15px;line-height:1.2;min-width:0;overflow-wrap:anywhere}
+.rh .acct-card .acct-title{font-weight:700;font-size:15px;line-height:1.2;white-space:nowrap}
+.rh .acct-card .acct-head .badge{margin-left:auto;flex-shrink:0;white-space:nowrap}
 .rh .acct-card .acct-dest{font-size:11.5px;color:var(--soft);margin-top:-4px;padding-left:37px}
-.rh .acct-card .acct-name{font-weight:600;font-size:13px;word-break:break-word}
+.rh .acct-card .acct-name{font-weight:600;font-size:13px;overflow-wrap:break-word}
 .rh .acct-card .acct-meta{font-size:12px;color:var(--muted)}
 .rh .acct-card .acct-actions{display:flex;flex-direction:column;gap:7px;margin-top:auto}
 .rh .acct-card .acct-actions button{width:100%;justify-content:center}
