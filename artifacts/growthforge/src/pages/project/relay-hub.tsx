@@ -15,7 +15,8 @@ const RELAY_CHANNELS: Record<string, { name: string; glyph: string; color: strin
   facebook: { name: "Facebook", glyph: "f", color: "#1877f2", kinds: ["text", "image", "video"], max: 63206, destination: "Business Page" },
   youtube: { name: "YouTube", glyph: "YT", color: "#e33442", kinds: ["video"], max: 5000, destination: "Channel video / Short" },
 };
-const PROVIDERS = ["linkedin", "instagram", "tiktok", "facebook", "youtube"];
+const PROVIDERS = ["linkedin", "instagram", "facebook", "youtube"];
+const COMING_SOON = ["tiktok", "x"];
 const SOCIAL_STEPS = ["Analyzing platform trends...", "Crafting platform-native hooks...", "Writing engaging captions...", "Adding hashtag strategy...", "Scheduling content calendar..."];
 const MEDIA_ACCEPT = "image/jpeg,image/png,image/webp,image/gif,image/avif,image/bmp,video/mp4,video/quicktime,video/webm";
 const SAMPLE_CAPTION = "Better decisions start with better insights. Turn your growth opportunities into a focused strategy with GrowthForge AI. #GrowthStrategy #BusinessGrowth";
@@ -540,6 +541,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     });
   });
   const postList = (posts ?? []) as LegacyPost[];
+  const visiblePosts = postList.filter(post => !COMING_SOON.includes((post.platform?.toLowerCase() ?? "")));
   const readyCount = checks.filter(c => c.errors.length === 0).length;
 
   const renderPreviewBody = () => {
@@ -681,6 +683,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
               })}
             </div>
             <p className="small">{connectedCount} of {selected.length} selected accounts connected.</p>
+            <p className="small" style={{ marginTop: 4, opacity: 0.75 }}>TikTok and X are coming soon.</p>
 
             <div className="card-head" style={{ marginTop: 14, marginBottom: 4 }}>
               <h3>Shared content</h3>
@@ -899,11 +902,11 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       {tab === "posts" && (
         <div className="card">
           <div className="card-head">
-            <div><h2>Generated &amp; saved posts</h2><p className="small">Keep your existing content. Open a draft in Compose to review and publish it.</p></div>
+            <div><h2>Generated &amp; saved posts</h2><p className="small">Keep your existing content. Open a draft in Compose to review and publish it.</p><p className="small" style={{ marginTop: 4, opacity: 0.75 }}>TikTok and X are coming soon.</p></div>
             <button className="primary" onClick={() => openGenerate(genPlatforms)}><Zap className="inline w-4 h-4 mr-1" />Generate Posts</button>
           </div>
-          {postList.length === 0 && <p className="small">No generated posts yet. Use Generate Posts to create content for your selected platforms.</p>}
-          {postList.map(post => {
+          {visiblePosts.length === 0 && <p className="small">No generated posts yet. Use Generate Posts to create content for your selected platforms.</p>}
+          {visiblePosts.map(post => {
             const p = post.platform?.toLowerCase() ?? "";
             const isX = p === "x";
             const text = [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n");
@@ -1071,22 +1074,8 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                       </div>
                     );
                   })}
-                  <div className="acct-card" data-testid="relay-account-card-x">
-                    <div className="acct-head">
-                      <span className="glyph" style={{ background: "#000" }}>X</span>
-                      <div className="acct-title">X</div>
-                      <span className="badge">Manual</span>
-                    </div>
-                    <div className="acct-dest" style={{ marginTop: -4 }}>Manual sharing only</div>
-                    <div>
-                      <div className="acct-name muted">No destination selected</div>
-                      <div className="acct-meta">X has no publishing adapter. Use Copy post / Download PNG in Posts to share manually.</div>
-                    </div>
-                    <div className="acct-actions">
-                      <button onClick={() => setTab("posts")}>Open Posts</button>
-                    </div>
-                  </div>
                 </div>
+                <p className="small" style={{ marginTop: 10, opacity: 0.75 }}>TikTok and X are coming soon.</p>
                 <p className="small" style={{ marginTop: 12 }}>Tokens are stored encrypted and never displayed. Reconnect before a local live test if a provider session has expired.</p>
               </>
             )}
@@ -1100,7 +1089,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                   )}
                 </div>
                 <div className="stats">
-                  {["linkedin", "instagram", "tiktok", "x", "facebook", "youtube"].map(p => (
+                  {["linkedin", "instagram", "facebook", "youtube"].map(p => (
                     <div key={p} className="stat">
                       <span className="small">{RELAY_CHANNELS[p]?.name ?? "X"}</span>
                       {handleEdit ? (
