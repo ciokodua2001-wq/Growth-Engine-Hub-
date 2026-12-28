@@ -1096,7 +1096,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                           ) : (
                             <>
                               <div className="acct-name muted">No destination selected</div>
-                              <div className="acct-meta">{cfg?.configured ? `Authorize ${ch.name} for this project via OAuth.` : "Connect a local simulation destination, or configure provider app credentials for real OAuth."}</div>
+                              <div className="acct-meta">{cfg?.configured ? "Connect your account to publish to this network." : "Connect a local simulation destination, or configure provider app credentials for live connections."}</div>
                             </>
                           )}
                         </div>
@@ -1109,12 +1109,12 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                               </>
                             ) : (
                               <>
-                                <button className="primary" disabled={connecting === p} onClick={() => reconnectAccount(p)}>{connecting === p ? "Reconnecting..." : "Reconnect OAuth"}</button>
+                                <button className="primary" disabled={connecting === p} onClick={() => reconnectAccount(p)}>{connecting === p ? "Reconnecting..." : "Reconnect your account"}</button>
                                 <button onClick={() => setConfirmDisconnect(p)}>Disconnect</button>
                               </>
                             )
                           ) : cfg?.configured ? (
-                            <button className="primary" onClick={() => startOAuth(p)}>Connect {ch.name}</button>
+                            <button className="primary" onClick={() => startOAuth(p)}>Connect your account</button>
                           ) : (
                             <button className="primary" disabled={connecting === p} onClick={() => setSimConnect({ provider: p, reconnect: false })}>{connecting === p ? "Connecting..." : `Connect ${ch.name}`}</button>
                           )}
