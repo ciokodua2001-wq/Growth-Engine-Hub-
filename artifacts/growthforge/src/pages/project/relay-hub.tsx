@@ -285,6 +285,9 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
 
   const asset = assetInfo ?? draft.asset ?? null;
   const kind = asset?.kind ?? "text";
+  const destinationImageFormats: Record<string, string[]> = { linkedin: ["image/jpeg", "image/png"], instagram: ["image/jpeg"], tiktok: ["image/jpeg", "image/webp"], facebook: ["image/jpeg", "image/png"], youtube: [] };
+  const needsJpegCopy = asset?.kind === "image"
+    && selected.some(p => { const formats = destinationImageFormats[p]; return !!formats?.length && !formats.includes(asset.mime); });
 
   // Live readiness check (debounced) whenever destinations/draft/ticket change.
   useEffect(() => {
@@ -776,7 +779,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                   <div className="small">{mediaMeta} · <span className="badge">{asset.kind}</span></div>
                 </div>
                 <div className="row">
-                  {asset.kind === "image" && (asset.mime !== "image/jpeg" || selected.includes("instagram")) && (
+                  {needsJpegCopy && (
                     <button type="button" onClick={createJpegCopy} disabled={jpegBusy}>{jpegBusy ? "Creating..." : asset.jpegCopy ? "Recreate JPEG copy" : "Create compatible JPEG copy"}</button>
                   )}
                   <button type="button" onClick={() => void openLibrary()} disabled={assetUploading}>Asset Library</button>
@@ -785,7 +788,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                 </div>
               </div>
             )}
-            {(!asset || asset.kind === "image") && <p className="small" style={{ marginTop: 6 }}>You can add a compatible JPEG copy when the provider requires it.</p>}
+            {needsJpegCopy && <p className="small" style={{ marginTop: 6 }}>One or more selected destinations require JPEG. Only create a JPEG copy when this format is needed.</p>}
 
             <h3 style={{ marginTop: 16 }}>Customize for platforms</h3>
             <div className="chips" role="tablist" aria-label="Platform customization">
