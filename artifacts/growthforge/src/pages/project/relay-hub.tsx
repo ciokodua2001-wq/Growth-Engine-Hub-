@@ -259,6 +259,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
         "no-destinations": "No eligible account was found for that sign-in. Make sure the account has the right page, channel or profile, then try again.",
         "scopes": "Some required permissions were not granted. Try again and allow all requested permissions.",
         "consent": "The connection was cancelled before it finished.",
+        "access-denied": "The platform blocked this sign-in. While the platform app is in test/development mode, only authorized test accounts can connect. Add this account as a tester in the platform's developer console or publish the app, then try again.",
         "state": "This connection request expired or was already used. Please try again.",
         "config": "This network is not ready for live connections yet.",
         "redirect": "The provider rejected the callback address. Check the app's redirect settings.",

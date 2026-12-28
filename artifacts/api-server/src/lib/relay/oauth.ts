@@ -371,7 +371,10 @@ export async function handleRelayOAuthCallback(provider: string, query: URLSearc
   const { isRelayPublishingEnabled } = await import("../relayFeature.js");
   if (!isRelayPublishingEnabled(row.user_id)) return back(row.project_id, { oauth: "failed", reason: "state" });
 
-  if (query.get("error")) return back(row.project_id, { oauth: "failed", reason: "consent" });
+  const providerError = query.get("error");
+  if (providerError) {
+    return back(row.project_id, { oauth: "failed", reason: providerError === "access_denied" ? "access-denied" : "consent" });
+  }
   const code = query.get("code") ?? "";
   if (!code) return back(row.project_id, { oauth: "failed", reason: "code" });
 
