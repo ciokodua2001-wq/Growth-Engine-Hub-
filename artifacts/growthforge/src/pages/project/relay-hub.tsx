@@ -1056,11 +1056,11 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
               </div>
             </div>
 
-            <div className={`banner ${state.livePublish ? "warn" : "info"}`} role="status">
-              {state.livePublish
-                ? "Local live test: real provider requests. Only authorize posts to your own test accounts."
-                : "Simulation mode: no provider requests leave this environment. Connect a simulated destination below for local testing, or configure provider apps for real OAuth connections."}
-            </div>
+            {!state.livePublish && (
+              <div className="banner info" role="status">
+                Simulation mode: no provider requests leave this environment. Connect a simulated destination below for local testing, or configure provider apps for real OAuth connections.
+              </div>
+            )}
 
             <div className="subtabs" role="tablist" aria-label="Connected accounts views">
               <button type="button" role="tab" aria-selected={accountView === "accounts"} className={`subtab ${accountView === "accounts" ? "on" : ""}`} onClick={() => setAccountView("accounts")}>Accounts</button>
@@ -1124,7 +1124,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                   })}
                 </div>
                 <p className="small" style={{ marginTop: 10, opacity: 0.75 }}>TikTok and X are coming soon.</p>
-                <p className="small" style={{ marginTop: 12 }}>Tokens are stored encrypted and never displayed. Reconnect before a local live test if a provider session has expired.</p>
+                <p className="small" style={{ marginTop: 12 }}>Tokens are stored encrypted and never displayed. Reconnect if a provider session has expired.</p>
               </>
             )}
 
