@@ -255,7 +255,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     else if (oauth === "failed") {
       const reason = sp.get("reason") ?? "";
       const messages: Record<string, string> = {
-        "no-channel": "That Google account has no YouTube channel. Pick a Google account that has a YouTube channel (or create one at youtube.com), then connect again.",
+        "no-channel": "Google returned no YouTube channel for the account you picked. If your channel is a Brand Account (channel name different from your Gmail), go through Google's chooser and pick that Brand Account/channel - not your personal profile. Otherwise pick a Google account that has a channel, or create one at youtube.com, then connect again.",
         "no-destinations": "No eligible account was found for that sign-in. Make sure the account has the right page, channel or profile, then try again.",
         "scopes": "Some required permissions were not granted. Try again and allow all requested permissions.",
         "consent": "The connection was cancelled before it finished.",

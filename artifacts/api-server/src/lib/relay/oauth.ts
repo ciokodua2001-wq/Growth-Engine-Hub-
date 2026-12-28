@@ -283,6 +283,15 @@ async function exchangeCode(p: RelayProvider, cfg: RelayProviderConfig, code: st
   const ch = (await readJson(chRes)) as { items?: Array<{ id: string; snippet?: { title?: string } }> };
   if (!chRes.ok) return fail(chRes.status, ch);
   if (!(ch.items ?? []).length) {
+    const errInfo = (ch as { error?: { message?: string; errors?: Array<{ reason?: string }> } }).error;
+    console.warn("[relay/oauth] youtube_channels_empty", JSON.stringify({
+      status: chRes.status,
+      errorReason: errInfo?.errors?.[0]?.reason ?? null,
+      errorMessage: errInfo?.message ?? null,
+      grantedScopes: typeof t.scope === "string" ? t.scope : null,
+      requestedScopes: cfg.scopes,
+      hasReadonly: typeof t.scope === "string" && t.scope.includes("youtube.readonly"),
+    }));
     const e = new Error("youtube_no_channel") as Error & { safeReason?: string };
     e.safeReason = "no-channel"; throw e;
   }
