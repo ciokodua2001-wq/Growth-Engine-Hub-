@@ -202,6 +202,22 @@ describe("Relay OAuth callback", () => {
     expect(r.rows[0]).toEqual({ provider_account_id: "UC-channel-1", display_name: "Acme Channel" });
   });
 
+  it("returns a clear no-channel reason when the Google account has no YouTube channel", async () => {
+    const start = await request(app).post(`/api/projects/${projectA}/relay/oauth/start`).send({ id: "youtube" });
+    const authUrl = new URL(start.body.url);
+    expect(authUrl.searchParams.get("prompt")).toBe("consent select_account");
+    const state = authUrl.searchParams.get("state")!;
+    fetchHandler = (url) => {
+      if (url === "https://oauth2.googleapis.com/token") return json({ access_token: "yt-no-channel", expires_in: 3600 });
+      if (url.startsWith("https://www.googleapis.com/youtube/v3/channels")) return json({ items: [] });
+      return undefined;
+    };
+    const cb = await request(app).get(`/api/relay/oauth/callback/youtube?state=${state}&code=yt-code`);
+    expect(cb.headers.location).toBe(`https://dev.usegrowthforge.com/projects/${projectA}/social?provider=youtube&oauth=failed&reason=no-channel`);
+    const r = (await db.execute(sql`select count(*)::int as n from relay_accounts where project_id = ${projectA} and provider = 'youtube'`)) as unknown as { rows: Array<{ n: number }> };
+    expect(r.rows[0]!.n).toBe(0);
+  });
+
   it("requires explicit destination selection for Facebook Pages and enforces tenant binding", async () => {
     const start = await request(app).post(`/api/projects/${projectA}/relay/oauth/start`).send({ id: "facebook" });
     const state = new URL(start.body.url).searchParams.get("state")!;

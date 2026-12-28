@@ -174,7 +174,7 @@ export async function beginRelayOAuth(projectId: number, userId: string, provide
     const challenge = createHash("sha256").update(verifier!).digest("base64url");
     u.search = new URLSearchParams({
       client_id: cfg.clientId, redirect_uri: cfg.redirectUri, response_type: "code",
-      scope: cfg.scopes.join(" "), access_type: "offline", prompt: "consent", state,
+      scope: cfg.scopes.join(" "), access_type: "offline", prompt: p === "youtube" ? "consent select_account" : "consent", state,
       code_challenge: challenge, code_challenge_method: "S256",
     }).toString();
     url = u.href;
@@ -282,6 +282,10 @@ async function exchangeCode(p: RelayProvider, cfg: RelayProviderConfig, code: st
   const chRes = await fetch(`https://www.googleapis.com/youtube/v3/channels?${new URLSearchParams({ part: "snippet", mine: "true" })}`, { headers: { Authorization: `Bearer ${t.access_token}` } });
   const ch = (await readJson(chRes)) as { items?: Array<{ id: string; snippet?: { title?: string } }> };
   if (!chRes.ok) return fail(chRes.status, ch);
+  if (!(ch.items ?? []).length) {
+    const e = new Error("youtube_no_channel") as Error & { safeReason?: string };
+    e.safeReason = "no-channel"; throw e;
+  }
   return (ch.items ?? []).map(item => ({
     id: item.id, name: item.snippet?.title ?? "YouTube channel", token: String(t.access_token),
     refreshToken: (t.refresh_token as string) ?? null,

@@ -252,7 +252,25 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     const provider = sp.get("provider") ?? "";
     if (!oauth) return;
     if (oauth === "ready") { setNotice(`${RELAY_CHANNELS[provider]?.name ?? provider} connected.`); setTab("accounts"); void loadState(); }
-    else if (oauth === "failed") { setError(`Connection failed (${sp.get("reason") ?? "unknown"}). Try again from Connected accounts.`); setTab("accounts"); }
+    else if (oauth === "failed") {
+      const reason = sp.get("reason") ?? "";
+      const messages: Record<string, string> = {
+        "no-channel": "That Google account has no YouTube channel. Pick a Google account that has a YouTube channel (or create one at youtube.com), then connect again.",
+        "no-destinations": "No eligible account was found for that sign-in. Make sure the account has the right page, channel or profile, then try again.",
+        "scopes": "Some required permissions were not granted. Try again and allow all requested permissions.",
+        "consent": "The connection was cancelled before it finished.",
+        "state": "This connection request expired or was already used. Please try again.",
+        "config": "This network is not ready for live connections yet.",
+        "redirect": "The provider rejected the callback address. Check the app's redirect settings.",
+        "client": "The provider rejected the app credentials.",
+        "secret": "The provider rejected the app credentials.",
+        "code": "The sign-in code expired or was already used. Please try again.",
+        "rate-limited": "The provider is rate limiting requests. Wait a moment and try again.",
+        "provider-unavailable": "The provider is temporarily unavailable. Try again shortly.",
+      };
+      setError(messages[reason] ?? "Connection failed. Please try again from Connected accounts.");
+      setTab("accounts");
+    }
     else if (oauth === "select") {
       const select = sp.get("select") ?? "";
       setTab("accounts");
