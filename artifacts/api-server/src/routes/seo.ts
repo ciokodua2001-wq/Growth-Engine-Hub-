@@ -66,6 +66,8 @@ ${renderGroundingBlock(ctx)}
 
 Generate a specific SEO strategy for ${businessName}. Keep every string value to one concise sentence.
 
+Accuracy rules: overallScore and readinessScore are your own AI assessments based on the business context and website evidence provided, not measured audit scores. "difficulty" is a qualitative estimate, not verified keyword-tool data. Never state or imply search volumes, rankings, traffic numbers, backlink counts or domain-authority scores unless they appear in the grounding context. Base every recommendation on this specific business - no generic filler.
+
 Return ONLY a raw JSON object - no markdown, no code fences, no text outside the JSON:
 {
   "overallScore": <integer 0-100>,

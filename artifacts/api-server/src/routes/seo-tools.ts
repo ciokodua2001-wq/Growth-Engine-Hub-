@@ -8,12 +8,15 @@ import {
   seoSitemapTable,
   seoWatchdogTable,
   seoComparisonPagesTable,
+  projectsTable,
 } from "@workspace/db";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { consumeQuota, meetsMinPlan } from "../lib/planLimits.js";
 import { getGroundingContext, renderGroundingBlock } from "../lib/projectContext.js";
 import { generateJson } from "../lib/aiJson.js";
 import { sendCustomerFacingAiError } from "../lib/aiCustomerError.js";
+import { crawlSiteForSitemap, SiteCrawlError } from "../lib/siteCrawler.js";
+import { languageInfo, resolveEffectiveOutputLanguage } from "../lib/outputLanguage.js";
 
 const router: IRouter = Router();
 
@@ -74,6 +77,7 @@ The article must:
 - Have 4-6 H2 subheadings that include LSI (related) keywords
 - End with a clear call-to-action that fits ${businessName}'s business
 - Be written for humans first, search engines second - no keyword stuffing
+- Never invent statistics, study results, customer names or search-volume data. If you cite a benefit, keep it grounded in the business context provided.
 
 Return ONLY valid JSON (no markdown, no code fences):
 {
@@ -180,6 +184,8 @@ Rules:
 - Meta description: 150-160 characters, include a call to action, include keyword
 - OG title: can be slightly more creative/emotional than meta title
 - OG description: 2 sentences, more conversational than meta description
+- Use only true details from the business context (name, services, location, website). Do not invent prices, awards, phone numbers or claims.
+- The htmlSnippet must be valid, complete head tags with the real business name and a canonical URL on the business's own website when a website URL is known.
 
 Return ONLY valid JSON (no markdown, no code fences):
 {
@@ -258,13 +264,18 @@ router.post(
     }
 
     const businessName = ctx.project.name ?? "this business";
-    const websiteUrl = ctx.project.websiteUrl ?? "https://example.com";
+    const rawWebsite = ctx.project.websiteUrl?.trim();
+    const websiteUrl = rawWebsite
+      ? (/^https?:\/\//i.test(rawWebsite) ? rawWebsite : `https://${rawWebsite}`)
+      : null;
 
     const prompt = `You are a technical SEO expert specializing in structured data and schema.org markup.
 
 ${renderGroundingBlock(ctx)}
 
-Generate exactly 3 JSON-LD schema blocks for ${businessName} (website: ${websiteUrl}): Organization, WebSite, and the single most relevant third type for this business (e.g. LocalBusiness, SoftwareApplication, Product, or Service - pick one).
+Generate exactly 3 JSON-LD schema blocks for ${businessName} (website: ${websiteUrl ?? "not provided"}): Organization, WebSite, and the single most relevant third type for this business (e.g. LocalBusiness, SoftwareApplication, Product, or Service - pick one).
+
+Accuracy rules: use only the real business name, URL, services and details in the grounding context. ${websiteUrl ? `Use ${websiteUrl} as the website URL.` : "No website URL was provided, so omit url fields rather than inventing a domain."} Never invent addresses, phone numbers, ratings, review counts, prices or opening hours. Every JSON-LD block must be valid JSON with no placeholder values.
 
 For each schema provide one short installation note per platform (1 sentence max).
 
@@ -344,73 +355,21 @@ router.post(
       res.status(409).json({ error: "Sitemap generation requires a website URL. Add a website to this project first." });
       return;
     }
-    const businessName = ctx.project.name ?? "this business";
-    const today = new Date().toISOString().split("T")[0];
-
-    const prompt = `You are an SEO expert. Based on this business context, generate a realistic sitemap.xml for ${businessName}.
-
-${renderGroundingBlock(ctx)}
-
-Website: ${websiteUrl}
-
-Generate the pages that a business like this would realistically have. Include:
-- Homepage
-- About / About Us
-- Services or Products pages (use actual service/product names from the context)
-- Blog or Resources (if applicable)
-- Contact
-- Any industry-specific pages (pricing, FAQ, case studies, testimonials, etc.)
-
-Assign appropriate changefreq and priority values.
-
-Return ONLY valid JSON (no markdown, no code fences):
-{
-  "pages": [
-    {
-      "url": "<full URL>",
-      "lastmod": "${today}",
-      "changefreq": "daily|weekly|monthly|yearly",
-      "priority": "<0.1 to 1.0 as string>",
-      "pageName": "<human-readable page name>"
-    }
-  ],
-  "submissionInstructions": {
-    "googleSearchConsole": "<step by step how to submit this sitemap to Google Search Console>",
-    "bingWebmaster": "<step by step for Bing Webmaster Tools>"
-  }
-}`;
 
     try {
-      const result = await generateJson<{ pages: unknown[]; submissionInstructions: unknown }>({
-        projectId: id,
-        locale:
-          typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
-            ? (req.body as { targetLocale: string }).targetLocale
-            : undefined,
-        label: "seo-sitemap",
-        system: "You are an SEO expert. Return only valid JSON. URLs must use the actual website URL provided.",
-        prompt,
-      });
-
-      const pages = result.pages as Array<{ url: string; lastmod: string; changefreq: string; priority: string }>;
-      const xmlLines = [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-        ...pages.map((p) =>
-          `  <url>\n    <loc>${p.url}</loc>\n    <lastmod>${p.lastmod}</lastmod>\n    <changefreq>${p.changefreq}</changefreq>\n    <priority>${p.priority}</priority>\n  </url>`
-        ),
-        "</urlset>",
-      ];
-
-      const xml = xmlLines.join("\n");
+      // URLs are discovered by actually crawling the customer's website - never
+      // invented by AI. The crawler enforces SSRF protection, honors robots.txt,
+      // and includes only 200, indexable, self-canonical HTML pages on this site.
+      const crawl = await crawlSiteForSitemap(websiteUrl);
+      const xml = crawl.xml;
 
       // Persist so the public endpoint can serve it without auth
       await db
         .insert(seoSitemapTable)
-        .values({ projectId: id, xml, pageCount: pages.length })
+        .values({ projectId: id, xml, pageCount: crawl.pages.length })
         .onConflictDoUpdate({
           target: seoSitemapTable.projectId,
-          set: { xml, pageCount: pages.length, updatedAt: new Date() },
+          set: { xml, pageCount: crawl.pages.length, updatedAt: new Date() },
         });
 
       // Use hardcoded canonical host - req.hostname returns "localhost" behind the proxy
@@ -419,13 +378,18 @@ Return ONLY valid JSON (no markdown, no code fences):
 
       res.json({
         xml,
-        pages: result.pages,
-        pageCount: pages.length,
+        pages: crawl.pages,
+        pageCount: crawl.pages.length,
+        siteUrl: crawl.siteUrl,
+        stats: crawl.stats,
         sitemapUrl,
-        submissionInstructions: result.submissionInstructions,
       });
     } catch (err) {
       req.log.error({ err }, "Sitemap generation failed");
+      if (err instanceof SiteCrawlError) {
+        res.status(422).json({ error: err.message });
+        return;
+      }
       if (sendCustomerFacingAiError(res, err)) return;
       res.status(500).json({ error: "Failed to generate sitemap. Please try again." });
     }
@@ -443,11 +407,22 @@ router.get("/projects/:id/seo/sitemap", async (req, res): Promise<void> => {
   const [row] = await db.select().from(seoSitemapTable).where(eq(seoSitemapTable.projectId, id));
   if (!row) { res.json(null); return; }
 
+  const [project] = await db
+    .select({ websiteUrl: projectsTable.websiteUrl })
+    .from(projectsTable)
+    .where(eq(projectsTable.id, id));
+  const rawSite = (project?.websiteUrl ?? "").trim().replace(/\/$/, "");
+  const siteUrl = rawSite
+    ? (/^https?:\/\//i.test(rawSite) ? rawSite : `https://${rawSite}`)
+    : null;
   const canonicalHost = process.env["CANONICAL_HOST"] ?? "usegrowthforge.com";
   res.json({
     xml: row.xml,
     pageCount: row.pageCount,
+    siteUrl,
     sitemapUrl: `https://${canonicalHost}/api/sitemap/${id}/sitemap.xml`,
+    updatedAt: row.updatedAt,
+    generatedAt: row.updatedAt,
   });
 });
 
@@ -473,6 +448,7 @@ router.get("/sitemap/:projectId/sitemap.xml", async (req, res): Promise<void> =>
 
   res.setHeader("Content-Type", "application/xml; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
+  res.setHeader("X-Content-Type-Options", "nosniff");
   res.send(row.xml);
 });
 
@@ -513,13 +489,28 @@ router.post(
     // and possibly not launched). This needs no access to the user's website -
     // it is only an outbound link.
     const rawSite = (ctx.project.websiteUrl ?? "").trim();
-    const siteUrl = (rawSite ? (/^https?:\/\//i.test(rawSite) ? rawSite : `https://${rawSite}`) : `https://${canonicalHost}`).replace(/\/$/, "");
+    if (!rawSite) {
+      res.status(409).json({ error: "Comparison pages need your business website URL so calls to action point to your own site. Add a website to this project first." });
+      return;
+    }
+    const siteUrl = (/^https?:\/\//i.test(rawSite) ? rawSite : `https://${rawSite}`).replace(/\/$/, "");
+    const requestedLocale =
+      typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+        ? (req.body as { targetLocale: string }).targetLocale
+        : undefined;
+    const outputLocale = await resolveEffectiveOutputLanguage(requestedLocale, id);
+    const lang = languageInfo(outputLocale);
+    // The page is meant to be published on the customer's own domain. Use that
+    // intended URL as canonical rather than the GrowthForge preview URL.
+    const customerPageUrl = `${siteUrl}/${slug}`;
 
     const prompt = `You are an elite SEO copywriter. Write a complete competitor comparison landing page for ${businessName} vs ${competitor}.
 
 ${renderGroundingBlock(ctx)}
 
-The page must be 900-1200 words total across all sections. Be specific about what ${competitor} does and does not do, and how ${businessName} is the better choice for SMBs.
+The page must be 900-1200 words total across all sections. Write every customer-facing field in ${lang.name}.
+Be factual and fair. Do NOT invent competitor pricing, features, statistics, customers or certifications - only state what is verifiable from public information or the grounding context. When a competitor claim cannot be verified, phrase it cautiously and add it to "reviewFlags" so the customer can verify it before publishing. Never mention GrowthForge, its pricing or its signups: this page belongs to ${businessName} and every CTA must lead to ${siteUrl}.
+Use a CTA wording that fits ${businessName}'s actual offer (e.g. book a call, request a quote, shop now) rather than assuming a free trial exists.
 
 Return ONLY valid JSON (no markdown, no code fences):
 {
@@ -558,7 +549,8 @@ Return ONLY valid JSON (no markdown, no code fences):
     "headline": "<punchy CTA headline - max 10 words>",
     "button": "<button text>",
     "subtext": "<1 sentence under the button>"
-  }
+  },
+  "reviewFlags": ["<competitor claim, price or feature statement that the customer should verify before publishing>"]
 }`;
 
     try {
@@ -584,19 +576,19 @@ Return ONLY valid JSON (no markdown, no code fences):
           .replace(/"/g, "&quot;")
           .replace(/'/g, "&#39;");
 
-      // Build HTML from the structured content.
-      // canonicalPageUrl goes inside the HTML <canonical> and og:url tags (always production).
-      // viewablePageUrl is returned to the frontend for the "View Page" button - in dev it uses
-      // the Replit dev domain so the link actually resolves; in prod it matches the canonical.
-      const canonicalPageUrl = `https://${canonicalHost}/api/compare/${id}/${slug}`;
+      // The hosted GrowthForge route is a preview only. The canonical URL is the
+      // page's intended location on the customer's own domain.
+      const previewPageUrl = `https://${canonicalHost}/api/compare/${id}/${slug}`;
       const devDomain = process.env["REPLIT_DEV_DOMAIN"];
       const viewablePageUrl = devDomain
         ? `https://${devDomain}/api/compare/${id}/${slug}`
-        : canonicalPageUrl;
-      // pageUrl alias used throughout the HTML template below (canonical value)
-      const pageUrl = canonicalPageUrl;
+        : previewPageUrl;
+      const pageUrl = customerPageUrl;
       const title = esc(result.title ?? `${businessName} vs ${competitor}`);
       const metaDesc = esc(result.metaDescription ?? "");
+      const reviewFlags: string[] = Array.isArray(result.reviewFlags)
+        ? result.reviewFlags.filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0).slice(0, 15)
+        : [];
       const hero = result.hero as any ?? {};
       const whatDoes = result.whatCompetitorDoes as any ?? {};
       const whatCant = result.whatCompetitorCant as any ?? {};
@@ -615,11 +607,21 @@ Return ONLY valid JSON (no markdown, no code fences):
             <td class="tbl-us">${esc(r.us)}</td>
           </tr>`).join("");
 
+      const jsonLd = JSON.stringify({
+        "@context": "https://schema.org",
+        "@type": "WebPage",
+        name: result.title ?? `${businessName} vs ${competitor}`,
+        description: result.metaDescription ?? undefined,
+        url: customerPageUrl,
+        publisher: { "@type": "Organization", name: businessName, url: siteUrl },
+      }).replace(/</g, "\\u003c");
+
       const contentHtml = `<!DOCTYPE html>
-<html lang="en">
+<html lang="${outputLocale}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
   <title>${title}</title>
   <meta name="description" content="${metaDesc}" />
   <meta property="og:title" content="${title}" />
@@ -627,6 +629,7 @@ Return ONLY valid JSON (no markdown, no code fences):
   <meta property="og:url" content="${pageUrl}" />
   <meta property="og:type" content="website" />
   <link rel="canonical" href="${pageUrl}" />
+  <script type="application/ld+json">${jsonLd}</script>
   <style>
     *{box-sizing:border-box;margin:0;padding:0}
     body{background:#040B14;color:#fff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;line-height:1.7}
@@ -671,7 +674,7 @@ Return ONLY valid JSON (no markdown, no code fences):
         <div style="width:28px;height:28px;border-radius:8px;background:rgba(0,230,118,0.2);display:flex;align-items:center;justify-content:center">⚡</div>
         ${esc(businessName)}
       </a>
-      <a href="${esc(siteUrl)}" style="padding:8px 20px;background:#00E676;color:#000;font-weight:700;border-radius:10px;font-size:14px">Try Free</a>
+      <a href="${esc(siteUrl)}" style="padding:8px 20px;background:#00E676;color:#000;font-weight:700;border-radius:10px;font-size:14px">${esc(lang.defaultCta)}</a>
     </div>
   </div>
 
@@ -723,7 +726,7 @@ Return ONLY valid JSON (no markdown, no code fences):
 
     <div class="cta-section">
       <h2>${esc(cta.headline) || `Ready to switch to ${esc(businessName)}?`}</h2>
-      <a href="${esc(siteUrl)}" class="cta-btn">${esc(cta.button) || "Start Free Trial"}</a>
+      <a href="${esc(siteUrl)}" class="cta-btn">${esc(cta.button) || esc(lang.defaultCta)}</a>
       <p class="cta-sub">${esc(cta.subtext)}</p>
     </div>
   </main>
@@ -739,7 +742,15 @@ Return ONLY valid JSON (no markdown, no code fences):
         })
         .returning();
 
-      res.json({ slug, title, metaDescription: metaDesc, pageUrl: viewablePageUrl, id: saved.id });
+      res.json({
+        slug,
+        title,
+        metaDescription: metaDesc,
+        pageUrl: viewablePageUrl,
+        customerPageUrl,
+        reviewFlags,
+        id: saved.id,
+      });
     } catch (err) {
       req.log.error({ err }, "Comparison page generation failed");
       if (sendCustomerFacingAiError(res, err)) return;
@@ -810,6 +821,8 @@ Today's date: ${weekOf}
 
 Generate a highly specific, actionable weekly SEO action plan. Be direct and personal - like a coach who knows their business. Tell them WHY each action matters in plain language, HOW to do it step by step, and what result to expect.
 
+Accuracy rules: this is an AI assessment based only on the grounding context above and the completed-work list. Do not invent rankings, search volumes, traffic numbers, backlink counts or guaranteed results. Describe expected outcomes qualitatively and realistically, and only recommend work that fits this specific business.
+
 CRITICAL: Every action MUST include a "type" and "metadata" field so GrowthForge can execute it automatically for the user - no manual steps.
 
 Return ONLY valid JSON (no markdown, no code fences):
@@ -840,7 +853,7 @@ Return ONLY valid JSON (no markdown, no code fences):
 
 Type guide - pick the most specific type for each action:
 - "blog_post" → action involves writing/publishing a blog article (GrowthForge will generate it)
-- "comparison_page" → action involves creating a competitor comparison landing page (GrowthForge will build and publish it)
+- "comparison_page" → action involves creating a competitor comparison landing page (GrowthForge will build a draft preview for the customer to review and publish)
 - "meta_tags" → action involves updating meta titles or descriptions
 - "schema" → action involves adding schema markup / structured data
 - "sitemap" → action involves the XML sitemap

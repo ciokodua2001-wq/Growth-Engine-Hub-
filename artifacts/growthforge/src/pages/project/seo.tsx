@@ -202,9 +202,10 @@ function StrategyDisplay({ data, onRegenerate, plan }: { data: SeoStrategyRow; o
             <ScoreBadge score={s.overallScore ?? 0} size="lg" />
             <div>
               <div className="flex items-center gap-2 mb-1">
-                <span className="text-white font-black text-xl">SEO Maturity Score</span>
+                <span className="text-white font-black text-xl">AI-Assessed SEO Maturity Score</span>
                 <Pill text={generatedAt} />
               </div>
+              <p className="text-white/35 text-[11px] mb-1.5">AI assessment based on your business profile and website evidence - not a measured audit or ranking score.</p>
               <p className="text-white/55 text-sm leading-relaxed max-w-xl">{s.summary}</p>
             </div>
           </div>
@@ -249,7 +250,7 @@ function StrategyDisplay({ data, onRegenerate, plan }: { data: SeoStrategyRow; o
             {/* Keywords */}
             {s.traditionalSeo.keywordOpportunities?.length > 0 && (
               <div>
-                <p className="text-white/35 text-[10px] uppercase tracking-wider mb-2">Keyword Opportunities</p>
+                <p className="text-white/35 text-[10px] uppercase tracking-wider mb-2">Keyword Opportunities <span className="normal-case tracking-normal">(AI-estimated difficulty)</span></p>
                 <div className="space-y-2">
                   {s.traditionalSeo.keywordOpportunities.map((kw, i) => (
                     <div key={i} className="flex items-start gap-3 p-3 rounded-xl" style={{ background: "rgba(255,255,255,0.03)" }}>
@@ -257,7 +258,9 @@ function StrategyDisplay({ data, onRegenerate, plan }: { data: SeoStrategyRow; o
                         <div className="flex items-center gap-2 flex-wrap mb-1">
                           <span className="text-white font-semibold text-sm">{kw.keyword}</span>
                           <Pill text={kw.intent} color={INTENT_COLORS[kw.intent] ?? "#a78bfa"} />
-                          <Pill text={kw.difficulty} color={DIFFICULTY_COLORS[kw.difficulty] ?? "#94a3b8"} />
+                          <span title="AI estimate only - not verified keyword research data. Confirm with Google Keyword Planner or another keyword tool.">
+                            <Pill text={`Est. ${kw.difficulty}`} color={DIFFICULTY_COLORS[kw.difficulty] ?? "#94a3b8"} />
+                          </span>
                         </div>
                         <p className="text-white/45 text-xs">{kw.opportunity}</p>
                       </div>
@@ -321,8 +324,9 @@ function StrategyDisplay({ data, onRegenerate, plan }: { data: SeoStrategyRow; o
             <div className="flex items-start gap-4 p-4 rounded-xl" style={{ background: "rgba(0,212,255,0.05)", border: "1px solid rgba(0,212,255,0.1)" }}>
               <ScoreBadge score={s.geoStrategy.readinessScore ?? 0} size="sm" />
               <div>
-                <p className="text-[#00D4FF] font-semibold text-sm">AI Search Readiness Score</p>
+                <p className="text-[#00D4FF] font-semibold text-sm">AI-Assessed GEO Readiness Score</p>
                 <p className="text-white/55 text-xs leading-relaxed mt-1">{s.geoStrategy.readinessSummary}</p>
+                <p className="text-white/35 text-[11px] leading-relaxed mt-1">AI assessment of how ready your content is for AI search - not measured visibility or citation data from ChatGPT, Gemini, Perplexity or other AI search engines.</p>
               </div>
             </div>
 
@@ -999,21 +1003,46 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
         <div className="flex items-center justify-between mb-6">
           <div>
             <h2 className="text-xl font-bold text-white flex items-center gap-2"><Globe className="w-5 h-5 text-[#00E676]" /> XML Sitemap Generator</h2>
-            <p className="text-white/50 text-sm mt-1">Generate a structured XML sitemap to submit to Google and Bing.</p>
+            <p className="text-white/50 text-sm mt-1">Crawls your live website and includes only accessible, indexable, canonical pages.</p>
           </div>
           <button onClick={() => generateSitemapMutation.mutate({ id: projectId })} disabled={generateSitemapMutation.isPending} className="px-4 py-2 bg-[#00E676]/10 border border-[#00E676]/20 text-[#00E676] font-bold rounded-xl hover:bg-[#00E676]/20 transition-colors text-sm flex items-center gap-2">
             {generateSitemapMutation.isPending ? <RefreshCw className="w-4 h-4 animate-spin" /> : sitemapData ? "Regenerate Sitemap" : "Generate Sitemap.xml"}
           </button>
         </div>
 
-        {/* ── Sitemap URL - always visible, computed from projectId ── */}
+        {/* ── Hosted copy + recommended self-hosted instructions ── */}
         {(() => {
           const sitemapUrl = sitemapData?.sitemapUrl ?? `${window.location.origin}/api/sitemap/${projectId}/sitemap.xml`;
+          const ownSitemapUrl = sitemapData?.siteUrl ? `${sitemapData.siteUrl}/sitemap.xml` : "https://your-domain.com/sitemap.xml";
+          const downloadXml = () => {
+            if (!sitemapData?.xml) return;
+            const blob = new Blob([sitemapData.xml], { type: "application/xml;charset=utf-8" });
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download = "sitemap.xml";
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            URL.revokeObjectURL(link.href);
+          };
           return (
             <div className="mb-6 p-5 rounded-2xl border border-[#00E676]/30 bg-[#00E676]/5">
               <p className="text-[#00E676] font-black text-xs uppercase tracking-wider mb-3 flex items-center gap-2">
-                <SearchCheck className="w-4 h-4" /> Your Sitemap URL - Paste This into Google &amp; Bing (not the XML below)
+                <SearchCheck className="w-4 h-4" /> Recommended: host this sitemap on your own domain
               </p>
+              <p className="text-white/70 text-sm mb-3">
+                Download the XML below and upload it to your website root so it resolves at{" "}
+                <code className="text-[#00E676] break-all">{ownSitemapUrl}</code>. Then submit that URL in Google Search Console and Bing Webmaster Tools, or add{" "}
+                <code className="text-[#00E676] break-all">Sitemap: {ownSitemapUrl}</code> to your robots.txt.
+              </p>
+              {sitemapData?.xml && (
+                <button
+                  onClick={downloadXml}
+                  className="mb-3 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#00E676] hover:bg-[#00E676]/90 text-black font-bold text-sm transition-colors"
+                >
+                  <FileText className="w-4 h-4" /> Download sitemap.xml
+                </button>
+              )}
               <div className="flex items-center gap-3">
                 <code className="flex-1 text-white font-mono text-sm bg-black/50 px-4 py-3 rounded-xl border border-white/10 select-all overflow-x-auto whitespace-nowrap">
                   {sitemapUrl}
@@ -1034,7 +1063,7 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
                 </a>
               </div>
               <p className="text-white/40 text-xs mt-3">
-                In Google Search Console → Sitemaps → "Add a new sitemap", paste only the URL above and click <strong className="text-white/60">Submit</strong>. Do not paste the XML.
+                The URL above is a GrowthForge-hosted copy for convenience. Cross-domain submission in Search Console only works when you have verified ownership of both domains, so self-hosting is recommended. Never paste raw XML into Search Console.
               </p>
             </div>
           );
@@ -1045,9 +1074,17 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
         {sitemapData && !generateSitemapMutation.isPending && (
           <div className="space-y-6">
             <div className="flex items-center gap-4 text-sm text-white/70 bg-white/5 p-4 rounded-xl border border-white/10 shadow-inner">
-              <div className="flex items-center gap-2"><FileText className="w-4 h-4 text-[#00D4FF]" /> <strong className="text-white">{sitemapData.pageCount}</strong> Pages indexed</div>
+              <div className="flex items-center gap-2" title="This is the number of URLs written to your sitemap, not the number Google has indexed.">
+                <FileText className="w-4 h-4 text-[#00D4FF]" /> <strong className="text-white">{sitemapData.pageCount}</strong> URLs in sitemap <span className="text-white/35">(not Google-indexed pages)</span>
+              </div>
               <div className="w-1 h-1 rounded-full bg-white/20" />
-              <div className="flex items-center gap-2"><Calendar className="w-4 h-4 text-[#14F195]" /> Generated today</div>
+              <div className="flex items-center gap-2"><Calendar className="w-4 h-4 text-[#14F195]" /> Generated {sitemapData.generatedAt ? new Date(sitemapData.generatedAt).toLocaleDateString() : "recently"}</div>
+              {sitemapData.stats && (
+                <>
+                  <div className="w-1 h-1 rounded-full bg-white/20" />
+                  <div className="text-white/45 text-xs">Excluded {sitemapData.stats.skippedNoindex + sitemapData.stats.skippedRedirect + sitemapData.stats.skippedBroken + sitemapData.stats.skippedCanonical + sitemapData.stats.skippedNonHtml} non-indexable / redirecting / broken URLs</div>
+                </>
+              )}
             </div>
             
             <div className="rounded-2xl border border-white/10 bg-black/60 overflow-hidden relative shadow-2xl">
@@ -1060,24 +1097,25 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
             </div>
 
             <div className="p-5 rounded-2xl border border-white/10 bg-white/5">
-              <p className="text-sm font-black text-white uppercase tracking-wider mb-4">How to Submit</p>
+              <p className="text-sm font-black text-white uppercase tracking-wider mb-4">How to Publish &amp; Submit</p>
               <div className="space-y-3">
                 <div className="p-4 rounded-xl bg-black/40 border-l-4 border-l-[#00E676]">
                   <p className="text-[#00E676] font-bold text-sm mb-1.5 flex items-center gap-2"><SearchCheck className="w-4 h-4" /> Google Search Console</p>
                   <ol className="text-white/70 text-sm space-y-1 list-decimal list-inside">
-                    <li>Open <strong className="text-white">Google Search Console</strong> for your domain</li>
-                    <li>Click <strong className="text-white">Sitemaps</strong> in the left sidebar</li>
-                    <li>Paste the URL above into "Add a new sitemap" and click <strong className="text-white">Submit</strong></li>
+                    <li>Download the XML and upload it to your site root as <code className="text-[#00E676]">/sitemap.xml</code></li>
+                    <li>Confirm it opens at <code className="text-[#00E676] break-all">{sitemapData.siteUrl ? `${sitemapData.siteUrl}/sitemap.xml` : "your-domain.com/sitemap.xml"}</code></li>
+                    <li>Open <strong className="text-white">Google Search Console</strong> for your domain → <strong className="text-white">Sitemaps</strong>, enter <code className="text-[#00E676]">sitemap.xml</code> and click <strong className="text-white">Submit</strong></li>
+                    <li>Or add <code className="text-[#00E676] break-all">Sitemap: {sitemapData.siteUrl ? `${sitemapData.siteUrl}/sitemap.xml` : "https://your-domain.com/sitemap.xml"}</code> to your robots.txt</li>
                   </ol>
                 </div>
                 <div className="p-4 rounded-xl bg-black/40 border-l-4 border-l-[#00D4FF]">
                   <p className="text-[#00D4FF] font-bold text-sm mb-1.5 flex items-center gap-2"><Globe className="w-4 h-4" /> Bing Webmaster Tools</p>
                   <ol className="text-white/70 text-sm space-y-1 list-decimal list-inside">
-                    <li>Open <strong className="text-white">Bing Webmaster Tools</strong> for your domain</li>
-                    <li>Click <strong className="text-white">Sitemaps</strong> → Submit sitemap</li>
-                    <li>Paste the URL above and click <strong className="text-white">Submit</strong></li>
+                    <li>Open <strong className="text-white">Bing Webmaster Tools</strong> for your domain → <strong className="text-white">Sitemaps</strong> → Submit sitemap</li>
+                    <li>Submit your self-hosted URL: <code className="text-[#00D4FF] break-all">{sitemapData.siteUrl ? `${sitemapData.siteUrl}/sitemap.xml` : "your-domain.com/sitemap.xml"}</code></li>
                   </ol>
                 </div>
+                <p className="text-white/40 text-xs px-1">Sitemap URL counts are not confirmed Google-indexed page counts. Indexing status must be checked in Search Console.</p>
               </div>
             </div>
           </div>
@@ -1221,7 +1259,7 @@ function SeoCoachTab({ projectId, plan }: { projectId: number; plan: string }) {
         if (!res.ok) throw new Error(await res.text());
         const result = await res.json();
         setExecState(p => ({ ...p, [i]: "done" }));
-        setExecResult(p => ({ ...p, [i]: { pageUrl: result.pageUrl, slug } }));
+        setExecResult(p => ({ ...p, [i]: { pageUrl: result.pageUrl, slug, customerPageUrl: result.customerPageUrl, reviewFlags: result.reviewFlags ?? [] } }));
       } catch (err: any) {
         setExecState(p => ({ ...p, [i]: "error" }));
         toast({ variant: "destructive", description: err.message || "Failed to generate comparison page." });
@@ -1250,23 +1288,32 @@ function SeoCoachTab({ projectId, plan }: { projectId: number; plan: string }) {
     if (state === "done" && type === "comparison_page" && result.slug) {
       // Use a relative URL so it works at the same origin regardless of env (dev/prod).
       const relativePageUrl = `/api/compare/${projectId}/${result.slug}`;
-      const gscUrl = `https://search.google.com/search-console/inspect?resource_id=https://usegrowthforge.com/&url=${encodeURIComponent(`https://usegrowthforge.com${relativePageUrl}`)}`;
+      const gscUrl = "https://search.google.com/search-console";
+      const reviewFlags = Array.isArray(result.reviewFlags) ? result.reviewFlags as string[] : [];
       return (
-        <div className="mt-5 flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2 text-sm font-bold text-[#00E676] bg-[#00E676]/10 border border-[#00E676]/20 px-4 py-2.5 rounded-xl">
-            <CheckCircle2 className="w-4 h-4" /> Page published!
-          </div>
-          <a href={relativePageUrl} target="_blank" rel="noopener noreferrer"
-            className="flex items-center gap-2 text-sm font-bold text-white bg-white/10 border border-white/10 px-4 py-2.5 rounded-xl hover:bg-white/15 transition-colors">
-            <ExternalLink className="w-4 h-4" /> View Page
-          </a>
-          <div className="flex flex-col gap-1">
+        <div className="mt-5 space-y-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#00E676] bg-[#00E676]/10 border border-[#00E676]/20 px-4 py-2.5 rounded-xl">
+              <CheckCircle2 className="w-4 h-4" /> Draft preview generated
+            </div>
+            <a href={relativePageUrl} target="_blank" rel="noopener noreferrer"
+              className="flex items-center gap-2 text-sm font-bold text-white bg-white/10 border border-white/10 px-4 py-2.5 rounded-xl hover:bg-white/15 transition-colors">
+              <ExternalLink className="w-4 h-4" /> View Preview
+            </a>
             <a href={gscUrl} target="_blank" rel="noopener noreferrer"
               className="flex items-center gap-2 text-sm font-bold text-[#00D4FF] bg-[#00D4FF]/10 border border-[#00D4FF]/20 px-4 py-2.5 rounded-xl hover:bg-[#00D4FF]/15 transition-colors">
-              <ExternalLink className="w-4 h-4" /> Open in Search Console
+              <ExternalLink className="w-4 h-4" /> Open Search Console
             </a>
-            <p className="text-[10px] text-white/35 px-1">Opens GSC → click "Request Indexing" inside</p>
           </div>
+          <p className="text-xs text-white/40">Preview is noindex. Publish it on your domain (canonical: {result.customerPageUrl || "your domain"}) before submitting it to Google.</p>
+          {reviewFlags.length > 0 && (
+            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-3 text-xs text-amber-200">
+              <p className="font-bold mb-1">Verify these competitor claims before publishing:</p>
+              <ul className="list-disc list-inside space-y-0.5">
+                {reviewFlags.map((flag, idx) => <li key={idx}>{flag}</li>)}
+              </ul>
+            </div>
+          )}
         </div>
       );
     }
