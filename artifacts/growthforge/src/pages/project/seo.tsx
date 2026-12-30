@@ -1035,7 +1035,7 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
         )}
 
         {/* ── Hosted copy + recommended self-hosted instructions ── */}
-        {(() => {
+        {sitemapData && !sitemapBlockError && (() => {
           const sitemapUrl = sitemapData?.sitemapUrl ?? `${window.location.origin}/api/sitemap/${projectId}/sitemap.xml`;
           const downloadXml = () => {
             if (!sitemapData?.xml) return;
@@ -1094,7 +1094,7 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
 
         {generateSitemapMutation.isPending && <GeneratingState />}
         
-        {sitemapData && !generateSitemapMutation.isPending && (
+        {sitemapData && !sitemapBlockError && !generateSitemapMutation.isPending && (
           <div className="space-y-6">
             <div className="flex items-center gap-4 text-sm text-white/70 bg-white/5 p-4 rounded-xl border border-white/10 shadow-inner">
               <div className="flex items-center gap-2" title="This is the number of URLs written to your sitemap, not the number Google has indexed.">
