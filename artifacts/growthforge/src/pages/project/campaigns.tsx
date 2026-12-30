@@ -1416,17 +1416,17 @@ export default function ProjectCampaigns() {
                   <div className="mt-4 pt-4 border-t border-border flex items-center justify-between gap-4">
                     <div>
                       <div className="text-sm font-medium flex items-center gap-1.5">
-                        <Bot className="h-3.5 w-3.5 text-primary" /> Autonomous optimization
+                        <Bot className="h-3.5 w-3.5 text-primary" /> Optimization recommendations
                       </div>
                       <div className="text-xs text-muted-foreground mt-0.5">
-                        {campaign.autonomousOptimization ? "AI adjusts budget/status within guardrails" : "Off - you control all changes"}
+                        {campaign.autonomousOptimization ? "AI recommends budget/status changes within guardrails - you approve each change" : "Off - you control all changes"}
                       </div>
                     </div>
                     <button
                       onClick={() => toggleAutonomous(campaign.id, !campaign.autonomousOptimization)}
                       disabled={updateCampaign.isPending}
                       className={`relative h-6 w-11 rounded-full transition-colors shrink-0 ${campaign.autonomousOptimization ? "bg-primary" : "bg-secondary border border-border"}`}
-                      aria-label="Toggle autonomous optimization"
+                      aria-label="Toggle optimization recommendations"
                     >
                       <span className={`absolute top-1 h-4 w-4 rounded-full bg-white shadow transition-all ${campaign.autonomousOptimization ? "left-6" : "left-1"}`} />
                     </button>

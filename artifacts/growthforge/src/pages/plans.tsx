@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import { Logo } from "@/components/ui/logo";
-import { SUBSCRIPTION_PLANS, FEATURE_EXPLANATIONS, planStatsGrid, formatVideoBreakdown, type FeatureKey, type PlanItem } from "@/lib/subscription-plans";
+import { SUBSCRIPTION_PLANS, FEATURE_EXPLANATIONS, PLAN_FOOTNOTES, planStatsGrid, formatVideoBreakdown, type FeatureKey, type PlanItem } from "@/lib/subscription-plans";
 import { InfoTip } from "@/components/ui/info-tip";
 
 const TRIAL_FEATURES = [
@@ -997,8 +997,7 @@ export default function PlansPage() {
           transition={{ delay: 0.5 }}
           className="text-white/25 text-xs mt-10 text-center"
         >
-          Concierge services (priority support, dedicated onboarding, and success manager) are human-assisted
-          and fulfilled within 24-48 hours. Features marked "Coming Soon" launch after general availability.{" "}
+          Features marked "Coming Soon" launch after general availability.{" "}
           All plans billed monthly. Cancel anytime from your billing portal. By subscribing you agree to our{" "}
           <Link href="/terms" className="underline hover:text-white/50">
             Terms of Service
@@ -1008,6 +1007,14 @@ export default function PlansPage() {
             Refund Policy
           </Link>
           .
+          <span className="block mt-4 max-w-4xl mx-auto text-left">
+            {PLAN_FOOTNOTES.map((note) => (
+              <span key={note} className="flex items-start gap-1.5 text-white/25 text-[11px] leading-relaxed">
+                <span className="shrink-0">•</span>
+                <span>{note}</span>
+              </span>
+            ))}
+          </span>
         </motion.p>
       </main>
     </div>

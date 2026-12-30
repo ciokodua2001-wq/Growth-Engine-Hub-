@@ -13,7 +13,7 @@ import {
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Logo } from "@/components/ui/logo";
-import { SUBSCRIPTION_PLANS, FEATURE_EXPLANATIONS, planStatsGrid, formatVideoBreakdown, buildPlansFaqAnswer, buildVideoFaqAnswer, type FeatureKey } from "@/lib/subscription-plans";
+import { SUBSCRIPTION_PLANS, FEATURE_EXPLANATIONS, PLAN_FOOTNOTES, planStatsGrid, formatVideoBreakdown, buildPlansFaqAnswer, buildVideoFaqAnswer, type FeatureKey } from "@/lib/subscription-plans";
 import { InfoTip } from "@/components/ui/info-tip";
 
 /* ─── Data ─────────────────────────────────────────────────── */
@@ -85,7 +85,7 @@ const BENEFIT_CARDS = [
   { icon: Brain, title: "Business Intelligence", desc: "AI scans your website, extracts your ICP, positioning, and growth opportunities in seconds." },
   { icon: Users2, title: "Competitor Intelligence", desc: "Discover competitors, map gaps, and see exactly how to win your market." },
   { icon: Sparkles, title: "AI Content Creation", desc: "Generate content, campaigns, videos, and ads - all tailored to your brand." },
-  { icon: Cpu, title: "AI Marketing Automation", desc: "Autonomous campaigns that optimize 24/7 without manual intervention." },
+  { icon: Cpu, title: "AI Marketing Automation", desc: "Guardrail-limited campaign optimization for Google Ads and Meta Ads - AI recommends budget and status changes, and you approve each one." },
 ];
 
 const HOW_STEPS = [
@@ -151,12 +151,12 @@ const FEATURES = [
   { icon: Brain, title: "Business Intelligence", desc: "AI scans your website and extracts your business model, ICP, pain points, opportunities, and competitive landscape in seconds." },
   { icon: Users2, title: "Competitor Intelligence", desc: "Discover and analyze your top competitors. Identify market gaps, messaging weaknesses, and your exact winning positioning." },
   { icon: FileText, title: "Content Engine", desc: "Generate blog posts, whitepapers, case studies, and SEO content tailored to your brand voice and ICP." },
-  { icon: Video, title: "Video Studio", desc: "Create professional marketing videos - promos, product demos, TikTok shorts - with scripts and storyboards." },
-  { icon: Share2, title: "Social Media Hub", desc: "30 days of platform-optimized social posts across LinkedIn, Instagram, TikTok, and X." },
+  { icon: Video, title: "Video Studio", desc: "Create professional marketing videos - promos, product demos, short-form social - with scripts, storyboards and auto-generated captions." },
+  { icon: Share2, title: "Social Media Hub", desc: "30 days of platform-optimized social posts written for LinkedIn, Instagram, TikTok and X. Publish and schedule directly to Facebook, Instagram and LinkedIn." },
   { icon: Mail, title: "Email Campaigns", desc: "Welcome sequences, sales flows, nurture campaigns, and reactivation emails - personalized to your funnel." },
-  { icon: Target, title: "Campaign Manager", desc: "AI-managed ad campaigns across Google, Meta, and LinkedIn. Autonomous optimization 24/7." },
+  { icon: Target, title: "Campaign Manager", desc: "AI-managed ad campaigns on Google Ads and Meta Ads, with campaign reporting and guardrail-limited optimization recommendations you approve." },
   { icon: Bot, title: "Forge AI Agent", desc: "Chat with your AI marketing agent. Say 'Generate a TikTok campaign' and watch it happen." },
-  { icon: BarChart2, title: "Analytics & Reports", desc: "Real-time performance dashboards with AI-generated insights and recommendations." },
+  { icon: BarChart2, title: "Analytics & Reports", desc: "Performance dashboards for your connected Google Ads and Meta Ads campaigns, plus AI-generated insights and recommendations." },
 ];
 
 const TESTIMONIALS = [
@@ -1186,6 +1186,16 @@ export default function LandingPage() {
               </FadeIn>
             ))}
           </div>
+          <FadeIn className="mt-8">
+            <ul className="flex flex-col gap-1.5 max-w-4xl mx-auto">
+              {PLAN_FOOTNOTES.map((note) => (
+                <li key={note} className="text-white/30 text-[11px] leading-relaxed flex items-start gap-1.5">
+                  <span className="text-white/20 shrink-0">•</span>
+                  <span>{note}</span>
+                </li>
+              ))}
+            </ul>
+          </FadeIn>
           <FadeIn className="text-center mt-8">
             <p className="text-white/30 text-sm">
               Want to use GrowthForge now?{" "}

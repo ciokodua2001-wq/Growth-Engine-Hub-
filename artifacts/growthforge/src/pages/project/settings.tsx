@@ -381,11 +381,11 @@ export default function ProjectSettings() {
 
         <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }} className="p-6 rounded-xl bg-card border border-border">
           <h2 className="font-bold mb-2 flex items-center gap-2"><Bot className="h-4 w-4 text-primary" /> Autonomous Mode</h2>
-          <p className="text-sm text-muted-foreground mb-4">When enabled, the AI agent will proactively generate content, optimize campaigns, and run analyses on a schedule — without manual prompts.</p>
+          <p className="text-sm text-muted-foreground mb-4">When enabled, GrowthForge can prepare scheduled drafts and optimization recommendations for this project without you prompting it. Recommended campaign changes are limited to Google Ads and Meta Ads; whether a recommendation is applied automatically or only surfaced for your approval is controlled by the platform optimizer setting.</p>
           <div className="flex items-center justify-between p-4 rounded-lg bg-secondary border border-border">
             <div>
               <div className="font-medium text-sm">Autonomous AI Mode</div>
-              <div className="text-xs text-muted-foreground mt-0.5">{autonomousMode ? "AI is actively managing your marketing" : "Manual mode — you control all actions"}</div>
+              <div className="text-xs text-muted-foreground mt-0.5">{autonomousMode ? "On — drafts and optimization recommendations are prepared for you" : "Manual mode — you control all actions"}</div>
             </div>
             <button
               onClick={() => setAutonomousMode(!autonomousMode)}
@@ -396,7 +396,7 @@ export default function ProjectSettings() {
           </div>
           {autonomousMode && (
             <div className="mt-3 flex items-center gap-2 text-xs text-primary bg-primary/10 border border-primary/20 rounded-lg px-3 py-2">
-              <Zap className="h-3.5 w-3.5" /> Autonomous mode is active — AI will run daily marketing tasks automatically
+              <Zap className="h-3.5 w-3.5" /> Autonomous mode is on — scheduled drafts and optimization recommendations will be prepared for this project
             </div>
           )}
           <div className="mt-3">

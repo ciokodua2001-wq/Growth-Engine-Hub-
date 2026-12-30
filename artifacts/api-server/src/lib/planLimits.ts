@@ -1,4 +1,4 @@
-import { eq, and, sum, inArray, isNull } from "drizzle-orm";
+import { eq, and, sum, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { projectsTable, planUsageTable, trialUsageTable, videosTable, usersTable } from "@workspace/db";
 import { consumeTrialQuota, getTrialRemaining, TRIAL_LIMITS, type TrialFeature } from "./trialLimits.js";
@@ -390,13 +390,13 @@ export async function releaseQuota(
 
   if (sub.plan === "trial") {
     const [row] = await db
-      .select({ id: trialUsageTable.id, count: trialUsageTable.count })
+      .select({ id: trialUsageTable.id })
       .from(trialUsageTable)
       .where(and(eq(trialUsageTable.projectId, projectId), eq(trialUsageTable.feature, feature)));
     if (!row) return;
     await db
       .update(trialUsageTable)
-      .set({ count: Math.max(0, row.count - amount) })
+      .set({ count: sql<number>`GREATEST(${trialUsageTable.count} - ${amount}, 0)` })
       .where(eq(trialUsageTable.id, row.id));
     return;
   }
@@ -404,7 +404,7 @@ export async function releaseQuota(
   if (!sub.userId) return;
   const periodStart = await resolvePeriodStart(sub.userId);
   const [row] = await db
-    .select({ id: planUsageTable.id, count: planUsageTable.count })
+    .select({ id: planUsageTable.id })
     .from(planUsageTable)
     .where(
       and(
@@ -416,8 +416,34 @@ export async function releaseQuota(
   if (!row) return;
   await db
     .update(planUsageTable)
-    .set({ count: Math.max(0, row.count - amount) })
+    .set({ count: sql<number>`GREATEST(${planUsageTable.count} - ${amount}, 0)` })
     .where(eq(planUsageTable.id, row.id));
+}
+
+/**
+ * Creates a one-shot, idempotent refund handle for a quota reservation made by
+ * the current request.
+ *
+ * A single failed generation can be caught by several handlers (provider error,
+ * customer-facing AI error, image stage, ...). Every one of them calling
+ * `releaseQuota` would decrement the allowance more than once, handing the
+ * customer credits they never paid for. This handle guarantees the reservation
+ * is released at most once per request; a client retry is a brand-new request
+ * that reserves and (if it fails) refunds once, so retries can never mint
+ * credits either.
+ */
+export function createQuotaRefund(projectId: number, feature: PlanFeature, amount = 1): () => Promise<void> {
+  let released = false;
+  return async () => {
+    if (released || amount <= 0) return;
+    released = true;
+    try {
+      await releaseQuota(projectId, feature, amount);
+    } catch (err) {
+      released = false; // allow a later attempt to retry the same single refund
+      throw err;
+    }
+  };
 }
 
 /**

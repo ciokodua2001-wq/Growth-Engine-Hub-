@@ -445,7 +445,7 @@ export default function VideoWalletWidget({
                 <Plus className="w-3.5 h-3.5" /> More Capacity
               </div>
               <p className="mt-2 text-[11px] text-white/45 leading-snug">
-                Packs from <span className="text-white font-semibold">$10</span>. Additional AI blueprints included. Unused purchased capacity carries forward.
+                Packs from <span className="text-white font-semibold">$10</span>. Additional AI blueprints included. Your monthly allowance resets each billing cycle; purchased seconds carry forward and do not expire.
               </p>
             </div>
             <div className="mt-3 space-y-2">

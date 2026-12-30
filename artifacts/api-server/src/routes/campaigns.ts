@@ -3,7 +3,7 @@ import { ne, eq, desc, and, sql, inArray } from "drizzle-orm";
 import { resolveProjectOutputLanguage, resolveEffectiveOutputLanguage, OutputLanguageMismatchError } from "../lib/outputLanguage.js";
 import { db } from "@workspace/db";
 import { campaignsTable, assetsTable, reportsTable, agentMessagesTable, activityTable, competitorsTable, socialPostsTable, emailCampaignsTable, adCreativesTable, videosTable, projectsTable, contentTable, connectedAdAccountsTable, adPlatformActionsTable, campaignReservationsTable } from "@workspace/db";
-import { consumeQuota, getQuotaRemaining, releaseQuota, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
+import { consumeQuota, createQuotaRefund, getQuotaRemaining, releaseQuota, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
 import { reserveCampaignQuota, releaseCampaignReservation, heartbeatCampaignReservation, type CampaignDeliverableIds } from "../lib/campaignReservation.js";
 import { buildTrialOperationKey, hashRequestContent } from "../lib/operationKey.js";
 import { aggregateCampaignMetrics, hasVerifiedData, type CampaignMetricRow } from "../lib/campaignMetrics.js";
@@ -923,6 +923,10 @@ router.post("/projects/:id/agent/chat", requireActiveSubscription, async (req, r
     res.status(403).json({ error: quota.message });
     return;
   }
+  // One idempotent handle for the message reservation: released if intent
+  // classification fails (no answer was produced) and reused by the delegated
+  // action failure path below, so a single failure can never refund twice.
+  const refundAgentMessage = createQuotaRefund(projectId, "agent_messages", 1);
 
   await db.insert(agentMessagesTable).values({ projectId, role: "user", content: userMessage });
 
@@ -943,6 +947,7 @@ router.post("/projects/:id/agent/chat", requireActiveSubscription, async (req, r
     classification = await classifyAgentIntent(userMessage, ctx, history.reverse(), req);
   } catch (err) {
     req.log.error({ err }, "Agent intent classification failed");
+    await refundAgentMessage().catch((relErr) => req.log.error({ err: relErr }, "Failed to refund Forge AI message quota"));
     if (sendCustomerFacingAiError(res, err)) return;
     throw err;
   }
@@ -977,7 +982,7 @@ router.post("/projects/:id/agent/chat", requireActiveSubscription, async (req, r
           await releaseQuota(projectId, feature, actionUnits);
           req.log.error({ err }, "Agent action generation failed");
           if (isCustomerFacingAiError(err)) {
-            await releaseQuota(projectId, "agent_messages", 1).catch(() => {});
+            await refundAgentMessage().catch(() => {});
             if (sendCustomerFacingAiError(res, err)) return;
           }
           const lang = await resolveEffectiveOutputLanguage(

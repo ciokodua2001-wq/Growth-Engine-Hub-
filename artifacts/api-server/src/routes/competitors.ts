@@ -12,7 +12,7 @@ import {
 } from "@workspace/api-zod";
 import { generateJson } from "../lib/aiJson.js";
 import { sendCustomerFacingAiError, isCustomerFacingAiError } from "../lib/aiCustomerError.js";
-import { consumeQuota } from "../lib/planLimits.js";
+import { consumeQuota, createQuotaRefund } from "../lib/planLimits.js";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { resolveReportBranding } from "../lib/reportBranding.js";
 import { buildPdfBuffer, pdfHeader, stampFooters, PDF_W } from "../lib/reportPdf.js";
@@ -99,6 +99,8 @@ router.post("/projects/:id/competitors", requireActiveSubscription, async (req, 
     res.status(403).json({ error: quota.message });
     return;
   }
+  // A failed discovery run must not consume the monthly competitor allowance.
+  const refundCompetitorsQuota = createQuotaRefund(projectId, "competitors");
 
   // Ground competitor discovery in the project's own website evidence + the
   // authoritative target market captured by the business analysis.
@@ -133,6 +135,7 @@ router.post("/projects/:id/competitors", requireActiveSubscription, async (req, 
     rawCompetitors = Array.isArray(response?.competitors) ? response.competitors.slice(0, 5) : [];
   } catch (err) {
     req.log.error({ err }, "Competitor discovery failed");
+    await refundCompetitorsQuota().catch((relErr) => req.log.error({ err: relErr }, "Failed to refund competitor discovery quota"));
     if (sendCustomerFacingAiError(res, err)) return;
     res.status(502).json({ error: "Failed to discover competitors" });
     return;
@@ -459,11 +462,14 @@ router.post("/projects/:id/competitor-report", requireActiveSubscription, async 
     res.status(403).json({ error: quota.message });
     return;
   }
+  // A failed report generation must not consume the monthly report allowance.
+  const refundCompetitorReportQuota = createQuotaRefund(projectId, "competitor_report");
 
   let insights: CompetitorReportInsights | null;
   try {
     insights = await generateReportInsights(projectId, competitors, req);
   } catch (err) {
+    await refundCompetitorReportQuota().catch((relErr) => req.log.error({ err: relErr }, "Failed to refund competitor report quota"));
     if (sendCustomerFacingAiError(res, err)) return;
     throw err;
   }

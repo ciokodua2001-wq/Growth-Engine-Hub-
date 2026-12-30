@@ -128,6 +128,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
           { text: "1 AI SEO Strategy / month", explain: "seo_strategy" },
           { text: "5 SEO Blog Posts / month", explain: "seo_blog_posts" },
           { text: "4 SEO Coach check-ins / month", explain: "seo_reviews" },
+          { text: "Meta Tags, Schema Markup & XML Sitemap Generator" },
         ],
       },
       {
@@ -138,6 +139,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
           { text: "10 Email Campaigns / month" },
           { text: "10 AI Ad Creatives / month", explain: "ad_creatives" },
           { text: "15 AI Images / month" },
+          { text: "Multilingual Content, Voiceover & Dialogue" },
         ],
       },
       {
@@ -150,6 +152,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
           { text: "120 Video Generation Seconds/month", explain: "video_allowance" },
           { text: "AI-Generated Dialogue & Sound" },
           { text: "Branded Commercial Exports" },
+          { text: "Auto-Generated Video Captions" },
         ],
       },
       {
@@ -196,6 +199,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
           { text: "3 AI SEO Strategies / month", explain: "seo_strategy" },
           { text: "15 SEO Blog Posts / month", explain: "seo_blog_posts" },
           { text: "4 SEO Coach check-ins / month", explain: "seo_reviews" },
+          { text: "Meta Tags, Schema Markup & XML Sitemap Generator" },
         ],
       },
       {
@@ -207,6 +211,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
           { text: "30 AI Ad Creatives / month", explain: "ad_creatives" },
           { text: "30 AI-Generated Articles & Documents / month", explain: "long_form_documents" },
           { text: "30 AI Images / month" },
+          { text: "Multilingual Content, Voiceover & Dialogue" },
         ],
       },
       {
@@ -219,6 +224,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
           { text: "300 Video Generation Seconds/month", explain: "video_allowance" },
           { text: "AI-Generated Dialogue & Sound" },
           { text: "Branded Commercial Exports" },
+          { text: "Auto-Generated Video Captions" },
         ],
       },
       {
@@ -227,7 +233,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
         items: [
           { text: "2 AI Campaign Reports / month", explain: "campaign_reports" },
           { text: "AI Campaign Builder ✓", explain: "campaign_builder" },
-          { text: "Social Scheduling ✓", explain: "social_scheduling" },
+          { text: "Social Scheduling & Publishing (Facebook, Instagram, LinkedIn) ✓", explain: "social_scheduling" },
         ],
       },
       {
@@ -235,7 +241,8 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
         label: "Your AI Marketing Assistant",
         items: [
           { text: "600 Forge AI Chats / month", explain: "forge_ai_messages" },
-          { text: "Priority Support (concierge)" },
+          { text: "Full Analytics Dashboard" },
+          { text: "Priority Support (in-app support tickets)" },
         ],
       },
     ],
@@ -268,6 +275,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
           { text: "6 AI SEO Strategies / month", explain: "seo_strategy" },
           { text: "30 SEO Blog Posts / month", explain: "seo_blog_posts" },
           { text: "12 SEO Coach check-ins / month", explain: "seo_reviews" },
+          { text: "Meta Tags, Schema Markup & XML Sitemap Generator" },
         ],
       },
       {
@@ -279,6 +287,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
           { text: "60 AI Ad Creatives / month", explain: "ad_creatives" },
           { text: "75 AI-Generated Articles & Documents / month", explain: "long_form_documents" },
           { text: "60 AI Images / month" },
+          { text: "Multilingual Content, Voiceover & Dialogue" },
         ],
       },
       {
@@ -291,6 +300,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
           { text: "750 Video Generation Seconds/month", explain: "video_allowance" },
           { text: "AI-Generated Dialogue & Sound" },
           { text: "Branded Commercial Exports" },
+          { text: "Auto-Generated Video Captions" },
         ],
       },
       {
@@ -299,15 +309,17 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
         items: [
           { text: "5 AI Campaign Reports / month", explain: "campaign_reports" },
           { text: "AI Campaign Builder ✓", explain: "campaign_builder" },
-          { text: "Social Scheduling ✓", explain: "social_scheduling" },
+          { text: "Social Scheduling & Publishing (Facebook, Instagram, LinkedIn) ✓", explain: "social_scheduling" },
           { text: "White-Label Reports", explain: "white_label" },
-          { text: "Dedicated Onboarding (concierge)", explain: "onboarding" },
         ],
       },
       {
         icon: "agent",
         label: "Your AI Marketing Assistant",
-        items: [{ text: "1,000 Forge AI Chats / month", explain: "forge_ai_messages" }],
+        items: [
+          { text: "1,000 Forge AI Chats / month", explain: "forge_ai_messages" },
+          { text: "Full Analytics Dashboard" },
+        ],
       },
     ],
   },
@@ -340,6 +352,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
           { text: "20 AI SEO Strategies / month", explain: "seo_strategy" },
           { text: "100 SEO Blog Posts / month", explain: "seo_blog_posts" },
           { text: "40 SEO Coach check-ins / month", explain: "seo_reviews" },
+          { text: "Meta Tags, Schema Markup & XML Sitemap Generator" },
         ],
       },
       {
@@ -351,6 +364,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
           { text: "120 AI Ad Creatives / month", explain: "ad_creatives" },
           { text: "200 AI-Generated Articles & Documents / month", explain: "long_form_documents" },
           { text: "120 AI Images / month" },
+          { text: "Multilingual Content, Voiceover & Dialogue" },
         ],
       },
       {
@@ -363,6 +377,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
           { text: "1,800 Video Generation Seconds/month", explain: "video_allowance" },
           { text: "AI-Generated Dialogue & Sound" },
           { text: "Branded Commercial Exports" },
+          { text: "Auto-Generated Video Captions" },
         ],
       },
       {
@@ -371,7 +386,7 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
         items: [
           { text: "10 AI Campaign Reports / month", explain: "campaign_reports" },
           { text: "AI Campaign Builder ✓", explain: "campaign_builder" },
-          { text: "Social Scheduling ✓", explain: "social_scheduling" },
+          { text: "Social Scheduling & Publishing (Facebook, Instagram, LinkedIn) ✓", explain: "social_scheduling" },
           { text: "White-Label Reports", explain: "white_label" },
         ],
       },
@@ -380,12 +395,25 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
         label: "Agency & Client Management",
         items: [
           { text: "4,000 Forge AI Chats / month", explain: "forge_ai_messages" },
-          { text: "Team Members" },
-          { text: "Dedicated Success Manager (concierge)" },
+          { text: "Team Members (account owner + 5 seats)" },
+          { text: "Full Analytics Dashboard" },
         ],
       },
     ],
   },
+];
+
+/** Canonical commercial notes rendered beside every pricing surface.
+ *  Every line here is verified against the backend: see the pricing/entitlement
+ *  reconciliation audit. Keep in lockstep with PLAN_LIMITS, STORAGE_LIMITS_GB,
+ *  videoConfig defaults and the publishing/relay provider list. */
+export const PLAN_FOOTNOTES: string[] = [
+  "Monthly allowances apply per subscription and are shared across every project on that subscription. They reset each billing cycle.",
+  "Monthly video generation seconds reset each billing cycle. Purchased video packs carry forward and do not expire.",
+  "Cloud storage is a workspace allowance for the subscription. Usage is monitored against the allowance; overages are not hard-blocked today.",
+  "Publishing is supported for Facebook, Instagram and LinkedIn. YouTube publishing is coming soon (Google verification pending). TikTok and X publishing are coming soon.",
+  "SEO, GEO and competitor outputs are AI-generated assessments and recommendations - not measured search-engine rankings, search volumes or traffic data.",
+  "Concierge services (onboarding, success management) are not advertised until confirmed.",
 ];
 
 /** Supported commercial durations (backend-preserved). */

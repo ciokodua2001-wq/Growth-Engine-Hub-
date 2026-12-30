@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { seoStrategiesTable } from "@workspace/db";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
-import { consumeQuota, meetsMinPlan } from "../lib/planLimits.js";
+import { consumeQuota, createQuotaRefund, meetsMinPlan } from "../lib/planLimits.js";
 import { getGroundingContext, renderGroundingBlock } from "../lib/projectContext.js";
 import { generateJson } from "../lib/aiJson.js";
 import { sendCustomerFacingAiError } from "../lib/aiCustomerError.js";
@@ -42,9 +42,6 @@ router.post(
       return;
     }
 
-    const quota = await consumeQuota(id, "seo_strategy");
-    if (!quota.allowed) { res.status(403).json({ error: quota.message }); return; }
-
     const ctx = await getGroundingContext(id);
     if (!ctx) {
       res.status(409).json({
@@ -52,6 +49,12 @@ router.post(
       });
       return;
     }
+
+    // Reserve only once the request is actually serviceable (a 409 must never
+    // burn the allowance) and refund it if generation fails below.
+    const quota = await consumeQuota(id, "seo_strategy");
+    if (!quota.allowed) { res.status(403).json({ error: quota.message }); return; }
+    const refundSeoStrategyQuota = createQuotaRefund(id, "seo_strategy");
 
     const businessName = ctx.project.name ?? "this business";
 
@@ -152,6 +155,7 @@ Return ONLY a raw JSON object - no markdown, no code fences, no text outside the
       res.json(saved);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Generation failed";
+      await refundSeoStrategyQuota().catch((relErr) => req.log.error({ err: relErr }, "Failed to refund SEO strategy quota"));
       await db
         .insert(seoStrategiesTable)
         .values({ projectId: id, status: "failed", errorMessage: msg })

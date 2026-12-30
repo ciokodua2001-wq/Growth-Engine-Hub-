@@ -2,7 +2,7 @@ import { Router, type IRouter } from "express";
 import { eq, desc, and, isNull, inArray, ne } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { contentTable, socialPostsTable, emailCampaignsTable, adCreativesTable, activityTable, metaConnectionsTable, businessSourcesTable, projectsTable, campaignReservationsTable, usersTable } from "@workspace/db";
-import { consumeQuota, meetsMinPlan, getQuotaRemaining, releaseQuota, resolveSubscription, PLAN_LIMITS } from "../lib/planLimits.js";
+import { consumeQuota, createQuotaRefund, meetsMinPlan, getQuotaRemaining, releaseQuota, resolveSubscription, PLAN_LIMITS } from "../lib/planLimits.js";
 import { TrialDuplicateOperationError, TrialConflictingOperationError, TrialBudgetExceededError, TrialSoftRestrictedError } from "../lib/trialBudget.js";
 import { randomUUID } from "node:crypto";
 import { hashRequestContent } from "../lib/operationKey.js";
@@ -327,11 +327,15 @@ router.post("/projects/:id/social-posts", requireActiveSubscription, async (req,
     res.status(403).json({ error: quota.message });
     return;
   }
+  // Unsuccessful generations must not consume the customer's allowance. One
+  // idempotent refund handle covers both failure stages below (text + images).
+  const refundSocialQuota = createQuotaRefund(projectId, "social_posts", requestedTotal);
 
   let postResults: SocialPostResult[];
   try {
     postResults = await generateSocialPosts(ctx, { platforms, perPlatform, prompt: parsed.data.prompt, locale: parsed.data.targetLocale ?? undefined });
   } catch (err) {
+    await refundSocialQuota().catch((relErr) => req.log.error({ err: relErr }, "Failed to refund social post quota"));
     if (err instanceof TrialDuplicateOperationError) {
       res.status(409).json({ error: "This generation is already in progress." });
       return;
@@ -360,6 +364,7 @@ router.post("/projects/:id/social-posts", requireActiveSubscription, async (req,
     }));
   } catch (err) {
     req.log.error({ err, projectId, imageProvider: "wavespeed", imageModel: "wavespeed-ai/flux-schnell" }, "Social post raster generation failed");
+    await refundSocialQuota().catch((relErr) => req.log.error({ err: relErr }, "Failed to refund social post quota"));
     const status = err instanceof TrialSoftRestrictedError || err instanceof TrialBudgetExceededError ? 403 : 502;
     res.status(status).json({
       error: err instanceof Error ? err.message : "Social post images could not be generated.",
@@ -461,11 +466,13 @@ router.post("/projects/:id/emails", requireActiveSubscription, async (req, res):
     res.status(403).json({ error: quota.message });
     return;
   }
+  const refundEmailQuota = createQuotaRefund(projectId, "email_campaigns", 1);
 
   let emailResult: EmailResult;
   try {
     emailResult = await generateEmailCampaign(ctx, { type, subjectHint: parsed.data.subject, prompt: parsed.data.prompt, locale: parsed.data.targetLocale ?? undefined });
   } catch (err) {
+    await refundEmailQuota().catch((relErr) => req.log.error({ err: relErr }, "Failed to refund email campaign quota"));
     req.log.error({ err }, "Email campaign generation failed");
     if (sendCustomerFacingAiError(res, err)) return;
     res.status(502).json({ error: "Failed to generate email campaign" });

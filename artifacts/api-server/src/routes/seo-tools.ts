@@ -11,7 +11,7 @@ import {
   projectsTable,
 } from "@workspace/db";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
-import { consumeQuota, meetsMinPlan } from "../lib/planLimits.js";
+import { consumeQuota, createQuotaRefund, meetsMinPlan } from "../lib/planLimits.js";
 import { getGroundingContext, renderGroundingBlock } from "../lib/projectContext.js";
 import { generateJson } from "../lib/aiJson.js";
 import { sendCustomerFacingAiError } from "../lib/aiCustomerError.js";
@@ -60,14 +60,17 @@ router.post(
       return;
     }
 
-    const quota = await consumeQuota(id, "seo_blog_posts");
-    if (!quota.allowed) { res.status(403).json({ error: quota.message }); return; }
-
     const ctx = await getGroundingContext(id);
     if (!ctx) {
       res.status(409).json({ error: "Business analysis must be complete before generating SEO content." });
       return;
     }
+
+    // Reserve only once the request is serviceable (a 409 must not consume the
+    // allowance) and refund it when generation fails below.
+    const quota = await consumeQuota(id, "seo_blog_posts");
+    if (!quota.allowed) { res.status(403).json({ error: quota.message }); return; }
+    const refundSeoBlogQuota = createQuotaRefund(id, "seo_blog_posts");
 
     const body = req.body as { keyword?: string; tone?: string };
     const keyword = body.keyword?.trim() || "business growth strategies";
@@ -130,6 +133,7 @@ Return ONLY valid JSON (no markdown, no code fences):
       res.json(saved);
     } catch (err) {
       req.log.error({ err }, "SEO blog post generation failed");
+      await refundSeoBlogQuota().catch((relErr) => req.log.error({ err: relErr }, "Failed to refund SEO blog post quota"));
       if (sendCustomerFacingAiError(res, err)) return;
       res.status(500).json({ error: "Failed to generate blog post. Please try again." });
     }
@@ -803,14 +807,17 @@ router.post(
     const id = parseInt(String(req.params["id"] ?? ""), 10);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid project id" }); return; }
 
-    const quota = await consumeQuota(id, "seo_watchdog");
-    if (!quota.allowed) { res.status(403).json({ error: quota.message }); return; }
-
     const ctx = await getGroundingContext(id);
     if (!ctx) {
       res.status(409).json({ error: "Business analysis must be complete before using the SEO Coach." });
       return;
     }
+
+    // Reserve only once the request is serviceable (a 409 must not consume the
+    // allowance) and refund it when generation fails below.
+    const quota = await consumeQuota(id, "seo_watchdog");
+    if (!quota.allowed) { res.status(403).json({ error: quota.message }); return; }
+    const refundSeoCoachQuota = createQuotaRefund(id, "seo_watchdog");
 
     // Gather what the user has already done so the coach can be contextual
     const [seoStrategy] = await db
@@ -933,6 +940,7 @@ Requirements:
       res.json(saved);
     } catch (err) {
       req.log.error({ err }, "SEO watchdog generation failed");
+      await refundSeoCoachQuota().catch((relErr) => req.log.error({ err: relErr }, "Failed to refund SEO Coach quota"));
       if (sendCustomerFacingAiError(res, err)) return;
       res.status(500).json({ error: "Failed to generate SEO coaching plan. Please try again." });
     }

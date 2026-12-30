@@ -14,7 +14,7 @@ import {
   platformCreditTransactionsTable,
   adminAuditLogsTable,
 } from "@workspace/db";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull, notInArray } from "drizzle-orm";
 import { adoptExistingUserByEmail } from "../lib/adoptUserByEmail.js";
 import { computeEffectivePlan } from "../lib/planLimits.js";
 
@@ -85,6 +85,8 @@ router.post("/auth/provision", async (req, res): Promise<void> => {
   }
 });
 
+const PAID_PLANS = ["starter", "get-going", "growth", "agency"] as const;
+
 router.post("/auth/start-trial", async (req, res): Promise<void> => {
   try {
     const auth = getAuth(req);
@@ -94,14 +96,63 @@ router.post("/auth/start-trial", async (req, res): Promise<void> => {
       return;
     }
 
-    const trialEndsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const [user] = await db.select().from(usersTable).where(eq(usersTable.id, userId));
+    if (!user) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
 
-    await db
+    // Commercial guard: trial activation is an ONBOARDING action only. It must
+    // never downgrade, overwrite or reset an existing paid subscription (or the
+    // Stripe billing relationship backing it) - that is what checkout/billing is
+    // for. A paid customer hitting this endpoint used to be silently flipped to
+    // plan "trial" in our database while Stripe kept billing them.
+    const hasPaidPlan = PAID_PLANS.includes(user.plan as (typeof PAID_PLANS)[number]);
+    const hasBillingLink = Boolean(user.stripeSubscriptionId || user.subscriptionPeriodEnd);
+    if (hasPaidPlan || hasBillingLink) {
+      res.status(409).json({
+        error:
+          "You already have a paid GrowthForge subscription. Manage your plan from Billing instead of starting a trial.",
+      });
+      return;
+    }
+
+    // One trial per account. An in-flight trial replays its own expiry
+    // (idempotent, so a double-click or retry cannot extend it); a spent or
+    // expired trial is never re-issued.
+    if (user.trialEndsAt) {
+      if (user.subscriptionStatus === "trial" && user.trialEndsAt.getTime() > Date.now()) {
+        res.json({ trialEndsAt: user.trialEndsAt });
+        return;
+      }
+      res.status(409).json({ error: "Your free trial has already been used. Upgrade to a paid plan to continue." });
+      return;
+    }
+
+    const trialEndsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    // Conditional write: only the first activation can apply, and only while the
+    // account still has no paid plan, no prior trial and no Stripe subscription.
+    // This also closes the race against a checkout completing at the same moment.
+    const activated = await db
       .update(usersTable)
       .set({ plan: "trial", subscriptionStatus: "trial", trialEndsAt })
-      .where(eq(usersTable.id, userId));
+      .where(
+        and(
+          eq(usersTable.id, userId),
+          isNull(usersTable.trialEndsAt),
+          isNull(usersTable.stripeSubscriptionId),
+          isNull(usersTable.subscriptionPeriodEnd),
+          notInArray(usersTable.plan, [...PAID_PLANS]),
+        ),
+      )
+      .returning({ trialEndsAt: usersTable.trialEndsAt });
 
-    res.json({ trialEndsAt });
+    if (activated.length === 0) {
+      res.status(409).json({ error: "A free trial cannot be started for this account. Manage your plan from Billing." });
+      return;
+    }
+
+    res.json({ trialEndsAt: activated[0]!.trialEndsAt });
   } catch (err) {
     req.log.error({ err }, "Error starting trial");
     res.status(500).json({ error: "Internal server error" });

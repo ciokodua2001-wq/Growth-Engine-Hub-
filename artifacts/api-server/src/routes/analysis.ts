@@ -22,7 +22,7 @@ import {
 } from "@workspace/api-zod";
 import { generateJson } from "../lib/aiJson.js";
 import { sendCustomerFacingAiError } from "../lib/aiCustomerError.js";
-import { consumeQuota, getQuotaRemaining, releaseQuota, resolveSubscription } from "../lib/planLimits.js";
+import { consumeQuota, createQuotaRefund, getQuotaRemaining, releaseQuota, resolveSubscription } from "../lib/planLimits.js";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { resolveReportBranding } from "../lib/reportBranding.js";
 import {
@@ -326,6 +326,9 @@ router.post("/projects/:id/analyze", requireActiveSubscription, async (req, res)
     res.status(403).json({ error: quota.message });
     return;
   }
+  // A failed analysis must not burn the customer's monthly website-analysis
+  // allowance. The refund handle is idempotent, so only one release can occur.
+  const refundAnalysisQuota = createQuotaRefund(projectId, "analysis");
 
   const operatingModel = (project.operatingModel ?? "business") as OperatingModel;
 
@@ -345,6 +348,7 @@ router.post("/projects/:id/analyze", requireActiveSubscription, async (req, res)
   } catch (err) {
     const message = err instanceof Error ? err.message : "unknown error";
     req.log.error({ err, projectId }, "Analysis failed");
+    await refundAnalysisQuota().catch((relErr) => req.log.error({ err: relErr }, "Failed to refund analysis quota"));
 
     // Append-only: never overwrite prior successful history. Record a "failed"
     // marker only when no analysis row exists yet.
@@ -884,6 +888,8 @@ router.post("/projects/:id/strategy", requireActiveSubscription, async (req, res
     res.status(403).json({ error: strategyQuota.message });
     return;
   }
+  // Failed strategy generation must not consume the monthly strategy allowance.
+  const refundStrategyQuota = createQuotaRefund(projectId, "strategy");
 
   let strategyData: StrategyResult;
   try {
@@ -927,6 +933,7 @@ Return a JSON object with exactly these string fields, specific to THIS business
 }`,
     });
   } catch (err) {
+    await refundStrategyQuota().catch((relErr) => req.log.error({ err: relErr }, "Failed to refund strategy quota"));
     req.log.error({ err }, "Strategy generation failed");
     if (sendCustomerFacingAiError(res, err)) return;
     res.status(502).json({ error: "Failed to generate marketing strategy" });
