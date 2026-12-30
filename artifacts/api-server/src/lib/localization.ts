@@ -249,13 +249,13 @@ LOCALIZATION DIRECTIVES - MANDATORY SYSTEM RULES
 Target market: ${language_name} (${localeCode})
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-RULE 1 - LANGUAGE (English locale)
+RULE 1 — LANGUAGE (English locale)
 Write in clear, standard English appropriate to ${language_name}. Do NOT assume a single dialect or slang register - default to widely understood English and use local slang only when it fits the brand and audience. Keep this natural for both local and international readers.
 
 COPYWRITING FORMULA FOR THIS MARKET:
 ${formulaGuidance}
 
-RULE 2 - TONE & CULTURAL CALIBRATION (strictly enforce)
+RULE 2 — TONE & CULTURAL CALIBRATION (strictly enforce)
 ${regional_nuance.tone}
 
 Embody these cultural values in every sentence:
@@ -267,11 +267,11 @@ ${regional_nuance.motivators.map((m) => `  * ${m}`).join("\n")}
 PROHIBITED patterns (will alienate this audience - treat as hard errors):
 ${regional_nuance.taboos.map((t) => `  ✗ ${t}`).join("\n")}
 
-RULE 3 - SLANG & IDIOMS (optional, audience-appropriate)
+RULE 3 — SLANG & IDIOMS (optional, audience-appropriate)
 Use the expressions below only where contextually appropriate - overuse or forced placement breaks trust. Never assume the whole audience shares one dialect.
 ${slangDirectives}
 
-RULE 4 - SEO & SEARCH-INTENT ALIGNMENT
+RULE 4 — SEO & SEARCH-INTENT ALIGNMENT
 All hooks, opening lines, and headlines must be optimised for how ${language_name} audiences actually search.
 - Primary search engine: ${seo_behavior.search_engine}
 - Keyword reasoning: ${seo_behavior.keyword_style}
@@ -279,7 +279,7 @@ All hooks, opening lines, and headlines must be optimised for how ${language_nam
 - Local market signals: ${seo_behavior.local_signals}
 - Content depth target: ${seo_behavior.content_length_preference}
 
-RULE 5 - FORMATTING (apply precisely)
+RULE 5 — FORMATTING (apply precisely)
 - Dates: ${formatting.date_format}
 - Times: ${formatting.time_format}
 - Currency: ${formatting.currency}
@@ -288,14 +288,14 @@ RULE 5 - FORMATTING (apply precisely)
 - CTA verbs - prefer these: ${formatting.preferred_cta_verbs.join(", ")}
 - Register: ${formatting.formal_register}
 
-RULE 6 - UNIT & CURRENCY CONVERSION (automatic, no exceptions)
+RULE 6 — UNIT & CURRENCY CONVERSION (automatic, no exceptions)
 ${unitConversionRules}
   Never leave raw USD, miles, inches, or °F in the final output.
 
-RULE 7 - OUTPUT PURITY
+RULE 7 — OUTPUT PURITY
 Output ONLY the raw JSON object requested. No preambles, sign-offs, meta-commentary, or markdown fences.
 
-RULE 8 - MARKDOWN STRUCTURE PRESERVATION
+RULE 8 — MARKDOWN STRUCTURE PRESERVATION
 Preserve ## / ### / ** / lists exactly; escape newlines as \\n inside JSON string values.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -340,16 +340,16 @@ LOCALIZATION DIRECTIVES - GROUNDED ${mode.toUpperCase()} RULES
 Target language: ${language_name}${localeCode ? ` (${localeCode})` : ""}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-RULE 1 - LANGUAGE (non-negotiable)
+RULE 1 — LANGUAGE (non-negotiable)
 Write ${scope} entirely in ${language_name}, using natural native phrasing and the tone/register expected by that audience. Do not mix English sentences into customer-facing content.
 
-RULE 2 - FACTUAL GROUNDING (strictly preserve)
+RULE 2 — FACTUAL GROUNDING (strictly preserve)
 - Keep the original meaning, verified numbers, dates, prices, currencies, units, product capabilities and source quotations intact. Do not invent or amplify claims, offers, guarantees, statistics, testimonials or awards.
 - Never convert a price or factual currency amount into another currency unless an authoritative conversion is explicitly supplied in the context. Keep the source currency and amount exactly as supplied.
 - Preserve exactly: business/brand names, URLs/domains, product names, personal names, customer-quoted wording, code, JSON property names, enum values, machine-readable identifiers and API parameters.
 - Output language is not a market assumption: do not infer location, competitors, currency or customers from the language. Ground them only in the supplied evidence.
 
-RULE 3 - CULTURAL CALIBRATION (natural, never forced)
+RULE 3 — CULTURAL CALIBRATION (natural, never forced)
 ${regional_nuance.tone}
 Embody these cultural values where relevant:
 ${regional_nuance.cultural_values.map((v) => `  * ${v}`).join("\n")}
@@ -357,7 +357,7 @@ Avoid these audience taboos:
 ${regional_nuance.taboos.map((t) => `  ✗ ${t}`).join("\n")}
 Do not force slang or idioms; use them only when natural and audience-appropriate. Never distort facts for style.
 
-RULE 4 - FORMATTING
+RULE 4 — FORMATTING
 - Dates: ${formatting.date_format}
 - Times: ${formatting.time_format}
 - Number formatting: ${formatting.number_separators}
@@ -365,7 +365,7 @@ RULE 4 - FORMATTING
 - Preferred CTA verbs (when authoring a CTA, optional): ${formatting.preferred_cta_verbs.join(", ")}
 - Currency display guidance applies only to copy you author, never to verified factual amounts: ${formatting.currency}
 
-RULE 5 - OUTPUT PURITY
+RULE 5 — OUTPUT PURITY
 Output ONLY the requested raw JSON object or requested format. No preambles, sign-offs, meta-commentary or markdown fences. Preserve markdown headings, bold markers, lists and JSON string escaping (\\\\n) exactly. Nothing before the opening brace.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -394,16 +394,16 @@ LOCALIZATION DIRECTIVES - MANDATORY SYSTEM RULES
 Target market: ${language_name}${localeCode ? ` (${localeCode})` : ""}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-RULE 1 - LANGUAGE (non-negotiable)
+RULE 1 — LANGUAGE (non-negotiable)
 Write ALL output entirely in ${language_name}. Zero English words except internationally recognised proper nouns and brand names. A bilingual native speaker of ${language_name} must be unable to detect any machine-translated phrasing.
 
-RULE 2 - NATIVE REWRITING (critical)
+RULE 2 — NATIVE REWRITING (critical)
 Do NOT translate English advertising frameworks, copy structures, or persuasion patterns word-for-word. REWRITE everything natively using the rhetorical style, sentence rhythm, and persuasion logic that ${language_name} audiences recognise as authentic.
 
 COPYWRITING FORMULA FOR THIS MARKET:
 ${formulaGuidance}
 
-RULE 3 - TONE & CULTURAL CALIBRATION (strictly enforce)
+RULE 3 — TONE & CULTURAL CALIBRATION (strictly enforce)
 ${regional_nuance.tone}
 
 Embody these cultural values in every sentence:
@@ -415,11 +415,11 @@ ${regional_nuance.motivators.map(m => `  * ${m}`).join("\n")}
 PROHIBITED patterns (will alienate this audience - treat as hard errors):
 ${regional_nuance.taboos.map(t => `  ✗ ${t}`).join("\n")}
 
-RULE 4 - SLANG & IDIOMS (optional native vocabulary)
+RULE 4 — SLANG & IDIOMS (optional native vocabulary)
 Naturally incorporate the expressions below only where contextually appropriate. Use judgment - do not force every term, and never sacrifice factual accuracy for slang.
 ${slangDirectives}
 
-RULE 5 - SEO & SEARCH-INTENT ALIGNMENT (video scripts, ad hooks, headlines)
+RULE 5 — SEO & SEARCH-INTENT ALIGNMENT (video scripts, ad hooks, headlines)
 All hooks, opening lines, and headlines must be optimised for how ${language_name} audiences actually search - not for how English-language frameworks describe the product.
 
 - Primary search engine: ${seo_behavior.search_engine}
@@ -433,7 +433,7 @@ AD HOOK RULE: Headlines and opening lines must echo the phrasing patterns users 
 
 Content depth target: ${seo_behavior.content_length_preference}
 
-RULE 6 - FORMATTING (apply precisely)
+RULE 6 — FORMATTING (apply precisely)
 - Dates: ${formatting.date_format}
 - Times: ${formatting.time_format}
 - Currency: ${formatting.currency}
@@ -442,7 +442,7 @@ RULE 6 - FORMATTING (apply precisely)
 - CTA verbs - use ONLY these, never English equivalents: ${formatting.preferred_cta_verbs.join(", ")}
 - Register: ${formatting.formal_register}
 
-RULE 7 - OUTPUT PURITY (zero tolerance)
+RULE 7 — OUTPUT PURITY (zero tolerance)
 Your response is consumed directly by an automated pipeline. Any of the following will break the system and are strictly forbidden:
   ✗ Conversational preambles: "Here is your copy:", "Here's the translation:", "Sure, I've written:", "Of course,", "Certainly,", "As requested,"
   ✗ Sign-offs or closing remarks: "I hope this helps", "Let me know if you need changes", "Feel free to adjust"
@@ -451,7 +451,7 @@ Your response is consumed directly by an automated pipeline. Any of the followin
   ✗ Apologies or hedging: "I'm not sure if this is correct but...", "You may want to verify..."
 Output ONLY the raw JSON object requested. Nothing before the opening brace. Nothing after the closing brace.
 
-RULE 8 - MARKDOWN STRUCTURE PRESERVATION
+RULE 8 — MARKDOWN STRUCTURE PRESERVATION
 Many output fields contain markdown formatting (##, ###, **, *, -, numbered lists). These structural tokens carry semantic meaning and must be preserved exactly:
   * ## and ### headings must remain as-is - do not convert to plain text or bold
   * **bold** markers must remain paired - never leave a dangling **
@@ -460,7 +460,7 @@ Many output fields contain markdown formatting (##, ###, **, *, -, numbered list
   * JSON string escaping: use \\n for newlines inside JSON string values, never literal line breaks
   * Never wrap the JSON in markdown fences (\`\`\`json ... \`\`\`)
 
-RULE 9 - UNIT & CURRENCY CONVERSION (automatic, no exceptions)
+RULE 9 — UNIT & CURRENCY CONVERSION (automatic, no exceptions)
 ${unitConversionRules}
   Safety rule: use those local-format/illustrative conventions only for copy you author, never for verified factual business prices or financial claims. Keep original source currency/amount intact for factual figures; if a rate is unknown or stale, do not invent or silently perform a conversion.
   If the exact conversion rate is known, flag converted illustrative figures with "(aprox.)".
