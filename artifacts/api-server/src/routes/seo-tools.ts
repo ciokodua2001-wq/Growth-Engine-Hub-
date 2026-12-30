@@ -482,7 +482,6 @@ router.post(
     const ctx = await getGroundingContext(id);
     if (!ctx) { res.status(409).json({ error: "Business analysis must be complete first." }); return; }
 
-    const businessName = ctx.project.name ?? "GrowthForge";
     const canonicalHost = "usegrowthforge.com";
     // The comparison page promotes the BUSINESS, so its CTAs must point at the
     // business's own site, never GrowthForge's domain (unrelated to the visitor,
@@ -500,6 +499,19 @@ router.post(
         : undefined;
     const outputLocale = await resolveEffectiveOutputLanguage(requestedLocale, id);
     const lang = languageInfo(outputLocale);
+    // Static page chrome must follow the project's output language too, not just
+    // the AI-written sections.
+    const ui =
+      outputLocale === "es-MX"
+        ? { comparison: "Comparación", feature: "Característica", sideBySide: "Lado a Lado", businessFallback: "esta empresa", whatDoes: (n: string) => `Qué hace ${n}`, whatCant: (n: string) => `Qué no puede hacer ${n}`, whatInstead: (n: string) => `Qué hace ${n} en su lugar`, ready: (n: string) => `¿Listo para cambiar a ${n}?` }
+        : outputLocale === "de-DE"
+          ? { comparison: "Vergleich", feature: "Merkmal", sideBySide: "Direkter Vergleich", businessFallback: "dieses Unternehmen", whatDoes: (n: string) => `Was ${n} bietet`, whatCant: (n: string) => `Was ${n} nicht kann`, whatInstead: (n: string) => `Was ${n} stattdessen bietet`, ready: (n: string) => `Bereit für den Wechsel zu ${n}?` }
+          : outputLocale === "fr-FR"
+            ? { comparison: "Comparaison", feature: "Critère", sideBySide: "Comparaison Directe", businessFallback: "cette entreprise", whatDoes: (n: string) => `Ce que fait ${n}`, whatCant: (n: string) => `Ce que ${n} ne fait pas`, whatInstead: (n: string) => `Ce que ${n} propose à la place`, ready: (n: string) => `Prêt à passer à ${n} ?` }
+            : outputLocale === "pt-BR"
+              ? { comparison: "Comparação", feature: "Recurso", sideBySide: "Comparação Lado a Lado", businessFallback: "esta empresa", whatDoes: (n: string) => `O que ${n} faz`, whatCant: (n: string) => `O que ${n} não faz`, whatInstead: (n: string) => `O que ${n} faz em vez disso`, ready: (n: string) => `Pronto para mudar para ${n}?` }
+              : { comparison: "Comparison", feature: "Feature", sideBySide: "Side-by-Side", businessFallback: "this business", whatDoes: (n: string) => `What ${n} Does`, whatCant: (n: string) => `What ${n} Can't Do`, whatInstead: (n: string) => `What ${n} Does Instead`, ready: (n: string) => `Ready to switch to ${n}?` };
+    const businessName = ctx.project.name?.trim() || ui.businessFallback;
     // The page is meant to be published on the customer's own domain. Use that
     // intended URL as canonical rather than the GrowthForge preview URL.
     const customerPageUrl = `${siteUrl}/${slug}`;
@@ -621,7 +633,6 @@ Return ONLY valid JSON (no markdown, no code fences):
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="robots" content="noindex, nofollow" />
   <title>${title}</title>
   <meta name="description" content="${metaDesc}" />
   <meta property="og:title" content="${title}" />
@@ -680,21 +691,21 @@ Return ONLY valid JSON (no markdown, no code fences):
 
   <main>
     <div class="hero">
-      <div class="badge">⚡ Comparison</div>
+      <div class="badge">⚡ ${esc(ui.comparison)}</div>
       <h1>${esc(hero.headline) || title}</h1>
       <p class="hero-sub">${esc(hero.subheadline)}</p>
     </div>
 
     <section>
       <div class="card">
-        <h2>${esc(whatDoes.heading) || `What ${esc(competitor)} Does`}</h2>
+        <h2>${esc(whatDoes.heading) || esc(ui.whatDoes(competitor))}</h2>
         <div>${String(whatDoes.body ?? "").split("\n").filter(Boolean).map((p: string) => `<p>${esc(p)}</p>`).join("")}</div>
       </div>
     </section>
 
     <section>
       <div class="card card-red">
-        <h2 style="color:#ef4444">${esc(whatCant.heading) || `What ${esc(competitor)} Can&#39;t Do`}</h2>
+        <h2 style="color:#ef4444">${esc(whatCant.heading) || esc(ui.whatCant(competitor))}</h2>
         <div>${String(whatCant.body ?? "").split("\n").filter(Boolean).map((p: string) => `<p>${esc(p)}</p>`).join("")}</div>
         <ul class="bullet-list red">${renderBullets(whatCant.bullets)}</ul>
       </div>
@@ -702,19 +713,19 @@ Return ONLY valid JSON (no markdown, no code fences):
 
     <section>
       <div class="card card-green">
-        <h2 style="color:#00E676">${esc(whatWe.heading) || `What ${esc(businessName)} Does Instead`}</h2>
+        <h2 style="color:#00E676">${esc(whatWe.heading) || esc(ui.whatInstead(businessName))}</h2>
         <div>${String(whatWe.body ?? "").split("\n").filter(Boolean).map((p: string) => `<p>${esc(p)}</p>`).join("")}</div>
         <ul class="bullet-list">${renderBullets(whatWe.bullets)}</ul>
       </div>
     </section>
 
     <section>
-      <h2 style="text-align:center;margin-bottom:24px">${esc(businessName)} vs ${esc(competitor)} - Side-by-Side</h2>
+      <h2 style="text-align:center;margin-bottom:24px">${esc(businessName)} vs ${esc(competitor)} - ${esc(ui.sideBySide)}</h2>
       <div class="card" style="padding:0;overflow:hidden">
         <table>
           <thead class="tbl-head">
             <tr>
-              <th>Feature</th>
+              <th>${esc(ui.feature)}</th>
               <th>${esc(competitor)}</th>
               <th>${esc(businessName)}</th>
             </tr>
@@ -725,7 +736,7 @@ Return ONLY valid JSON (no markdown, no code fences):
     </section>
 
     <div class="cta-section">
-      <h2>${esc(cta.headline) || `Ready to switch to ${esc(businessName)}?`}</h2>
+      <h2>${esc(cta.headline) || esc(ui.ready(businessName))}</h2>
       <a href="${esc(siteUrl)}" class="cta-btn">${esc(cta.button) || esc(lang.defaultCta)}</a>
       <p class="cta-sub">${esc(cta.subtext)}</p>
     </div>

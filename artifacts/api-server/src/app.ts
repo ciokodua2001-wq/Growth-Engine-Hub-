@@ -47,6 +47,10 @@ app.get("/api/compare/:projectId/:slug", async (req, res) => {
     if (!row) { res.status(404).send("Page not found."); return; }
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=3600");
+    // The GrowthForge-hosted copy is a private draft preview. Keep it out of
+    // search indexes via header (not markup) so the downloadable HTML is ready
+    // to publish on the customer's own domain without a stray noindex tag.
+    res.setHeader("X-Robots-Tag", "noindex, nofollow");
     res.send(row.contentHtml);
   } catch (err) {
     logger.error({ err }, "Comparison page fetch failed");
