@@ -508,6 +508,7 @@ router.post(
       return;
     }
     const siteUrl = (/^https?:\/\//i.test(rawSite) ? rawSite : `https://${rawSite}`).replace(/\/$/, "");
+    const siteOrigin = siteOriginOf(siteUrl) ?? siteUrl;
     const requestedLocale =
       typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
         ? (req.body as { targetLocale: string }).targetLocale
@@ -529,7 +530,7 @@ router.post(
     const businessName = ctx.project.name?.trim() || ui.businessFallback;
     // The page is meant to be published on the customer's own domain. Use that
     // intended URL as canonical rather than the GrowthForge preview URL.
-    const customerPageUrl = `${siteUrl}/${slug}`;
+    const customerPageUrl = `${siteOrigin}/${slug}`;
 
     const prompt = `You are an elite SEO copywriter. Write a complete competitor comparison landing page for ${businessName} vs ${competitor}.
 
