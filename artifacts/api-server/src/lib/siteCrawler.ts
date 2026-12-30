@@ -46,15 +46,18 @@ export interface SitemapCrawlStats {
 
 export interface SitemapCrawlResult {
   siteUrl: string;
+  status: "complete" | "partial";
   pages: SitemapPage[];
   stats: SitemapCrawlStats;
   xml: string;
 }
 
 export class SiteCrawlError extends Error {
-  constructor(message: string) {
+  code?: "ROBOTS_BLOCKED";
+  constructor(message: string, code?: "ROBOTS_BLOCKED") {
     super(message);
     this.name = "SiteCrawlError";
+    this.code = code;
   }
 }
 
@@ -484,6 +487,7 @@ export async function crawlSiteForSitemap(websiteUrl: string): Promise<SitemapCr
   if (!homeRobotsAllowed) {
     throw new SiteCrawlError(
       `The website's robots.txt disallows crawling ${home.finalUrl.pathname}. We cannot build an accurate sitemap without crawling it.`,
+      "ROBOTS_BLOCKED",
     );
   }
   enqueue(home.finalUrl, 0, true);
@@ -596,6 +600,7 @@ export async function crawlSiteForSitemap(websiteUrl: string): Promise<SitemapCr
 
   return {
     siteUrl: siteAnchor.toString(),
+    status: stats.hitLimit ? "partial" : "complete",
     pages,
     stats,
     xml: buildSitemapXml(pages),

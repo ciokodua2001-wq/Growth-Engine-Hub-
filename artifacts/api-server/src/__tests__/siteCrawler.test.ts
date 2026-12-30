@@ -54,6 +54,7 @@ describe("crawlSiteForSitemap", () => {
     const result = await crawlSiteForSitemap("example.com");
 
     const urls = result.pages.map((p) => p.url);
+    expect(result.status).toBe("complete");
     expect(urls).toContain("https://example.com/");
     expect(urls).toContain("https://example.com/good");
     expect(urls).toContain("https://example.com/redirect-target");
@@ -102,5 +103,35 @@ describe("crawlSiteForSitemap", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(crawlSiteForSitemap("example.com")).rejects.toBeInstanceOf(SiteCrawlError);
+  });
+
+  it("marks a crawl as partial when the fetch limit is reached", async () => {
+    const links = Array.from({ length: 65 }, (_, i) => `<a href="/page-${i}">Page ${i}</a>`).join("");
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+      if (url.pathname === "/robots.txt") return notFound();
+      if (url.pathname === "/") return htmlPage('<link rel="canonical" href="https://example.com/">', links);
+      return htmlPage(`<link rel="canonical" href="https://example.com${url.pathname}">`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await crawlSiteForSitemap("example.com");
+    expect(result.status).toBe("partial");
+    expect(result.stats.hitLimit).toBe(true);
+    expect(result.pages.length).toBeLessThan(66);
+    expect(result.pages.length).toBeGreaterThan(0);
+  });
+
+  it("reports robots-blocked sites with a distinct error code", async () => {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+      if (url.pathname === "/robots.txt") {
+        return new Response("User-agent: *\nDisallow: /\n", { status: 200, headers: { "content-type": "text/plain" } });
+      }
+      return htmlPage('<link rel="canonical" href="https://example.com/">');
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(crawlSiteForSitemap("example.com")).rejects.toMatchObject({ code: "ROBOTS_BLOCKED" });
   });
 });

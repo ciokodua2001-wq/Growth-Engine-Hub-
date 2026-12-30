@@ -50,6 +50,7 @@ export const seoSitemapTable = pgTable("seo_sitemaps", {
   projectId: integer("project_id").notNull().unique().references(() => projectsTable.id, { onDelete: "cascade" }),
   xml:       text("xml").notNull(),
   pageCount: integer("page_count").notNull().default(0),
+  crawlStatus: text("crawl_status").notNull().default("complete"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

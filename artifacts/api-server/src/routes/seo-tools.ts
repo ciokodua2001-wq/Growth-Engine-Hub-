@@ -377,10 +377,10 @@ router.post(
       // Persist so the public endpoint can serve it without auth
       await db
         .insert(seoSitemapTable)
-        .values({ projectId: id, xml, pageCount: crawl.pages.length })
+        .values({ projectId: id, xml, pageCount: crawl.pages.length, crawlStatus: crawl.status })
         .onConflictDoUpdate({
           target: seoSitemapTable.projectId,
-          set: { xml, pageCount: crawl.pages.length, updatedAt: new Date() },
+          set: { xml, pageCount: crawl.pages.length, crawlStatus: crawl.status, updatedAt: new Date() },
         });
 
       // Use hardcoded canonical host - req.hostname returns "localhost" behind the proxy
@@ -391,6 +391,7 @@ router.post(
         xml,
         pages: crawl.pages,
         pageCount: crawl.pages.length,
+        crawlStatus: crawl.status,
         siteUrl: siteOriginOf(crawl.siteUrl),
         stats: crawl.stats,
         sitemapUrl,
@@ -398,7 +399,11 @@ router.post(
     } catch (err) {
       req.log.error({ err }, "Sitemap generation failed");
       if (err instanceof SiteCrawlError) {
-        res.status(422).json({ error: err.message });
+        res.status(422).json({
+          error: err.message,
+          crawlStatus: err.code === "ROBOTS_BLOCKED" ? "robots_blocked" : "failed",
+          verifiedUrlCount: 0,
+        });
         return;
       }
       if (sendCustomerFacingAiError(res, err)) return;
@@ -428,6 +433,7 @@ router.get("/projects/:id/seo/sitemap", async (req, res): Promise<void> => {
   res.json({
     xml: row.xml,
     pageCount: row.pageCount,
+    crawlStatus: row.crawlStatus,
     siteUrl,
     sitemapUrl: `https://${canonicalHost}/api/sitemap/${id}/sitemap.xml`,
     updatedAt: row.updatedAt,

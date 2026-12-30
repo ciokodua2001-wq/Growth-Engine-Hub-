@@ -937,6 +937,7 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
   });
 
   const [generatedSitemap, setGeneratedSitemap] = useState<any>(null);
+  const [sitemapBlockError, setSitemapBlockError] = useState<string | null>(null);
   // Prefer freshly generated data, fall back to stored
   const sitemapData = generatedSitemap ?? storedSitemap ?? null;
   // A site URL may point at a page (e.g. /de.html). The sitemap itself belongs
@@ -949,9 +950,11 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
     mutation: {
       onSuccess: (data: any) => {
         setGeneratedSitemap(data);
+        setSitemapBlockError(null);
         toast({ description: "Sitemap generated!" });
       },
       onError: (err) => {
+        setSitemapBlockError(/robots\.txt disallows/i.test(err?.message ?? "") ? err.message : null);
         toast({ variant: "destructive", description: err.message });
       }
     }
@@ -1010,10 +1013,26 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
             <h2 className="text-xl font-bold text-white flex items-center gap-2"><Globe className="w-5 h-5 text-[#00E676]" /> XML Sitemap Generator</h2>
             <p className="text-white/50 text-sm mt-1">Crawls your live website and includes only accessible, indexable, canonical pages.</p>
           </div>
-          <button onClick={() => generateSitemapMutation.mutate({ id: projectId })} disabled={generateSitemapMutation.isPending} className="px-4 py-2 bg-[#00E676]/10 border border-[#00E676]/20 text-[#00E676] font-bold rounded-xl hover:bg-[#00E676]/20 transition-colors text-sm flex items-center gap-2">
+          <button onClick={() => { setSitemapBlockError(null); generateSitemapMutation.mutate({ id: projectId }); }} disabled={generateSitemapMutation.isPending} className="px-4 py-2 bg-[#00E676]/10 border border-[#00E676]/20 text-[#00E676] font-bold rounded-xl hover:bg-[#00E676]/20 transition-colors text-sm flex items-center gap-2">
             {generateSitemapMutation.isPending ? <RefreshCw className="w-4 h-4 animate-spin" /> : sitemapData ? "Regenerate Sitemap" : "Generate Sitemap.xml"}
           </button>
         </div>
+
+        {sitemapBlockError && (
+          <div className="mb-6 p-4 rounded-2xl border border-amber-400/35 bg-amber-400/10 text-amber-100 text-sm">
+            <p className="font-black uppercase tracking-wider text-xs text-amber-300 mb-1">Robots-blocked - no sitemap generated</p>
+            <p><strong>0 verified URLs.</strong> No URLs were invented or included. {sitemapBlockError}</p>
+          </div>
+        )}
+
+        {sitemapData && !generateSitemapMutation.isPending && (
+          <div className={`mb-6 p-4 rounded-2xl border text-sm ${sitemapData.crawlStatus === "partial" ? "border-amber-400/35 bg-amber-400/10 text-amber-100" : "border-[#00E676]/30 bg-[#00E676]/5 text-white/75"}`}>
+            <p className={`font-black uppercase tracking-wider text-xs mb-1 ${sitemapData.crawlStatus === "partial" ? "text-amber-300" : "text-[#00E676]"}`}>
+              {sitemapData.crawlStatus === "partial" ? "Partial sitemap - crawl limit reached" : "Complete crawl"}
+            </p>
+            <p><strong>{sitemapData.pageCount} verified URLs.</strong> {sitemapData.crawlStatus === "partial" ? "Only these verified URLs were included; this is not a complete inventory of your website." : "The crawl finished within the configured limits and includes only verified, indexable URLs."}</p>
+          </div>
+        )}
 
         {/* ── Hosted copy + recommended self-hosted instructions ── */}
         {(() => {
@@ -1079,7 +1098,7 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
           <div className="space-y-6">
             <div className="flex items-center gap-4 text-sm text-white/70 bg-white/5 p-4 rounded-xl border border-white/10 shadow-inner">
               <div className="flex items-center gap-2" title="This is the number of URLs written to your sitemap, not the number Google has indexed.">
-                <FileText className="w-4 h-4 text-[#00D4FF]" /> <strong className="text-white">{sitemapData.pageCount}</strong> URLs in sitemap <span className="text-white/35">(not Google-indexed pages)</span>
+                <FileText className="w-4 h-4 text-[#00D4FF]" /> <strong className="text-white">{sitemapData.pageCount}</strong> verified URLs in sitemap <span className="text-white/35">(not Google-indexed pages)</span>
               </div>
               <div className="w-1 h-1 rounded-full bg-white/20" />
               <div className="flex items-center gap-2"><Calendar className="w-4 h-4 text-[#14F195]" /> Generated {sitemapData.generatedAt ? new Date(sitemapData.generatedAt).toLocaleDateString() : "recently"}</div>
