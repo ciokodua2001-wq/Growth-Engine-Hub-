@@ -2,6 +2,7 @@ import { deductPlatformCredits } from "./platformCredits.js";
 import {
   appendOutputLanguage,
   resolveEffectiveOutputLanguage,
+  languageInfo,
   OutputLanguageProfileMissingError,
   OutputLanguageMismatchError,
 } from "./outputLanguage.js";
@@ -287,31 +288,32 @@ export async function runTextModel<T>(params: {
 
   try {
     let outcome = await runTextModelInner<T>(params, chain, transportParams);
-    // Validate meaningful human-readable output for supported non-English
-    // languages before it is accepted as successful. One bounded corrective
+    // Validate meaningful human-readable output for every supported language
+    // before it is accepted as successful - including English, because a project
+    // grounded in another language can otherwise keep returning that language
+    // after the customer switches back to English. One bounded corrective
     // regeneration is allowed; customer quota is consumed once by the route,
     // never per internal correction attempt.
-    if (effectiveOutputLanguage !== "en") {
-      const firstVerdict = validateJsonLanguage(outcome.data, effectiveOutputLanguage);
-      if (!firstVerdict.ok) {
-        console.warn(
-          `[output-language] ${params.label ?? "AI call"} returned ${firstVerdict.detected ?? "wrong language"} ` +
-            `instead of ${effectiveOutputLanguage}; issuing one corrective regeneration.`,
-        );
-        const correctiveSystem =
-          `${enrichedSystem}\n\n` +
-          `CRITICAL LANGUAGE CORRECTION: The previous response was written in ` +
-          `${firstVerdict.detected ?? "a different language"} instead of ${effectiveOutputLanguage}. ` +
-          `Regenerate the ENTIRE response in the required target language. Keep JSON keys, enum values, ` +
-          `identifiers, URLs, brand names and verified source facts unchanged, but localize every ` +
-          `customer-facing human-readable string. Do not explain this correction.`;
-        const retried = await runTextModelInner<T>(params, chain, { ...transportParams, system: correctiveSystem });
-        const secondVerdict = validateJsonLanguage(retried.data, effectiveOutputLanguage);
-        if (!secondVerdict.ok) {
-          throw new OutputLanguageMismatchError(effectiveOutputLanguage, secondVerdict.detected);
-        }
-        outcome = retried;
+    const firstVerdict = validateJsonLanguage(outcome.data, effectiveOutputLanguage);
+    if (!firstVerdict.ok) {
+      console.warn(
+        `[output-language] ${params.label ?? "AI call"} returned ${firstVerdict.detected ?? "wrong language"} ` +
+          `instead of ${effectiveOutputLanguage}; issuing one corrective regeneration.`,
+      );
+      const correctiveSystem =
+        `${enrichedSystem}\n\n` +
+        `CRITICAL LANGUAGE CORRECTION: The previous response was written in ` +
+        `${firstVerdict.detected ?? "a different language"} instead of ${effectiveOutputLanguage}. ` +
+        `Regenerate the ENTIRE response in ${languageInfo(effectiveOutputLanguage).name} (${effectiveOutputLanguage}); ` +
+        `every customer-facing human-readable string must be written in ${languageInfo(effectiveOutputLanguage).name}. ` +
+        `Keep JSON keys, enum values, identifiers, URLs, brand names and verified source facts unchanged, but ` +
+        `localize every customer-facing human-readable string. Do not explain this correction.`;
+      const retried = await runTextModelInner<T>(params, chain, { ...transportParams, system: correctiveSystem });
+      const secondVerdict = validateJsonLanguage(retried.data, effectiveOutputLanguage);
+      if (!secondVerdict.ok) {
+        throw new OutputLanguageMismatchError(effectiveOutputLanguage, secondVerdict.detected);
       }
+      outcome = retried;
     }
     if (isTrial && userId) {
       try {

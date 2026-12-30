@@ -178,6 +178,85 @@ describe("Central provider-bound language instruction (runTextModel)", () => {
     expect(call).not.toContain("OUTPUT LANGUAGE (NON-NEGOTIABLE)");
   });
 
+  const spanishPayload = {
+    text: JSON.stringify({
+      posts: [{
+        caption:
+          "Impulsamos el desarrollo regional de México. En PEMEX, la distribución de combustible no es solo logística; " +
+          "es la garantía de que las familias, los agricultores y los comercios de todo el país cuenten con la energía necesaria.",
+      }],
+    }),
+    truncatedAtTokenLimit: false,
+    provider: "gemini",
+    model: "fixture",
+    inputTokens: 1,
+    outputTokens: 1,
+    latencyMs: 1,
+  };
+  const englishPayload = {
+    text: JSON.stringify({
+      posts: [{
+        caption:
+          "We power Mexico's regional development. At PEMEX, fuel distribution is more than logistics; " +
+          "it is the guarantee that families, farmers and businesses across the country have the energy they need.",
+      }],
+    }),
+    truncatedAtTokenLimit: false,
+    provider: "gemini",
+    model: "fixture",
+    inputTokens: 1,
+    outputTokens: 1,
+    latencyMs: 1,
+  };
+
+  it("correctively regenerates English output when the model echoes Spanish from the project grounding", async () => {
+    const mx = await fixture({ outputLanguage: "es-MX" });
+    transport.mockClear();
+    transport.mockResolvedValueOnce(spanishPayload).mockResolvedValueOnce(englishPayload);
+    const outcome = await new Promise<{ data: { posts: Array<{ caption: string }> } }>((resolve, reject) => {
+      runWithGenerationContext({ userId: mx.userId, plan: "get-going", purpose: "customer", projectId: mx.projectId }, () => {
+        runTextModel<{ posts: Array<{ caption: string }> }>({
+          tier: "standard" as never,
+          geminiModel: "gemini-2.5-flash",
+          geminiCostPerInputToken: 0.000001,
+          geminiCostPerOutputToken: 0.000001,
+          system: "You are a marketing assistant. Respond with JSON.",
+          prompt: "Describe the business.",
+          thinkingLevel: "minimal",
+          label: "social-posts",
+          locale: "en",
+        }).then(resolve).catch(reject);
+      });
+    });
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(transport.mock.calls[0])).not.toContain("OUTPUT LANGUAGE (NON-NEGOTIABLE)");
+    expect(JSON.stringify(transport.mock.calls[1])).toContain("English (en)");
+    expect(outcome.data.posts[0]!.caption).toContain("We power Mexico");
+    expect(await resolveProjectOutputLanguage(mx.projectId)).toBe("es-MX");
+  });
+
+  it("rejects English output when the single corrective retry still returns Spanish", async () => {
+    const mx = await fixture({ outputLanguage: "es-MX" });
+    transport.mockClear();
+    transport.mockResolvedValue(spanishPayload);
+    await expect(new Promise<void>((resolve, reject) => {
+      runWithGenerationContext({ userId: mx.userId, plan: "get-going", purpose: "customer", projectId: mx.projectId }, () => {
+        runTextModel<{ posts: Array<{ caption: string }> }>({
+          tier: "standard" as never,
+          geminiModel: "gemini-2.5-flash",
+          geminiCostPerInputToken: 0.000001,
+          geminiCostPerOutputToken: 0.000001,
+          system: "You are a marketing assistant. Respond with JSON.",
+          prompt: "Describe the business.",
+          thinkingLevel: "minimal",
+          label: "social-posts",
+          locale: "en",
+        }).then(() => resolve()).catch(reject);
+      });
+    })).rejects.toThrow();
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
   it("resolves the persistent language for Trial accounts as well as paid accounts", async () => {
     const trial = await fixture({ plan: "trial", outputLanguage: "fr-FR" });
     const { resolveEffectiveOutputLanguage } = await import("../lib/outputLanguage.js");
