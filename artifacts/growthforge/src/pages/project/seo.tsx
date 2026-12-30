@@ -939,6 +939,11 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
   const [generatedSitemap, setGeneratedSitemap] = useState<any>(null);
   // Prefer freshly generated data, fall back to stored
   const sitemapData = generatedSitemap ?? storedSitemap ?? null;
+  // A site URL may point at a page (e.g. /de.html). The sitemap itself belongs
+  // at the domain root, so build instructions from the origin, not the page URL.
+  let siteOrigin: string | null = null;
+  try { siteOrigin = sitemapData?.siteUrl ? new URL(sitemapData.siteUrl).origin : null; } catch { siteOrigin = null; }
+  const ownSitemapUrl = siteOrigin ? `${siteOrigin}/sitemap.xml` : "https://your-domain.com/sitemap.xml";
 
   const generateSitemapMutation = useGenerateSeoSitemap({
     mutation: {
@@ -1013,7 +1018,6 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
         {/* ── Hosted copy + recommended self-hosted instructions ── */}
         {(() => {
           const sitemapUrl = sitemapData?.sitemapUrl ?? `${window.location.origin}/api/sitemap/${projectId}/sitemap.xml`;
-          const ownSitemapUrl = sitemapData?.siteUrl ? `${sitemapData.siteUrl}/sitemap.xml` : "https://your-domain.com/sitemap.xml";
           const downloadXml = () => {
             if (!sitemapData?.xml) return;
             const blob = new Blob([sitemapData.xml], { type: "application/xml;charset=utf-8" });
@@ -1103,16 +1107,16 @@ function SeoSchemaSitemapTab({ projectId, plan }: { projectId: number; plan: str
                   <p className="text-[#00E676] font-bold text-sm mb-1.5 flex items-center gap-2"><SearchCheck className="w-4 h-4" /> Google Search Console</p>
                   <ol className="text-white/70 text-sm space-y-1 list-decimal list-inside">
                     <li>Download the XML and upload it to your site root as <code className="text-[#00E676]">/sitemap.xml</code></li>
-                    <li>Confirm it opens at <code className="text-[#00E676] break-all">{sitemapData.siteUrl ? `${sitemapData.siteUrl}/sitemap.xml` : "your-domain.com/sitemap.xml"}</code></li>
+                    <li>Confirm it opens at <code className="text-[#00E676] break-all">{ownSitemapUrl}</code></li>
                     <li>Open <strong className="text-white">Google Search Console</strong> for your domain → <strong className="text-white">Sitemaps</strong>, enter <code className="text-[#00E676]">sitemap.xml</code> and click <strong className="text-white">Submit</strong></li>
-                    <li>Or add <code className="text-[#00E676] break-all">Sitemap: {sitemapData.siteUrl ? `${sitemapData.siteUrl}/sitemap.xml` : "https://your-domain.com/sitemap.xml"}</code> to your robots.txt</li>
+                    <li>Or add <code className="text-[#00E676] break-all">Sitemap: {ownSitemapUrl}</code> to your robots.txt</li>
                   </ol>
                 </div>
                 <div className="p-4 rounded-xl bg-black/40 border-l-4 border-l-[#00D4FF]">
                   <p className="text-[#00D4FF] font-bold text-sm mb-1.5 flex items-center gap-2"><Globe className="w-4 h-4" /> Bing Webmaster Tools</p>
                   <ol className="text-white/70 text-sm space-y-1 list-decimal list-inside">
                     <li>Open <strong className="text-white">Bing Webmaster Tools</strong> for your domain → <strong className="text-white">Sitemaps</strong> → Submit sitemap</li>
-                    <li>Submit your self-hosted URL: <code className="text-[#00D4FF] break-all">{sitemapData.siteUrl ? `${sitemapData.siteUrl}/sitemap.xml` : "your-domain.com/sitemap.xml"}</code></li>
+                    <li>Submit your self-hosted URL: <code className="text-[#00D4FF] break-all">{ownSitemapUrl}</code></li>
                   </ol>
                 </div>
                 <p className="text-white/40 text-xs px-1">Sitemap URL counts are not confirmed Google-indexed page counts. Indexing status must be checked in Search Console.</p>

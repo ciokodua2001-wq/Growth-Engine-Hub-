@@ -22,6 +22,17 @@ const router: IRouter = Router();
 
 router.param("id", requireProjectOwnershipParam());
 
+/** Sitemaps are published at the domain root, even when the project URL is a page. */
+function siteOriginOf(url: string | null | undefined): string | null {
+  const raw = (url ?? "").trim();
+  if (!raw) return null;
+  try {
+    return new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).origin;
+  } catch {
+    return null;
+  }
+}
+
 /* ─────────────────────────────────────────────────────────────────────────
    SEO Blog Posts
 ───────────────────────────────────────────────────────────────────────── */
@@ -380,7 +391,7 @@ router.post(
         xml,
         pages: crawl.pages,
         pageCount: crawl.pages.length,
-        siteUrl: crawl.siteUrl,
+        siteUrl: siteOriginOf(crawl.siteUrl),
         stats: crawl.stats,
         sitemapUrl,
       });
@@ -412,9 +423,7 @@ router.get("/projects/:id/seo/sitemap", async (req, res): Promise<void> => {
     .from(projectsTable)
     .where(eq(projectsTable.id, id));
   const rawSite = (project?.websiteUrl ?? "").trim().replace(/\/$/, "");
-  const siteUrl = rawSite
-    ? (/^https?:\/\//i.test(rawSite) ? rawSite : `https://${rawSite}`)
-    : null;
+  const siteUrl = siteOriginOf(rawSite);
   const canonicalHost = process.env["CANONICAL_HOST"] ?? "usegrowthforge.com";
   res.json({
     xml: row.xml,
