@@ -152,6 +152,7 @@ export default function ProjectAds() {
       )}
 
       <GenerateModal
+        projectId={projectId}
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         title={`Generate ${selectedPlatform} Ad Creatives`}

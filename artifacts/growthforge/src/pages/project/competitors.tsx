@@ -232,6 +232,8 @@ export default function ProjectCompetitors() {
       )}
 
       <GenerateModal
+        projectId={projectId}
+        detectedLocale={((project as { outputLanguage?: string | null } | undefined)?.outputLanguage ?? project?.detectedLocale) ?? undefined}
         isOpen={discoverModalOpen}
         onClose={() => setDiscoverModalOpen(false)}
         title="Discover Competitors"
@@ -245,6 +247,8 @@ export default function ProjectCompetitors() {
       />
 
       <GenerateModal
+        projectId={projectId}
+        detectedLocale={((project as { outputLanguage?: string | null } | undefined)?.outputLanguage ?? project?.detectedLocale) ?? undefined}
         isOpen={reportModalOpen}
         onClose={() => setReportModalOpen(false)}
         title="Generate Intelligence Report"

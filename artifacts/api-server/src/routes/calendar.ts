@@ -3,6 +3,7 @@ import { eq, desc, asc } from "drizzle-orm";
 import { db, calendarActivitiesTable } from "@workspace/db";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { generateJsonFast } from "../lib/aiJson.js";
+import { sendCustomerFacingAiError } from "../lib/aiCustomerError.js";
 import { meetsMinPlan } from "../lib/planLimits.js";
 import { getGroundingContext, renderGroundingBlock } from "../lib/projectContext.js";
 
@@ -199,6 +200,12 @@ router.post("/projects/:id/calendar/plan", requireActiveSubscription, async (req
     plan = await generateJsonFast<{
       activities: Array<{ title: string; type: string; dayOffset: number; description?: string }>;
     }>({
+      projectId,
+      locale:
+        typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+          ? (req.body as { targetLocale: string }).targetLocale
+          : undefined,
+      label: "content-calendar",
       system:
         "You are a senior marketing planner inside GrowthForge. Produce a realistic, varied content plan " +
         "grounded in the business context. Return ONLY JSON.",
@@ -211,6 +218,7 @@ router.post("/projects/:id/calendar/plan", requireActiveSubscription, async (req
     });
   } catch (err) {
     req.log.error({ err }, "Calendar plan generation failed");
+    if (sendCustomerFacingAiError(res, err)) return;
     res.status(502).json({ error: "Plan generation failed" });
     return;
   }

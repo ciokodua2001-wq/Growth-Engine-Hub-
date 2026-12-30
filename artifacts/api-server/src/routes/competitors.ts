@@ -11,6 +11,7 @@ import {
   GenerateCompetitorReportParams,
 } from "@workspace/api-zod";
 import { generateJson } from "../lib/aiJson.js";
+import { sendCustomerFacingAiError, isCustomerFacingAiError } from "../lib/aiCustomerError.js";
 import { consumeQuota } from "../lib/planLimits.js";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { resolveReportBranding } from "../lib/reportBranding.js";
@@ -121,12 +122,18 @@ router.post("/projects/:id/competitors", requireActiveSubscription, async (req, 
     });
     const response = await generateJson<{ competitors: CompetitorResult[] }>({
       label: "competitors",
+      projectId,
+      locale:
+        typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+          ? (req.body as { targetLocale: string }).targetLocale
+          : undefined,
       system,
       prompt,
     });
     rawCompetitors = Array.isArray(response?.competitors) ? response.competitors.slice(0, 5) : [];
   } catch (err) {
     req.log.error({ err }, "Competitor discovery failed");
+    if (sendCustomerFacingAiError(res, err)) return;
     res.status(502).json({ error: "Failed to discover competitors" });
     return;
   }
@@ -169,7 +176,7 @@ router.post("/projects/:id/competitors", requireActiveSubscription, async (req, 
       evidenceSummary: (v.summary ?? c.evidenceNotes ?? null)?.slice(0, 500) ?? null,
       evidenceStatus: v.status as EvidenceStatus,
       confidence,
-      scoreBasis: anyScore ? COMPETITOR_SCORE_BASIS : "Insufficient verified evidence — scores not assessed",
+      scoreBasis: anyScore ? COMPETITOR_SCORE_BASIS : "Insufficient verified evidence - scores not assessed",
       hookStrength: hookScore,
       conversionPotential: conversionScore,
       differentiationScore: diffScore,
@@ -248,6 +255,12 @@ async function generateReportInsights(
 
   try {
     return await generateJson<CompetitorReportInsights>({
+      projectId,
+      locale:
+        typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+          ? (req.body as { targetLocale: string }).targetLocale
+          : undefined,
+      label: "competitor-report",
       system:
         "You are a competitive intelligence strategist. Synthesize the competitor data into concrete, " +
         "specific insights for this exact business. Respond with ONLY a single JSON object, no prose.",
@@ -272,6 +285,7 @@ Return JSON:
     });
   } catch (err) {
     req.log.error({ err }, "Competitor report synthesis failed");
+    if (isCustomerFacingAiError(err)) throw err;
     return null;
   }
 }
@@ -370,7 +384,7 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
         const hooks = report.winningHooks.split("|").map(h => h.trim()).filter(Boolean);
         hooks.forEach(hook => {
           if (y + 12 > doc.page.height - 55) { doc.addPage(); y = 55; }
-          doc.font("Helvetica").fontSize(9).fillColor(palette.text).text(`• ${hook}`, 68, y, { width: PDF_W - 8 });
+          doc.font("Helvetica").fontSize(9).fillColor(palette.text).text(`* ${hook}`, 68, y, { width: PDF_W - 8 });
           y = doc.y + 4;
         });
         y += 8;
@@ -386,7 +400,7 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
       field("Market served", c.market ?? "unknown");
       if (c.relevanceExplanation) field("Competitive relevance", c.relevanceExplanation);
       if (c.evidenceSummary) field("Evidence (retrieved from competitor site)", c.evidenceSummary);
-      field("Evidence status", `${c.evidenceStatus ?? "unverified"}${c.confidence ? ` — confidence: ${c.confidence}` : ""}`);
+      field("Evidence status", `${c.evidenceStatus ?? "unverified"}${c.confidence ? ` - confidence: ${c.confidence}` : ""}`);
 
       const scores: [string, number | null][] = [
         ["Hook Strength", c.hookStrength],
@@ -446,7 +460,13 @@ router.post("/projects/:id/competitor-report", requireActiveSubscription, async 
     return;
   }
 
-  const insights = await generateReportInsights(projectId, competitors, req);
+  let insights: CompetitorReportInsights | null;
+  try {
+    insights = await generateReportInsights(projectId, competitors, req);
+  } catch (err) {
+    if (sendCustomerFacingAiError(res, err)) return;
+    throw err;
+  }
 
   const [existing] = await db.select().from(competitorReportTable).where(eq(competitorReportTable.projectId, projectId));
   let report: typeof competitorReportTable.$inferSelect;

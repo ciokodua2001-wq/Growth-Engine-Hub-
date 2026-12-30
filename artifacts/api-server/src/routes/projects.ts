@@ -225,7 +225,7 @@ router.patch("/projects/:id/output-language", async (req, res): Promise<void> =>
   }
   const [project] = await db
     .update(projectsTable)
-    .set({ outputLanguage: normalized === "en" ? null : normalized })
+    .set({ outputLanguage: normalized })
     .where(and(eq(projectsTable.id, projectId), eq(projectsTable.ownerId, req.project!.ownerId!)))
     .returning();
   if (!project) { res.status(404).json({ error: "Project not found" }); return; }

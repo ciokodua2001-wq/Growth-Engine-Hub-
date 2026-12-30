@@ -373,6 +373,7 @@ export default function ProjectContent() {
       )}
 
       <GenerateModal
+        projectId={projectId}
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         title={`Generate ${selectedType.replace(/-/g, " ").replace(/\b\w/g, c => c.toUpperCase())}`}

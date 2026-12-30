@@ -1324,6 +1324,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
       )}
 
       <GenerateModal
+        projectId={projectId}
         isOpen={genOpen}
         onClose={() => setGenOpen(false)}
         title="Generate Social Posts"

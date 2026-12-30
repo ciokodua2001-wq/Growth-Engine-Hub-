@@ -9,6 +9,8 @@ import { hashRequestContent } from "../lib/operationKey.js";
 import { reserveCampaignQuota, heartbeatCampaignReservation, releaseCampaignReservation } from "../lib/campaignReservation.js";
 import { runWithGenerationContext } from "../lib/generationContext.js";
 import { generateAdCreatives, generateSocialPosts, generateEmailCampaign, generateContentPieces, type SocialPostResult, type EmailResult, type ContentPieceResult } from "../lib/contentGenerators.js";
+import { sendCustomerFacingAiError } from "../lib/aiCustomerError.js";
+import { detectOutputLanguageFromText } from "../lib/languageValidation.js";
 import {
   ListContentParams,
   GenerateContentParams,
@@ -106,9 +108,10 @@ router.post("/projects/:id/content", requireActiveSubscription, async (req, res)
     req.log.error({ failure: err instanceof Error ? err.message.split(":")[0] : "Unknown failure", projectId, type },
       "Content Engine: AI generation failed");
     await releaseQuota(projectId, "long_form_content", count);
+    if (sendCustomerFacingAiError(res, err)) return;
     res.status(502).json({ error: type === "whitepaper"
-      ? "We couldn’t generate or save a complete whitepaper. Try again with a narrower topic or shorter instructions."
-      : "We couldn’t generate or save the requested drafts. Please try again." });
+      ? "We couldn't generate or save a complete whitepaper. Try again with a narrower topic or shorter instructions."
+      : "We couldn't generate or save the requested drafts. Please try again." });
     return;
   }
 
@@ -206,10 +209,16 @@ router.post("/projects/:id/content/:contentId/regenerate", requireActiveSubscrip
 
   let pieces: ContentPieceResult[];
   try {
-    pieces = await generateContentPieces(ctx, { type: existing.type, count: 1, prompt, locale: undefined });
+    // Regenerating an existing item preserves its own language even if the
+    // project's default language changed since it was first created.
+    const existingLanguage = detectOutputLanguageFromText(
+      [existing.title, existing.body ?? "", existing.metaDescription ?? ""].join("\n"),
+    );
+    pieces = await generateContentPieces(ctx, { type: existing.type, count: 1, prompt, locale: existingLanguage ?? undefined });
   } catch (err) {
     await releaseQuota(projectId, "long_form_content", 1);
     req.log.error({ err, projectId, contentId }, "Content Engine: regenerate failed");
+    if (sendCustomerFacingAiError(res, err)) return;
     res.status(500).json({ error: "Regeneration failed. Please try again." });
     return;
   }
@@ -335,6 +344,7 @@ router.post("/projects/:id/social-posts", requireActiveSubscription, async (req,
       res.status(403).json({ error: err.message });
       return;
     }
+    if (sendCustomerFacingAiError(res, err)) return;
     req.log?.error?.({ err }, "Social post generation failed");
     res.status(502).json({ error: "Failed to generate social posts" });
     return;
@@ -457,6 +467,7 @@ router.post("/projects/:id/emails", requireActiveSubscription, async (req, res):
     emailResult = await generateEmailCampaign(ctx, { type, subjectHint: parsed.data.subject, prompt: parsed.data.prompt, locale: parsed.data.targetLocale ?? undefined });
   } catch (err) {
     req.log.error({ err }, "Email campaign generation failed");
+    if (sendCustomerFacingAiError(res, err)) return;
     res.status(502).json({ error: "Failed to generate email campaign" });
     return;
   }
@@ -1335,7 +1346,7 @@ router.post("/projects/:id/ads", requireActiveSubscription, async (req, res): Pr
   if (!/^[\w -]{1,40}$/.test(platform) || !Number.isInteger(count) || count < 1 || count > 6 ||
       (prompt?.length ?? 0) > 4000 || (locale?.length ?? 0) > 35 ||
       (clientKey && !/^[a-zA-Z0-9_-]{1,100}$/.test(clientKey))) {
-    res.status(400).json({ error: "Provide a valid platform and request 1–6 ad drafts." });
+    res.status(400).json({ error: "Provide a valid platform and request 1-6 ad drafts." });
     return;
   }
   const subscription = await resolveSubscription(projectId);
@@ -1408,6 +1419,7 @@ router.post("/projects/:id/ads", requireActiveSubscription, async (req, res): Pr
       req.log.error({ err: releaseError, operationKey }, "Ad quota release deferred to reservation recovery");
       return false;
     });
+    if (sendCustomerFacingAiError(res, err)) return;
     res.status(502).json({ code: released ? "AD_RESERVATION_RELEASED" : "AD_RESULT_UNCONFIRMED",
       error: "Ads could not be confirmed. Retry with the same details to check the result." });
     return;

@@ -6,13 +6,14 @@ import { requireUserId, requireProjectOwnershipParam } from "../lib/authz.js";
 import { getSceneManager, checkSceneManagerRequirements, COMMERCIAL_SCENE_STRUCTURE } from "../lib/sceneManager.js";
 import { getRenderQueue } from "../lib/renderQueue.js";
 import { getVideoProviderCapabilities } from "../lib/videoProviderConfig.js";
+import { sendCustomerFacingAiError } from "../lib/aiCustomerError.js";
 import pino from "pino";
 
 const router = Router();
 const logger = pino({ name: "scenes.route" });
 
 // ── GET /video-provider-capabilities ──────────────────────────────────────────
-// Not project-scoped (registered before the :id param hook below) — lets the
+// Not project-scoped (registered before the :id param hook below) - lets the
 // format picker know which aspect ratios the currently active render provider
 // actually supports, without ever exposing which provider that is.
 router.get("/video-provider-capabilities", (req, res) => {
@@ -28,11 +29,11 @@ router.param("id", requireProjectOwnershipParam());
 // stores them in the DB, and starts independent background rendering for each.
 //
 // Idempotency:
-//   • If a decomposition is already in flight for this video (same server process),
+//   * If a decomposition is already in flight for this video (same server process),
 //     returns 409 so the client knows to poll the existing scene list instead.
-//   • If all 6 scenes exist with the same blueprint fingerprint and none failed,
+//   * If all 6 scenes exist with the same blueprint fingerprint and none failed,
 //     SceneManager returns cached scenes without calling Claude.
-//   • If scenes are already submitted/processing, returns 409 with current progress
+//   * If scenes are already submitted/processing, returns 409 with current progress
 //     so clients know not to re-trigger.
 router.post("/projects/:id/videos/:videoId/scenes/generate", async (req, res) => {
   const userId = requireUserId(req, res);
@@ -47,12 +48,12 @@ router.post("/projects/:id/videos/:videoId/scenes/generate", async (req, res) =>
   }
 
   // Check at least one video render provider (Wan or Kling) is configured.
-  // Never surface the specific missing env vars / vendor names to the client —
+  // Never surface the specific missing env vars / vendor names to the client -
   // that's internal infrastructure detail. Full detail goes to the server log
   // only, for the operator to act on.
   const { ready, missing } = checkSceneManagerRequirements();
   if (!ready) {
-    logger.error({ missing }, "[scenes] Video generation unavailable — missing configuration");
+    logger.error({ missing }, "[scenes] Video generation unavailable - missing configuration");
     res.status(503).json({
       error: "Video generation is temporarily unavailable",
       message: "Please try again later or contact support if this persists.",
@@ -85,7 +86,7 @@ router.post("/projects/:id/videos/:videoId/scenes/generate", async (req, res) =>
   // Prevents two simultaneous requests from both calling Claude and overwriting
   // each other's scene records.
   if (queue.isDecompositionInFlight(videoId)) {
-    logger.info({ projectId, videoId, userId }, "[scenes] Decomposition already in flight — returning 409");
+    logger.info({ projectId, videoId, userId }, "[scenes] Decomposition already in flight - returning 409");
 
     const existingScenes = await getSceneManager().getVideoScenes(videoId);
     const statusCounts = buildStatusCounts(existingScenes);
@@ -111,7 +112,7 @@ router.post("/projects/:id/videos/:videoId/scenes/generate", async (req, res) =>
   if (activeStatuses.length > 0) {
     logger.info(
       { projectId, videoId, activeCount: activeStatuses.length },
-      "[scenes] Active Kling scenes — refusing re-generation",
+      "[scenes] Active Kling scenes - refusing re-generation",
     );
     const statusCounts = buildStatusCounts(existingScenes);
     res.status(409).json({
@@ -152,12 +153,13 @@ router.post("/projects/:id/videos/:videoId/scenes/generate", async (req, res) =>
 
   let scenes;
   try {
-    // AI decomposition — synchronous (creates scene records, returns them).
+    // AI decomposition - synchronous (creates scene records, returns them).
     // Returns cached scenes if the blueprint hasn't changed.
     scenes = await manager.decomposeBlueprint(videoId, projectId);
   } catch (err) {
     // Full error (may reference internal AI providers) stays server-side only.
     logger.error({ err, videoId }, "[scenes] Blueprint decomposition failed");
+    if (sendCustomerFacingAiError(res, err)) return;
     res.status(500).json({
       error: "Failed to generate scenes",
       message: "Please try again in a moment. Contact support if this keeps happening.",
@@ -177,7 +179,7 @@ router.post("/projects/:id/videos/:videoId/scenes/generate", async (req, res) =>
   // The global render queue caps concurrent submissions across all users.
   manager.startSceneRendering(videoId);
 
-  logger.info({ videoId, sceneCount: scenes.length }, "[scenes] Scenes created — rendering started");
+  logger.info({ videoId, sceneCount: scenes.length }, "[scenes] Scenes created - rendering started");
 
   res.status(201).json({
     videoId,
@@ -333,7 +335,7 @@ function buildProgress(
 // ── Response formatter ────────────────────────────────────────────────────────
 //
 // IMPORTANT: this response is customer-facing. Never include internal
-// implementation details here — render provider name, vendor task/job IDs,
+// implementation details here - render provider name, vendor task/job IDs,
 // model identifiers, or raw provider error text all reveal which backend
 // vendors/APIs power the product. Keep those fields DB-only / admin-only
 // (see routes/renderAdmin.ts, which is behind requireAdmin) and sanitize the
@@ -341,7 +343,7 @@ function buildProgress(
 
 function sanitizeSceneError(errorMessage: string | null): string | null {
   if (!errorMessage) return null;
-  return "Scene generation failed. We're retrying automatically — please check back shortly.";
+  return "Scene generation failed. We're retrying automatically - please check back shortly.";
 }
 
 function formatScene(s: typeof klingSceneJobsTable.$inferSelect) {
@@ -367,7 +369,7 @@ function formatScene(s: typeof klingSceneJobsTable.$inferSelect) {
     // Result
     videoUrl: s.videoUrl,
     durationSec: s.durationSec,
-    // Error & retry (sanitized — no internal/vendor detail)
+    // Error & retry (sanitized - no internal/vendor detail)
     errorMessage: sanitizeSceneError(s.errorMessage),
     retryCount: s.retryCount,
     lastRetryAt: s.lastRetryAt,

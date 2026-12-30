@@ -13,6 +13,7 @@ import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/
 import { consumeQuota, meetsMinPlan } from "../lib/planLimits.js";
 import { getGroundingContext, renderGroundingBlock } from "../lib/projectContext.js";
 import { generateJson } from "../lib/aiJson.js";
+import { sendCustomerFacingAiError } from "../lib/aiCustomerError.js";
 
 const router: IRouter = Router();
 
@@ -86,6 +87,12 @@ Return ONLY valid JSON (no markdown, no code fences):
 
     try {
       const result = await generateJson<Record<string, unknown>>({
+        projectId: id,
+        locale:
+          typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+            ? (req.body as { targetLocale: string }).targetLocale
+            : undefined,
+        label: "seo-blog-post",
         system: "You are an elite SEO content strategist and writer. Return only valid JSON with no markdown or code fences.",
         prompt,
         maxTokens: 3000,
@@ -108,6 +115,7 @@ Return ONLY valid JSON (no markdown, no code fences):
       res.json(saved);
     } catch (err) {
       req.log.error({ err }, "SEO blog post generation failed");
+      if (sendCustomerFacingAiError(res, err)) return;
       res.status(500).json({ error: "Failed to generate blog post. Please try again." });
     }
   },
@@ -191,6 +199,12 @@ Return ONLY valid JSON (no markdown, no code fences):
 
     try {
       const result = await generateJson<{ pages: unknown[] }>({
+        projectId: id,
+        locale:
+          typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+            ? (req.body as { targetLocale: string }).targetLocale
+            : undefined,
+        label: "seo-meta-tags",
         system: "You are an expert on-page SEO strategist. Return only valid JSON. Meta tags must be specific to the actual business, not generic.",
         prompt,
         maxTokens: 2500,
@@ -208,6 +222,7 @@ Return ONLY valid JSON (no markdown, no code fences):
       res.json(saved);
     } catch (err) {
       req.log.error({ err }, "Meta tags generation failed");
+      if (sendCustomerFacingAiError(res, err)) return;
       res.status(500).json({ error: "Failed to generate meta tags. Please try again." });
     }
   },
@@ -273,6 +288,12 @@ Return ONLY valid JSON (no markdown, no code fences):
 
     try {
       const result = await generateJson<{ schemas: unknown[] }>({
+        projectId: id,
+        locale:
+          typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+            ? (req.body as { targetLocale: string }).targetLocale
+            : undefined,
+        label: "seo-schema",
         system: "You are a technical SEO expert. Return only valid JSON. Every JSON-LD block must be valid and production-ready with real business values.",
         prompt,
         maxTokens: 3000,
@@ -290,6 +311,7 @@ Return ONLY valid JSON (no markdown, no code fences):
       res.json(saved);
     } catch (err) {
       req.log.error({ err }, "Schema markup generation failed");
+      if (sendCustomerFacingAiError(res, err)) return;
       res.status(500).json({ error: "Failed to generate schema markup. Please try again." });
     }
   },
@@ -360,6 +382,12 @@ Return ONLY valid JSON (no markdown, no code fences):
 
     try {
       const result = await generateJson<{ pages: unknown[]; submissionInstructions: unknown }>({
+        projectId: id,
+        locale:
+          typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+            ? (req.body as { targetLocale: string }).targetLocale
+            : undefined,
+        label: "seo-sitemap",
         system: "You are an SEO expert. Return only valid JSON. URLs must use the actual website URL provided.",
         prompt,
       });
@@ -398,6 +426,7 @@ Return ONLY valid JSON (no markdown, no code fences):
       });
     } catch (err) {
       req.log.error({ err }, "Sitemap generation failed");
+      if (sendCustomerFacingAiError(res, err)) return;
       res.status(500).json({ error: "Failed to generate sitemap. Please try again." });
     }
   },
@@ -534,6 +563,12 @@ Return ONLY valid JSON (no markdown, no code fences):
 
     try {
       const result = await generateJson<Record<string, any>>({
+        projectId: id,
+        locale:
+          typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+            ? (req.body as { targetLocale: string }).targetLocale
+            : undefined,
+        label: "seo-comparison-page",
         system: "You are an elite SEO copywriter. Return only valid JSON. Never use markdown or code fences.",
         prompt,
         maxTokens: 3000,
@@ -707,6 +742,7 @@ Return ONLY valid JSON (no markdown, no code fences):
       res.json({ slug, title, metaDescription: metaDesc, pageUrl: viewablePageUrl, id: saved.id });
     } catch (err) {
       req.log.error({ err }, "Comparison page generation failed");
+      if (sendCustomerFacingAiError(res, err)) return;
       res.status(500).json({ error: "Failed to generate comparison page. Please try again." });
     }
   },
@@ -821,6 +857,12 @@ Requirements:
 
     try {
       const result = await generateJson<Record<string, unknown>>({
+        projectId: id,
+        locale:
+          typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+            ? (req.body as { targetLocale: string }).targetLocale
+            : undefined,
+        label: "seo-watchdog",
         system: "You are a personal SEO coach. Return only valid JSON. Be specific, direct, and encouraging. Never give generic advice.",
         prompt,
       });
@@ -851,6 +893,7 @@ Requirements:
       res.json(saved);
     } catch (err) {
       req.log.error({ err }, "SEO watchdog generation failed");
+      if (sendCustomerFacingAiError(res, err)) return;
       res.status(500).json({ error: "Failed to generate SEO coaching plan. Please try again." });
     }
   },

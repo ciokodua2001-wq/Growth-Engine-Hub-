@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { ne, eq, desc, and, sql, inArray } from "drizzle-orm";
-import { resolveProjectOutputLanguage } from "../lib/outputLanguage.js";
+import { resolveProjectOutputLanguage, resolveEffectiveOutputLanguage, OutputLanguageMismatchError } from "../lib/outputLanguage.js";
 import { db } from "@workspace/db";
 import { campaignsTable, assetsTable, reportsTable, agentMessagesTable, activityTable, competitorsTable, socialPostsTable, emailCampaignsTable, adCreativesTable, videosTable, projectsTable, contentTable, connectedAdAccountsTable, adPlatformActionsTable, campaignReservationsTable } from "@workspace/db";
 import { consumeQuota, getQuotaRemaining, releaseQuota, meetsMinPlan, type PlanFeature } from "../lib/planLimits.js";
@@ -9,6 +9,7 @@ import { buildTrialOperationKey, hashRequestContent } from "../lib/operationKey.
 import { aggregateCampaignMetrics, hasVerifiedData, type CampaignMetricRow } from "../lib/campaignMetrics.js";
 import { TRIAL_MAX_VIDEO_BATCH } from "../lib/trialLimits.js";
 import { generateJson, generateJsonFast } from "../lib/aiJson.js";
+import { sendCustomerFacingAiError, isCustomerFacingAiError } from "../lib/aiCustomerError.js";
 import { getGroundingContext, renderGroundingBlock, type GroundingContext } from "../lib/projectContext.js";
 import {
   generateSocialPosts,
@@ -134,6 +135,12 @@ HARD RULES:
 
   try {
     const result = await generateJson<Record<string, unknown>>({
+      projectId,
+      locale:
+        typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+          ? (req.body as { targetLocale: string }).targetLocale
+          : undefined,
+      label: "campaign-strategy",
       system: "You are a senior growth marketing strategist. Return only valid JSON. Ground every recommendation in the provided business context and never invent statistics, forecasts, or guaranteed returns.",
       prompt,
     });
@@ -146,7 +153,8 @@ HARD RULES:
     };
     strategistCache.set(projectId, { data: payload, expiresAt: Date.now() + STRATEGIST_TTL_MS });
     res.json(payload);
-  } catch {
+  } catch (err) {
+    if (sendCustomerFacingAiError(res, err)) return;
     res.status(502).json({ error: "Could not generate a campaign strategy right now. Please try again." });
   }
 });
@@ -190,6 +198,12 @@ HARD RULES:
 
   try {
     const result = await generateJson<{ headline?: unknown; description?: unknown }>({
+      projectId,
+      locale:
+        typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+          ? (req.body as { targetLocale: string }).targetLocale
+          : undefined,
+      label: "campaign-ad-copy",
       system: "You write ad copy that fits exact character limits with complete phrases. Return only valid JSON.",
       prompt,
     });
@@ -197,7 +211,8 @@ HARD RULES:
     const description = fitToLimit(typeof result.description === "string" ? result.description : "", dMax);
     if (!headline) { res.status(502).json({ error: "Could not generate ad copy. Please try again." }); return; }
     res.json({ headline, description });
-  } catch {
+  } catch (err) {
+    if (sendCustomerFacingAiError(res, err)) return;
     res.status(502).json({ error: "Could not generate ad copy. Please try again." });
   }
 });
@@ -525,9 +540,9 @@ router.get("/projects/:id/reports/:reportId/pdf", async (req, res): Promise<void
         const trendLabel =
           kpi.trend === "up" ? "Up" :
           kpi.trend === "down" ? "Down" :
-          kpi.trend === "stable" ? "Stable" : "—";
-        const changeLabel = kpi.change == null ? "—" : `${kpi.change >= 0 ? "+" : ""}${kpi.change}%`;
-        const cols = [kpi.metric, kpi.value == null ? "—" : String(kpi.value), changeLabel, trendLabel];
+          kpi.trend === "stable" ? "Stable" : "-";
+        const changeLabel = kpi.change == null ? "-" : `${kpi.change >= 0 ? "+" : ""}${kpi.change}%`;
+        const cols = [kpi.metric, kpi.value == null ? "-" : String(kpi.value), changeLabel, trendLabel];
         const trendColor = kpi.trend === "up" ? branding.primary : kpi.trend === "down" ? "#ef4444" : palette.muted;
         cols.forEach((v, i) => {
           const color = i === 3 ? trendColor : palette.text;
@@ -573,12 +588,25 @@ router.post("/projects/:id/reports", requireActiveSubscription, async (req, res)
   const parsed = GenerateReportBody.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
 
+  let reportLanguage: Awaited<ReturnType<typeof resolveEffectiveOutputLanguage>>;
+  try {
+    reportLanguage = await resolveEffectiveOutputLanguage(
+      typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+        ? (req.body as { targetLocale: string }).targetLocale
+        : undefined,
+      params.data.id,
+    );
+  } catch (err) {
+    if (sendCustomerFacingAiError(res, err)) return;
+    throw err;
+  }
+
   const projectId = params.data.id;
   const type = parsed.data.type;
   const period = parsed.data.period ?? "monthly";
 
   // Establish whether meaningful, verified campaign data exists BEFORE consuming
-  // the report allowance — empty/failed reports must not burn a customer's quota.
+  // the report allowance - empty/failed reports must not burn a customer's quota.
   const campaigns = await db.select().from(campaignsTable).where(eq(campaignsTable.projectId, projectId));
 
   // Only verified (provider-synced) campaigns with real metrics count as data.
@@ -618,6 +646,12 @@ router.post("/projects/:id/reports", requireActiveSubscription, async (req, res)
   if (ctx) {
     try {
       const insights = await generateJson<{ summary: string; recommendations: string }>({
+        projectId,
+        locale:
+          typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+            ? (req.body as { targetLocale: string }).targetLocale
+            : undefined,
+        label: "campaign-performance-report",
         system:
           "You are a marketing performance analyst. Write a report summary and recommendations that are " +
           "specific to the business described AND to the verified metrics supplied - not generic platitudes. " +
@@ -638,8 +672,24 @@ Return JSON:
       summary = insights.summary;
       recommendations = insights.recommendations;
     } catch (err) {
-      req.log.error({ err }, "Report insight generation failed, using fallback copy");
+      req.log.error({ err }, "Report insight generation failed");
+      if (isCustomerFacingAiError(err)) {
+        await releaseQuota(projectId, "campaign_reports", 1);
+        if (sendCustomerFacingAiError(res, err)) return;
+      }
+      // An English fallback is never acceptable for a non-English report.
+      if (reportLanguage !== "en") {
+        await releaseQuota(projectId, "campaign_reports", 1);
+        sendCustomerFacingAiError(res, new OutputLanguageMismatchError(reportLanguage, "fallback-english"));
+        return;
+      }
     }
+  }
+
+  if (!ctx && reportLanguage !== "en") {
+    await releaseQuota(projectId, "campaign_reports", 1);
+    sendCustomerFacingAiError(res, new OutputLanguageMismatchError(reportLanguage, "missing-grounding"));
+    return;
   }
 
   const [report] = await db.insert(reportsTable).values({
@@ -683,6 +733,37 @@ interface AgentClassification {
   adParams?: { platform: string; count: number };
 }
 
+const AGENT_FALLBACKS: Record<string, { trouble: string; issue: string; needAnalysis: string }> = {
+  en: {
+    trouble: "I had trouble processing that - could you try rephrasing?",
+    issue: "I ran into an issue generating that just now - mind trying again in a moment?",
+    needAnalysis: "I'd love to build that, but I need to understand your business first. Run a business analysis and I'll be able to generate content grounded in your real products, audience, and positioning.",
+  },
+  "es-MX": {
+    trouble: "Tuve un problema al procesar eso. ¿Puedes intentar reformularlo?",
+    issue: "Tuve un problema al generar eso. ¿Podrías intentarlo de nuevo en un momento?",
+    needAnalysis: "Me encantaría crear eso, pero primero necesito entender tu negocio. Ejecuta el análisis de negocio y podré generar contenido basado en tus productos, audiencia y posicionamiento reales.",
+  },
+  "de-DE": {
+    trouble: "Beim Verarbeiten ist ein Problem aufgetreten. Könnten Sie es bitte anders formulieren?",
+    issue: "Beim Erstellen ist gerade ein Problem aufgetreten. Bitte versuchen Sie es gleich noch einmal.",
+    needAnalysis: "Das würde ich gern erstellen, aber zuerst muss ich Ihr Unternehmen verstehen. Führen Sie die Unternehmensanalyse aus, dann kann ich Inhalte auf Basis Ihrer echten Produkte, Zielgruppe und Positionierung erstellen.",
+  },
+  "fr-FR": {
+    trouble: "J'ai rencontré un problème en traitant votre demande. Pourriez-vous la reformuler ?",
+    issue: "Je n'ai pas pu générer cela pour le moment. Merci de réessayer dans un instant.",
+    needAnalysis: "J'aimerais beaucoup créer cela, mais je dois d'abord comprendre votre entreprise. Lancez l'analyse de votre entreprise et je pourrai générer du contenu fondé sur vos vrais produits, votre audience et votre positionnement.",
+  },
+  "pt-BR": {
+    trouble: "Tive um problema ao processar isso. Pode tentar reformular?",
+    issue: "Tive um problema ao gerar isso agora. Pode tentar novamente em instantes?",
+    needAnalysis: "Adoraria criar isso, mas primeiro preciso entender o seu negócio. Faça a análise do negócio e poderei gerar conteúdo com base nos seus produtos, público e posicionamento reais.",
+  },
+};
+function agentFallback(lang: string) {
+  return AGENT_FALLBACKS[lang] ?? AGENT_FALLBACKS.en;
+}
+
 async function classifyAgentIntent(
   userMessage: string,
   ctx: GroundingContext | null,
@@ -700,6 +781,12 @@ async function classifyAgentIntent(
 
   try {
     const result = await generateJsonFast<AgentClassification>({
+      projectId: ctx?.project.id ?? null,
+      locale:
+        typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+          ? (req.body as { targetLocale: string }).targetLocale
+          : undefined,
+      label: "forge-agent-chat",
       system:
         "You are Forge, the AI marketing assistant inside GrowthForge AI, a marketing OS that turns a business " +
         "website into a full AI marketing department. You chat naturally with the user AND can trigger content " +
@@ -737,9 +824,17 @@ Only include the params object relevant to the chosen intent; you may omit or nu
     return result;
   } catch (err) {
     req.log.error({ err }, "Agent intent classification failed");
+    if (isCustomerFacingAiError(err)) throw err;
+    const lang = await resolveEffectiveOutputLanguage(
+      typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+        ? (req.body as { targetLocale: string }).targetLocale
+        : undefined,
+      ctx?.project.id,
+    ).catch(() => "en" as const);
+    const fallback = agentFallback(lang);
     return {
       intent: "chat",
-      responseMessage: "I had trouble processing that - could you try rephrasing?",
+      responseMessage: fallback.trouble,
       quotaAmount: 1,
     };
   }
@@ -810,6 +905,18 @@ router.post("/projects/:id/agent/chat", requireActiveSubscription, async (req, r
 
   const projectId = params.data.id;
   const userMessage = parsed.data.message;
+  const rawAgentLanguage =
+    typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+      ? (req.body as { targetLocale: string }).targetLocale
+      : undefined;
+  let agentLanguage: Awaited<ReturnType<typeof resolveEffectiveOutputLanguage>>;
+  try {
+    agentLanguage = await resolveEffectiveOutputLanguage(rawAgentLanguage, projectId);
+  } catch (err) {
+    if (sendCustomerFacingAiError(res, err)) return;
+    throw err;
+  }
+  const agentFb = agentFallback(agentLanguage);
 
   const quota = await consumeQuota(projectId, "agent_messages", 1);
   if (!quota.allowed) {
@@ -831,10 +938,17 @@ router.post("/projects/:id/agent/chat", requireActiveSubscription, async (req, r
   let actionType: string | null = null;
   let actionResult: string | null = null;
 
-  const classification = await classifyAgentIntent(userMessage, ctx, history.reverse(), req);
+  let classification: AgentClassification;
+  try {
+    classification = await classifyAgentIntent(userMessage, ctx, history.reverse(), req);
+  } catch (err) {
+    req.log.error({ err }, "Agent intent classification failed");
+    if (sendCustomerFacingAiError(res, err)) return;
+    throw err;
+  }
 
   if (classification.intent !== "chat" && !ctx) {
-    responseContent = "I'd love to build that, but I need to understand your business first. Run a business analysis (paste your website URL in onboarding or project setup) and I'll be able to generate content grounded in your real products, audience, and positioning.";
+    responseContent = agentFb.needAnalysis;
   } else if (classification.intent === "chat") {
     responseContent = classification.responseMessage;
   } else {
@@ -862,7 +976,17 @@ router.post("/projects/:id/agent/chat", requireActiveSubscription, async (req, r
         } catch (err) {
           await releaseQuota(projectId, feature, actionUnits);
           req.log.error({ err }, "Agent action generation failed");
-          responseContent = "I ran into an issue generating that just now - mind trying again in a moment?";
+          if (isCustomerFacingAiError(err)) {
+            await releaseQuota(projectId, "agent_messages", 1).catch(() => {});
+            if (sendCustomerFacingAiError(res, err)) return;
+          }
+          const lang = await resolveEffectiveOutputLanguage(
+            typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+              ? (req.body as { targetLocale: string }).targetLocale
+              : undefined,
+            projectId,
+          ).catch(() => "en" as const);
+          responseContent = agentFallback(lang).issue;
         }
       }
     }
@@ -953,7 +1077,7 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
   }
 
   // Transactional multi-channel reservation: consume all selected channels in a
-  // single atomic, operation-idempotent transaction — a partial failure can never
+  // single atomic, operation-idempotent transaction - a partial failure can never
   // leave partially-consumed quota, and a retry never double-consumes.
   // Stable operation identifier: a client-supplied key is scoped to the
   // authenticated owner so the same logical retry is idempotent across requests.
@@ -1096,6 +1220,7 @@ router.post("/projects/:id/campaigns/build", requireActiveSubscription, async (r
   } catch (err) {
     await releaseCampaignReservation(operationKey).catch(() => {});
     req.log.error({ err, projectId }, "Campaign Builder: generation/persistence failed");
+    if (sendCustomerFacingAiError(res, err)) return;
     res.status(500).json({ error: "Campaign build failed. Your allowances were not consumed." });
     return;
   } finally {

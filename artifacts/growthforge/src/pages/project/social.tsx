@@ -1266,6 +1266,7 @@ function LegacyProjectSocial() {
       )}
 
       <GenerateModal
+        projectId={projectId}
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         title="Generate Social Posts"

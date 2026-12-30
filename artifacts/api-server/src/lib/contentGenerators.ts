@@ -35,6 +35,7 @@ proposition. Return JSON:
 }
 The imagePrompt must be different for each post and must concretely complement its caption rather than merely depict the industry. Do not request charts, text overlays, UI screenshots, or collages: create a polished single-frame photograph suitable for a social feed. The "posts" array must contain exactly ${requestedTotal} items (${opts.perPlatform} per platform).`,
     locale: opts.locale,
+    projectId: ctx.project.id,
   });
   const posts = Array.isArray(response?.posts) ? response.posts : [];
   if (posts.length === 0) throw new Error("Social generator returned no posts");
@@ -75,6 +76,7 @@ Write ${EMAIL_TYPE_BRIEFS[opts.type] ?? EMAIL_TYPE_BRIEFS.welcome} for this spec
   "body": "the full email body, using {{first_name}} as the greeting placeholder, with real paragraphs and a clear CTA"
 }`,
     locale: opts.locale,
+    projectId: ctx.project.id,
   });
 }
 
@@ -143,7 +145,7 @@ DIRECTING DISCIPLINES - CONCRETE, FILMABLE, EMOTIONALLY ENGAGING
 Fill every shot's fields with specific direction, never generic filler. Make the audience feel present: characters listen, think, move, and respond believably; build multiple emotionally meaningful exchanges, sustain tension, and give viewers a reason to want the next scene.
 - DIALOGUE: sustained exchanges, interruptions, sarcasm, subtext, emotional revelations, distinct voices, natural pacing, accurate speaker assignment, uninterrupted sentences. Assign each line to the correct named character in the script; never split or clip a line across shots without an explicit reaction beat.
 - ACTING: specify microexpressions, eye movement, blinking, breathing, hesitation, emotional transitions, believable reactions, active listening, and authentic restraint in facialExpression / performanceDirection.
-- EYE CONTACT: when a spokesperson or presenter speaks directly to the customer/viewer, they maintain natural, direct eye contact with the camera lens throughout the delivery — breaking away only briefly for a motivated beat (glancing at a product, prop, or another character). In dialogue between two on-screen characters, each looks at the other rather than the camera; never direct-to-camera unless the scene explicitly breaks the fourth wall.
+- EYE CONTACT: when a spokesperson or presenter speaks directly to the customer/viewer, they maintain natural, direct eye contact with the camera lens throughout the delivery - breaking away only briefly for a motivated beat (glancing at a product, prop, or another character). In dialogue between two on-screen characters, each looks at the other rather than the camera; never direct-to-camera unless the scene explicitly breaks the fourth wall.
 - PHYSICAL PERFORMANCE: purposeful walking, entrances, exits, running, turning, reaching, sitting, standing, handling objects, gestures, balance, weight, contact and recovery in subjectAction / bodyMovement / objectHandling.
 - RELATIONSHIPS: proximity, tension, affection, confrontation, humor, vulnerability, and changing tactics. Romantic or intimate interactions must be clearly consensual and mutually initiated.
 - AUDIENCE ENGAGEMENT: build anticipation, excitement, suspense, emotional stakes, discoveries, reversals, consequential choices, and a compelling ending; make each scene earn the next.
@@ -239,6 +241,7 @@ Return JSON with this exact structure:
 }`,
     maxTokens: 8192,
     locale: opts.locale,
+    projectId: ctx.project.id,
   });
   const v = response.videos[0];
   return { ...v, cinematicPlan: JSON.stringify(v.cinematicPlan) };
@@ -254,7 +257,7 @@ export async function generateVideoBlueprints(
     return Array.from({ length: opts.count }, (_, i) => ({
       title: `Acceptance blueprint ${i + 1}`,
       type: opts.type ?? "promo",
-      script: "Acceptance mocked blueprint script — no billable generation.",
+      script: "Acceptance mocked blueprint script - no billable generation.",
       storyboard: "Single shot: product close-up with brand reveal.",
       cinematicPlan: JSON.stringify({
         visualStyle: "clean studio look",
@@ -303,6 +306,7 @@ Write exactly ${opts.count} distinct ${opts.platform} ad creative(s) for this sp
 }
 The "ads" array must contain exactly ${opts.count} items.`,
     locale: opts.locale,
+    projectId: ctx.project.id,
   });
   if (!Array.isArray(response?.ads) || response.ads.length !== opts.count) {
     throw new Error("Ad generator returned an incomplete batch");
@@ -392,6 +396,7 @@ Return JSON:
 The "pieces" array must contain exactly ${cap} item(s).`,
     maxTokens: 8192,
     locale: opts.locale,
+    projectId: ctx.project.id,
   });
 
   if (!Array.isArray(response?.pieces) || response.pieces.length !== cap) {
@@ -414,6 +419,7 @@ The "pieces" array must contain exactly ${cap} item(s).`,
 export async function generateCompetitors(ctx: GroundingContext): Promise<CompetitorResult[]> {
   const response = await generateJson<{ competitors: CompetitorResult[] }>({
     label: "competitors",
+    projectId: ctx.project.id,
     system:
       "You are a competitive intelligence researcher. You identify REAL, currently-operating companies " +
       "(with real names and real website URLs you know to be accurate) that genuinely compete with the " +

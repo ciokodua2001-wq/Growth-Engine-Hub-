@@ -1,10 +1,10 @@
 /**
- * Narration routes — generate, retrieve, and clear Google Cloud TTS narration
+ * Narration routes - generate, retrieve, and clear Google Cloud TTS narration
  * for a commercial video.
  *
  * POST /projects/:id/videos/:videoId/narration/generate
  *   Body: { voiceStyle, script? }
- *   Synchronous — returns the narration URL immediately (~2-8 s).
+ *   Synchronous - returns the narration URL immediately (~2-8 s).
  *
  * GET  /projects/:id/videos/:videoId/narration
  *   Returns current narration metadata (URL, style, whether enabled).
@@ -29,6 +29,11 @@ import {
   VOICE_STYLES,
   type VoiceStyle,
 } from "../lib/googleNarrator.js";
+import {
+  narrationLocaleForLanguage,
+  resolveVideoOutputLanguage,
+  type NarrationLocale as OutputNarrationLocale,
+} from "../lib/outputLanguage.js";
 import pino from "pino";
 
 const router = Router();
@@ -37,7 +42,7 @@ const logger = pino({ name: "narration.route" });
 router.param("id", requireProjectOwnershipParam());
 
 // ── GET /projects/:id/videos/:videoId/narration/voices ────────────────────────
-// Voice catalogue — safe to call without triggering any generation.
+// Voice catalogue - safe to call without triggering any generation.
 router.get("/projects/:id/videos/:videoId/narration/voices", async (req, res) => {
   const userId = requireUserId(req, res);
   if (!userId) return;
@@ -86,13 +91,23 @@ router.post("/projects/:id/videos/:videoId/narration/generate", async (req, res)
   }
   const voiceStyle = rawStyle as VoiceStyle;
 
-  // Bilingual Canadian localization — defaults to English, pass "fr-CA" for French.
-  const rawLocale = String(body.locale ?? "en-CA");
-  if (rawLocale !== "en-CA" && rawLocale !== "fr-CA") {
-    res.status(400).json({ error: "Invalid locale", valid: ["en-CA", "fr-CA"], received: rawLocale });
-    return;
+  // Narration follows the video's language snapshot (otherwise the project's
+  // persistent language). Legacy en-CA / fr-CA overrides remain accepted.
+  const VALID_LOCALES: OutputNarrationLocale[] = ["en-CA", "fr-CA", "es-MX", "de-DE", "fr-FR", "pt-BR"];
+  let locale: OutputNarrationLocale;
+  if (typeof body.locale === "string" && body.locale.trim() !== "") {
+    if (!VALID_LOCALES.includes(body.locale as OutputNarrationLocale)) {
+      res.status(400).json({
+        error: "Invalid locale",
+        valid: VALID_LOCALES,
+        received: String(body.locale),
+      });
+      return;
+    }
+    locale = body.locale as OutputNarrationLocale;
+  } else {
+    locale = narrationLocaleForLanguage(await resolveVideoOutputLanguage(video));
   }
-  const locale = rawLocale as "en-CA" | "fr-CA";
 
   // Use caller-supplied script, video.voiceover, then video.script
   const rawScript =
@@ -121,7 +136,7 @@ router.post("/projects/:id/videos/:videoId/narration/generate", async (req, res)
     "[narration] Generating commercial narration",
   );
 
-  // ── Generate narration (synchronous — typically 2-8 s) ────────────────────
+  // ── Generate narration (synchronous - typically 2-8 s) ────────────────────
   let result;
   try {
     result = await generateNarration({ script: rawScript, voiceStyle, videoId, locale });
@@ -200,7 +215,7 @@ router.get("/projects/:id/videos/:videoId/narration", async (req, res) => {
 });
 
 // ── DELETE /projects/:id/videos/:videoId/narration ────────────────────────────
-// Clears narration — assembler will use music-only mode.
+// Clears narration - assembler will use music-only mode.
 router.delete("/projects/:id/videos/:videoId/narration", async (req, res) => {
   const userId = requireUserId(req, res);
   if (!userId) return;
@@ -227,7 +242,7 @@ router.delete("/projects/:id/videos/:videoId/narration", async (req, res) => {
     .set({ voiceoverUrl: null, narrationVoiceStyle: null })
     .where(eq(videosTable.id, videoId));
 
-  logger.info({ videoId }, "[narration] Narration cleared — assembler will use music-only");
+  logger.info({ videoId }, "[narration] Narration cleared - assembler will use music-only");
 
   res.json({
     videoId,

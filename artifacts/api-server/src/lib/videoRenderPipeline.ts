@@ -11,7 +11,11 @@ import { synthesizeSpeech, type NarrationLocale } from "@workspace/integrations-
 import { deductPlatformCredits } from "./platformCredits.js";
 import { deductVideoSeconds, refundReservedVideoSeconds, refundRefineVideoSeconds } from "./videoWallet.js";
 import { GrokCommercialRenderer, GROK_STORAGE_REFERENCE_PREFIX, assembleVideo, assembleSequentialClips } from "./grokRenderer.js";
-import { normalizeOutputLanguage, resolveProjectOutputLanguage } from "./outputLanguage.js";
+import {
+  resolveVideoOutputLanguage,
+  narrationLocaleForLanguage,
+} from "./outputLanguage.js";
+export { resolveVideoOutputLanguage } from "./outputLanguage.js";
 import { grokBillableSeconds, GROK_EDIT_MAX_SOURCE_SECONDS } from "./grokRequest.js";
 import { compositeLogoOnVideo } from "./ffmpegAssembler.js";
 import { KlingCommercialRenderer } from "./klingRenderer.js";
@@ -118,9 +122,7 @@ const SCREEN_SAFE_SUFFIX =
 // same "character" can narrate in either language.
 const VOICE_SPEAKER_MALE   = "Charon";
 const VOICE_SPEAKER_FEMALE = "Kore";
-const NARRATION_LOCALE: NarrationLocale = "en-CA";
-
-function resolveVoiceName(characterDescription?: string | null): string {
+function resolveVoiceName(locale: NarrationLocale, characterDescription?: string | null): string {
   const envOverride = process.env.GOOGLE_TTS_VOICE_NAME;
   if (envOverride) return envOverride;
 
@@ -134,7 +136,7 @@ function resolveVoiceName(characterDescription?: string | null): string {
   }
 
   const speaker = genderHint === "female" ? VOICE_SPEAKER_FEMALE : VOICE_SPEAKER_MALE;
-  return `${NARRATION_LOCALE}-Chirp3-HD-${speaker}`;
+  return `${locale}-Chirp3-HD-${speaker}`;
 }
 
 // ── Public types ──────────────────────────────────────────────────────────────
@@ -314,15 +316,6 @@ async function renderGrokCommercial(
   const videoUrl = `grok-object://${encodeURIComponent(bucket)}/${key.split("/").map(encodeURIComponent).join("/")}`;
   logger.info({ videoId: opts.videoId, clips: clips.length, durationSec: cursor }, "[grok] commercial spliced from per-shot clips");
   return { videoUrl, durationSec: cursor };
-}
-
-/**
- * Native-audio language for a render job: the snapshot captured when the video
- * was generated wins (async jobs survive preference changes and restarts),
- * otherwise the project's persistent output language is resolved now.
- */
-export async function resolveVideoOutputLanguage(video: { outputLanguage?: string | null; projectId: number }): Promise<string> {
-  return normalizeOutputLanguage(video.outputLanguage) ?? await resolveProjectOutputLanguage(video.projectId);
 }
 
 async function runGrokRender(videoId: number, resolution: RenderResolution, aspectRatio: AspectRatio): Promise<void> {
@@ -551,8 +544,10 @@ async function runKlingRender(videoId: number, resolution: RenderResolution, asp
     const dialogue = extractDialogue(video.cinematicPlan);
     if (dialogue) {
       try {
-        const voiceName = resolveVoiceName(planCharacterDescription(video.cinematicPlan));
-        const voiceoverUrl = await generateGoogleVoiceover(dialogue, voiceName);
+        const narrationLanguage = await resolveVideoOutputLanguage(video);
+        const narrationLocale = narrationLocaleForLanguage(narrationLanguage);
+        const voiceName = resolveVoiceName(narrationLocale, planCharacterDescription(video.cinematicPlan));
+        const voiceoverUrl = await generateGoogleVoiceover(dialogue, voiceName, narrationLocale);
         const voRes = await fetch(voiceoverUrl, { signal: AbortSignal.timeout(60_000) });
         if (voRes.ok) {
           const voiceoverBuffer = Buffer.from(await voRes.arrayBuffer());
@@ -669,11 +664,15 @@ async function runRenderPipeline(
 
 // ── Google Cloud TTS ──────────────────────────────────────────────────────────
 
-async function generateGoogleVoiceover(text: string, voiceName: string): Promise<string> {
+async function generateGoogleVoiceover(
+  text: string,
+  voiceName: string,
+  locale: NarrationLocale,
+): Promise<string> {
   const cappedText = text.length > 800 ? text.slice(0, 800) + "..." : text;
 
   const audioBuffer = await withRetry(() =>
-    synthesizeSpeech({ text: cappedText, voiceName, locale: NARRATION_LOCALE, format: "mp3" }),
+    synthesizeSpeech({ text: cappedText, voiceName, locale, format: "mp3" }),
   );
 
   return await uploadAudioToStorage(audioBuffer, "mp3");

@@ -5,11 +5,11 @@ import { isUpgradeError } from "@/lib/plan-access";
 import { TrialGate } from "@/components/ui/trial-gate";
 
 const LOCALE_OPTIONS = [
-  { value: "",      flag: "🌐", label: "English (default)" },
-  { value: "es-MX", flag: "🇲🇽", label: "Spanish — Mexico" },
-  { value: "de-DE", flag: "🇩🇪", label: "German — Germany" },
-  { value: "fr-FR", flag: "🇫🇷", label: "French — France" },
-  { value: "pt-BR", flag: "🇧🇷", label: "Portuguese — Brazil" },
+  { value: "en",    flag: "🌐", label: "English" },
+  { value: "es-MX", flag: "🇲🇽", label: "Spanish - Mexico" },
+  { value: "de-DE", flag: "🇩🇪", label: "German - Germany" },
+  { value: "fr-FR", flag: "🇫🇷", label: "French - France" },
+  { value: "pt-BR", flag: "🇧🇷", label: "Portuguese - Brazil" },
 ];
 
 interface GenerateModalProps {
@@ -45,10 +45,10 @@ type Phase = "form" | "loading" | "success" | "error" | "upgrade";
 const STEP_DURATION = 1100;
 
 const DEFAULT_PLACEHOLDER = `Examples:
-• Focus on SEO
-• Analyze competitors
-• Generate LinkedIn content
-• Create email campaign`;
+* Focus on SEO
+* Analyze competitors
+* Generate LinkedIn content
+* Create email campaign`;
 
 export default function GenerateModal({
   isOpen,
@@ -72,20 +72,21 @@ export default function GenerateModal({
   const [sampleScript, setSampleScript] = useState("");
   const [currentStep, setCurrentStep] = useState(0);
   const [errorMsg, setErrorMsg] = useState("");
+  const [saveAsDefault, setSaveAsDefault] = useState(true);
 
-  // Resolve the detectedLocale to a supported option value, or "" for English.
+  // Resolve the persisted/detected locale to a supported option value, or "en".
   // We check against LOCALE_OPTIONS so unsupported codes don't produce a
   // dangling <select> value that looks selected but renders nothing.
   const resolvedDetectedLocale =
     detectedLocale && LOCALE_OPTIONS.some(o => o.value === detectedLocale)
       ? detectedLocale
-      : "";
+      : "en";
 
   const [locale, setLocale] = useState(resolvedDetectedLocale);
   // Track whether the current locale value came from auto-detection so we can
   // show the badge. If the user manually changes it, the badge disappears.
   const [localeIsAutoDetected, setLocaleIsAutoDetected] = useState(
-    resolvedDetectedLocale !== "",
+    resolvedDetectedLocale !== "en" && Boolean(detectedLocale),
   );
 
   useEffect(() => {
@@ -94,7 +95,8 @@ export default function GenerateModal({
       setInstructions("");
       setSampleScript("");
       setLocale(resolvedDetectedLocale);
-      setLocaleIsAutoDetected(resolvedDetectedLocale !== "");
+      setLocaleIsAutoDetected(resolvedDetectedLocale !== "en" && Boolean(detectedLocale));
+      setSaveAsDefault(true);
       setCurrentStep(0);
       if (lockedMessage) {
         setPhase("upgrade");
@@ -123,7 +125,9 @@ export default function GenerateModal({
     }, STEP_DURATION);
 
     try {
-      // Persist the selected output language as the project-wide default before generating.
+      // Set the active project language for this generation. When the user
+      // unchecked "Save as project default", restore the previous language
+      // afterward so this is a true one-time override.
       if (projectId) {
         try {
           const res = await fetch(`/api/projects/${projectId}/output-language`, {
@@ -132,15 +136,30 @@ export default function GenerateModal({
             credentials: "include",
             body: JSON.stringify({ outputLanguage: locale }),
           });
-          if (!res.ok) console.warn("Could not persist project output language", res.status);
+          if (!res.ok) console.warn("Could not set output language for generation", res.status);
         } catch {
-          // Non-fatal: the per-generation locale is still submitted.
+          // Non-fatal: endpoints that accept targetLocale still use the explicit locale.
         }
       }
-      await Promise.all([
-        onSubmit(websiteUrl.trim(), instructions, locale, sampleScript),
-        new Promise<void>((r) => setTimeout(r, processingSteps.length * STEP_DURATION)),
-      ]);
+      try {
+        await Promise.all([
+          onSubmit(websiteUrl.trim(), instructions, locale, sampleScript),
+          new Promise<void>((r) => setTimeout(r, processingSteps.length * STEP_DURATION)),
+        ]);
+      } finally {
+        if (projectId && !saveAsDefault && locale !== resolvedDetectedLocale) {
+          try {
+            await fetch(`/api/projects/${projectId}/output-language`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              credentials: "include",
+              body: JSON.stringify({ outputLanguage: resolvedDetectedLocale }),
+            });
+          } catch {
+            console.warn("Could not restore previous project output language");
+          }
+        }
+      }
       clearInterval(interval);
       setCurrentStep(processingSteps.length - 1);
       setPhase("success");
@@ -275,13 +294,29 @@ export default function GenerateModal({
                   {localeIsAutoDetected && locale ? (
                     <p className="text-[10px] text-primary/70 mt-1 pl-1 flex items-center gap-1">
                       <span>✦</span>
-                      Auto-detected from your website — change it above if needed.
+                      Auto-detected from your website - change it above if needed.
                     </p>
                   ) : locale ? (
                     <p className="text-[10px] text-muted-foreground/60 mt-1 pl-1">
-                      All generated content will be written in {LOCALE_OPTIONS.find(o => o.value === locale)?.label.split(" — ")[0]}, using regional tone, idioms, and SEO patterns for that market.
+                      All generated content will be written in {LOCALE_OPTIONS.find(o => o.value === locale)?.label.split(" - ")[0]}, using regional tone, idioms, and SEO patterns for that market.
                     </p>
                   ) : null}
+                  {projectId && (
+                    <label className="mt-2 flex items-start gap-2 pl-1 text-[11px] text-muted-foreground cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={saveAsDefault}
+                        onChange={(e) => setSaveAsDefault(e.target.checked)}
+                        className="mt-0.5 h-3.5 w-3.5 accent-primary"
+                      />
+                      <span>
+                        Save this language as the project default
+                        <span className="block text-[10px] text-muted-foreground/60">
+                          Uncheck for a one-time override; future generations keep the current project language.
+                        </span>
+                      </span>
+                    </label>
+                  )}
                 </div>
 
                 <button

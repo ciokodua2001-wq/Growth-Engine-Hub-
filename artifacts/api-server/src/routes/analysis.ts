@@ -21,6 +21,7 @@ import {
   GenerateMarketingStrategyParams,
 } from "@workspace/api-zod";
 import { generateJson } from "../lib/aiJson.js";
+import { sendCustomerFacingAiError } from "../lib/aiCustomerError.js";
 import { consumeQuota, getQuotaRemaining, releaseQuota, resolveSubscription } from "../lib/planLimits.js";
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { resolveReportBranding } from "../lib/reportBranding.js";
@@ -146,6 +147,7 @@ async function analyzeBusinessWithAi(params: {
   text: string;
   extraPrompt?: string;
   operatingModel: OperatingModel;
+  projectId: number;
   locale?: string;
   sourceLimitations?: string | null;
 }): Promise<BusinessAnalysisResult> {
@@ -153,6 +155,8 @@ async function analyzeBusinessWithAi(params: {
   const kind = model === "creator" ? "content creator" : model === "hybrid" ? "creator-business" : "business";
   return generateJson<BusinessAnalysisResult>({
     label: "website-analysis",
+    projectId: params.projectId,
+    locale: params.locale,
     system:
       "You are a senior marketing strategist and analyst. You produce precise, specific, non-generic intelligence " +
       "grounded strictly in the provided content. Never invent products, services, sponsorships, revenue, or " +
@@ -177,7 +181,6 @@ Geography rules: extract targetMarkets, operatingLocations, languages and curren
 
 Return a JSON object with exactly these string fields, each 1-3 sentences, specific to THIS ${kind} (do not use generic boilerplate):
 ${fullFieldSemantics(model)}`,
-    locale: params.locale,
   });
 }
 
@@ -302,7 +305,7 @@ router.post("/projects/:id/analyze", requireActiveSubscription, async (req, res)
   }
   if (primary.thinContent) {
     sourceLimitations.push(
-      `The website returned very little readable text (${primary.text.trim().length} characters) — it may be JavaScript-rendered, so the target market and offer details could not be fully verified.`,
+      `The website returned very little readable text (${primary.text.trim().length} characters) - it may be JavaScript-rendered, so the target market and offer details could not be fully verified.`,
     );
   }
   if (grounding.text.includes("[content truncated at limit]")) {
@@ -335,7 +338,8 @@ router.post("/projects/:id/analyze", requireActiveSubscription, async (req, res)
       text: grounding.text,
       extraPrompt: parsed.data.prompt,
       operatingModel,
-      locale: project.detectedLocale ?? undefined,
+      projectId,
+      locale: typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string" ? (req.body as { targetLocale: string }).targetLocale : undefined,
       sourceLimitations: sourceLimitationsText,
     });
   } catch (err) {
@@ -639,7 +643,11 @@ router.post("/projects/:id/personas", requireActiveSubscription, async (req, res
       system:
         "You are a senior customer research strategist. You produce specific, realistic buyer personas " +
         "grounded in the actual business context provided. Respond with ONLY a single JSON object, no prose.",
-      locale: project.detectedLocale ?? undefined,
+      projectId,
+      locale:
+        typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+          ? (req.body as { targetLocale: string }).targetLocale
+          : undefined,
       prompt: `Business: ${project.name} (${projectIdentityLabel(project)})
 Industry: ${analysis.industry}
 Summary: ${analysis.businessSummary}
@@ -653,7 +661,7 @@ Operating locations: ${analysis.operatingLocations ?? "unknown"}
 Languages: ${analysis.languages ?? "unknown"}
 Currencies: ${analysis.currencies ?? "unknown"}
 
-Generate exactly ${requestedPersonas} distinct, realistic buyer personas for this specific business. Every persona's location, income, currency, language and buyingJourney must fit the target market above (use "unknown" aspects only when the context is genuinely unknown — never default to the US or another unstated market). Return JSON:
+Generate exactly ${requestedPersonas} distinct, realistic buyer personas for this specific business. Every persona's location, income, currency, language and buyingJourney must fit the target market above (use "unknown" aspects only when the context is genuinely unknown - never default to the US or another unstated market). Return JSON:
 {
   "personas": [
     {
@@ -676,6 +684,7 @@ Generate exactly ${requestedPersonas} distinct, realistic buyer personas for thi
   } catch (err) {
     await releaseQuota(projectId, "personas", chargeUnits);
     req.log.error({ err }, "Persona generation failed");
+    if (sendCustomerFacingAiError(res, err)) return;
     res.status(502).json({ error: "Failed to generate personas" });
     return;
   }
@@ -884,7 +893,11 @@ router.post("/projects/:id/strategy", requireActiveSubscription, async (req, res
         "You are a senior marketing strategist. You produce specific, actionable marketing strategy grounded " +
         "in the actual business context, personas, and competitor landscape provided. Respond with ONLY a " +
         "single JSON object, no prose.",
-      locale: project.detectedLocale ?? undefined,
+      projectId,
+      locale:
+        typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+          ? (req.body as { targetLocale: string }).targetLocale
+          : undefined,
       prompt: `Business: ${project.name} (${projectIdentityLabel(project)})
 Industry: ${analysis.industry}
 Summary: ${analysis.businessSummary}
@@ -915,6 +928,7 @@ Return a JSON object with exactly these string fields, specific to THIS business
     });
   } catch (err) {
     req.log.error({ err }, "Strategy generation failed");
+    if (sendCustomerFacingAiError(res, err)) return;
     res.status(502).json({ error: "Failed to generate marketing strategy" });
     return;
   }

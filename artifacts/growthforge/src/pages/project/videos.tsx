@@ -1903,6 +1903,7 @@ export default function ProjectVideos() {
 
       {/* ── Modals ── */}
       <GenerateModal
+        projectId={projectId}
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         title={`Generate ${blueprintCount} Blueprint${blueprintCount !== 1 ? "s" : ""}`}
@@ -1916,6 +1917,8 @@ export default function ProjectVideos() {
         ctaLabel={`Generate ${blueprintCount} Blueprint${blueprintCount !== 1 ? "s" : ""}`}
       />
       <GenerateModal
+        projectId={projectId}
+        detectedLocale={((project as { outputLanguage?: string | null } | undefined)?.outputLanguage ?? project?.detectedLocale) ?? undefined}
         isOpen={imgModalOpen}
         onClose={() => setImgModalOpen(false)}
         title="Generate AI Marketing Images"

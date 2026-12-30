@@ -1107,6 +1107,8 @@ Generate exactly ${targetSceneCount} scenes. Make every scene visually distinct 
       prompt: userPrompt,
       maxTokens: 4096,
       label: `scene decomposition - video #${video.id}`,
+      projectId: video.projectId,
+      locale: video.outputLanguage ?? undefined,
     });
 
     // The prompt asks for {"scenes": [...]}, but with responseMimeType set the

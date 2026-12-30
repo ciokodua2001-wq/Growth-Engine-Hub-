@@ -19,6 +19,7 @@ import {
   type StudioOrientation,
 } from "../lib/studioImagePrompt.js";
 import { languageInfo, resolveEffectiveOutputLanguage } from "../lib/outputLanguage.js";
+import { sendCustomerFacingAiError } from "../lib/aiCustomerError.js";
 import {
   composeStudioCreative,
   downloadImageBytes,
@@ -61,6 +62,18 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
   if (isNaN(projectId)) {
     res.status(400).json({ error: "Invalid project ID" });
     return;
+  }
+
+  // Validate the requested output language before reserving any image credits.
+  let outputLanguage: Awaited<ReturnType<typeof resolveEffectiveOutputLanguage>>;
+  try {
+    outputLanguage = await resolveEffectiveOutputLanguage(
+      (req.body as { locale?: unknown }).locale,
+      projectId,
+    );
+  } catch (err) {
+    if (sendCustomerFacingAiError(res, err)) return;
+    throw err;
   }
 
   const {
@@ -119,7 +132,6 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
   // Layer B: extract exact requested commercial text (or authoritative business
   // values for elements the customer asked for without wording). Standalone
   // photography/artwork prompts resolve to needsOverlay=false and stay untouched.
-  const outputLanguage = await resolveEffectiveOutputLanguage((req.body as { locale?: unknown }).locale);
   const textSpec: StudioTextSpec = extractStudioCommercialText(prompt, ctx, sanitizeOverrides(overlayRaw), {
     defaultCta: languageInfo(outputLanguage).defaultCta,
   });

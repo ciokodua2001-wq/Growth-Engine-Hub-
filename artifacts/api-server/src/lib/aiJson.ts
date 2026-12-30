@@ -1,9 +1,15 @@
 import { deductPlatformCredits } from "./platformCredits.js";
-import { appendOutputLanguage, resolveEffectiveOutputLanguage } from "./outputLanguage.js";
+import {
+  appendOutputLanguage,
+  resolveEffectiveOutputLanguage,
+  OutputLanguageProfileMissingError,
+  OutputLanguageMismatchError,
+} from "./outputLanguage.js";
 import { reserveTrialTextSpend, reconcileTrialTextSpend, releaseTrialTextSpend, getTrialTextSpend, sizeTrialMaxTokens } from "./trialBudget.js";
 import { buildTrialOperationKey, contentHashOf, conservativeInputTokenBound } from "./operationKey.js";
 import { getGenerationContext } from "./generationContext.js";
-import { getLocaleProfile, injectCulturalNuance } from "./localization.js";
+import { getLocaleProfile, injectCulturalNuance, type LocalizationMode } from "./localization.js";
+import { validateJsonLanguage } from "./languageValidation.js";
 import { callGeminiRaw, callQwenRaw, callWavespeedRaw, isProviderOutageError, type RawTextCall } from "./textProviders.js";
 import { AiServiceUnavailableError, toCustomerFacingAiError } from "./aiCustomerError.js";
 import {
@@ -28,18 +34,18 @@ import {
 // Note `thinkingLevel` is a Gemini-only knob - Qwen runs instant mode unless
 // QWEN_ALLOW_THINKING=true (see qwenThinkingEnabled()).
 
-// Full-quality tier — campaign generation, ad copy, video scripts, automated
+// Full-quality tier - campaign generation, ad copy, video scripts, automated
 // workflows: everything that needs real reasoning quality.
 // NOTE: gemini-2.5-flash/-lite return 404 "no longer available to new users"
 // on freshly-created API keys (Google gates older model generations behind a
-// grandfathering rule) — see .agents/memory/google-ai-stack-migration.md.
+// grandfathering rule) - see .agents/memory/google-ai-stack-migration.md.
 // Pricing: $1.50/M input tokens, $7.50/M output tokens
 const MODEL = "gemini-3.6-flash";
 const COST_PER_INPUT_TOKEN  = 1.50 / 1_000_000;
 const COST_PER_OUTPUT_TOKEN = 7.50 / 1_000_000;
 
 
-// Fast/cheap tier — used for Forge AI agent chat (intent classification +
+// Fast/cheap tier - used for Forge AI agent chat (intent classification +
 // conversational replies), where latency and cost matter more than depth.
 // ~5x cheaper than gemini-3.6-flash; imperceptible quality difference for
 // chat/routing tasks. Pricing: $0.25/M input tokens, $1.50/M output tokens
@@ -85,7 +91,7 @@ function extractJsonBlock(text: string): string {
     // Fall back to recovery for prose around a JSON object.
   }
 
-  // Case 3: locate the outermost { … } in whatever we have.
+  // Case 3: locate the outermost { ... } in whatever we have.
   const firstBrace = candidate.indexOf("{");
   const lastBrace  = candidate.lastIndexOf("}");
   if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
@@ -119,6 +125,7 @@ async function callTextModel<T>(params: {
   thinkingLevel: "minimal" | "low" | "medium" | "high";
   label?: string;
   locale?: string;
+  projectId?: number | null;
 }): Promise<T> {
   const outcome = await runTextModel<T>(params);
   return outcome.data;
@@ -157,7 +164,16 @@ export async function runTextModel<T>(params: {
   thinkingLevel: "minimal" | "low" | "medium" | "high";
   label?: string;
   locale?: string;
+  projectId?: number | null;
 }): Promise<TextModelOutcome<T>> {
+  const localizationMode: LocalizationMode = (() => {
+    const label = (params.label ?? "").toLowerCase();
+    if (/image|studio|thumbnail|visual/.test(label)) return "creative";
+    if (/video|scene|blueprint|script|dialogue|narration|voiceover|caption|storyboard/.test(label)) return "video";
+    if (/analy|persona|strategy|competitor|seo|report|insight|watchdog|research|geo/.test(label)) return "analytical";
+    return "marketing";
+  })();
+
   // ── Cultural nuance injection ─────────────────────────────────────────────
   // Fetch the locale profile (null = English fallback) and upgrade the system
   // prompt with native copywriting directives before the request is sent.
@@ -166,12 +182,27 @@ export async function runTextModel<T>(params: {
   const als = getGenerationContext();
   // Project-wide output language: explicit per-request locale wins, otherwise
   // the persistent project preference (see routes/projects PATCH output-language).
-  const effectiveOutputLanguage = await resolveEffectiveOutputLanguage(params.locale);
-  const localeProfile = params.locale ? getLocaleProfile(params.locale) : null;
+  const effectiveOutputLanguage = await resolveEffectiveOutputLanguage(
+    params.locale,
+    params.projectId ?? als?.projectId ?? null,
+  );
+  let localeProfile: ReturnType<typeof getLocaleProfile> = null;
+  if (effectiveOutputLanguage !== "en") {
+    localeProfile = getLocaleProfile(effectiveOutputLanguage);
+    if (!localeProfile) {
+      throw new OutputLanguageProfileMissingError(effectiveOutputLanguage);
+    }
+  }
   const enrichedSystem = appendOutputLanguage(
-    injectCulturalNuance(params.system, localeProfile, params.locale),
+    injectCulturalNuance(params.system, localeProfile, effectiveOutputLanguage, localizationMode),
     effectiveOutputLanguage,
   );
+  const transportParams = {
+    system: enrichedSystem,
+    prompt: params.prompt,
+    maxTokens: params.maxTokens,
+    thinkingLevel: params.thinkingLevel,
+  };
 
   const purpose = params.purpose ?? als?.purpose ?? "customer";
   const userId = params.userId ?? als?.userId ?? null;
@@ -196,13 +227,6 @@ export async function runTextModel<T>(params: {
     chain = resolveTextProviderChainForPlan(plan);
   }
 
-  const transportParams = {
-    system: enrichedSystem,
-    prompt: params.prompt,
-    maxTokens: params.maxTokens,
-    thinkingLevel: params.thinkingLevel,
-  };
-
   const isTrial = purpose === "customer" && plan === "trial";
   let trialReservedUsd = 0;
   let trialOperationKey = params.operationKey ?? "";
@@ -220,7 +244,7 @@ export async function runTextModel<T>(params: {
       );
     }
     // $0.09 target is operational (size unspecified maxTokens toward remaining
-    // budget) — never shrink below the structured-JSON floor, never shrink an
+    // budget) - never shrink below the structured-JSON floor, never shrink an
     // explicit maxTokens. $0.11 restriction and $0.14 ceiling still apply.
     const inputTokensBound = conservativeInputTokenBound(transportParams.system + transportParams.prompt);
     const spend = await getTrialTextSpend(userId);
@@ -262,7 +286,33 @@ export async function runTextModel<T>(params: {
   }
 
   try {
-    const outcome = await runTextModelInner<T>(params, chain, transportParams);
+    let outcome = await runTextModelInner<T>(params, chain, transportParams);
+    // Validate meaningful human-readable output for supported non-English
+    // languages before it is accepted as successful. One bounded corrective
+    // regeneration is allowed; customer quota is consumed once by the route,
+    // never per internal correction attempt.
+    if (effectiveOutputLanguage !== "en") {
+      const firstVerdict = validateJsonLanguage(outcome.data, effectiveOutputLanguage);
+      if (!firstVerdict.ok) {
+        console.warn(
+          `[output-language] ${params.label ?? "AI call"} returned ${firstVerdict.detected ?? "wrong language"} ` +
+            `instead of ${effectiveOutputLanguage}; issuing one corrective regeneration.`,
+        );
+        const correctiveSystem =
+          `${enrichedSystem}\n\n` +
+          `CRITICAL LANGUAGE CORRECTION: The previous response was written in ` +
+          `${firstVerdict.detected ?? "a different language"} instead of ${effectiveOutputLanguage}. ` +
+          `Regenerate the ENTIRE response in the required target language. Keep JSON keys, enum values, ` +
+          `identifiers, URLs, brand names and verified source facts unchanged, but localize every ` +
+          `customer-facing human-readable string. Do not explain this correction.`;
+        const retried = await runTextModelInner<T>(params, chain, { ...transportParams, system: correctiveSystem });
+        const secondVerdict = validateJsonLanguage(retried.data, effectiveOutputLanguage);
+        if (!secondVerdict.ok) {
+          throw new OutputLanguageMismatchError(effectiveOutputLanguage, secondVerdict.detected);
+        }
+        outcome = retried;
+      }
+    }
     if (isTrial && userId) {
       try {
         await reconcileTrialTextSpend(userId, trialOperationKey, trialReservedUsd, outcome.costUsd, outcome.data);
@@ -290,7 +340,7 @@ export async function runTextModel<T>(params: {
     }
     // Internal provider names / pricing / guard details stay in the logs
     // (AiServiceUnavailableError logs them); customers get the generic message.
-    throw toCustomerFacingAiError(err, { label: params.label, plan, userId });
+    throw toCustomerFacingAiError(err, { label: params.label, plan, userId, outputLanguage: effectiveOutputLanguage });
   }
 }
 
@@ -400,7 +450,7 @@ function finishCall<T>(
     const parseErr = new Error(
       raw.truncatedAtTokenLimit
         ? `AI response was truncated (hit the ${maxOutputTokens}-token output limit) before it finished ` +
-          `— increase maxTokens for this call. Partial output: ${raw.text.slice(0, 300)}`
+          `- increase maxTokens for this call. Partial output: ${raw.text.slice(0, 300)}`
         : `AI response was not valid JSON: ${raw.text.slice(0, 500)}`,
     ) as Error & { costUsd: number };
     parseErr.costUsd = cost;
@@ -420,11 +470,11 @@ function finishCall<T>(
 
 /**
  * Full-quality generation (Gemini 3.6 Flash, or Qwen-Flash when
- * ACTIVE_TEXT_PROVIDER=qwen) — used for all content and analysis
+ * ACTIVE_TEXT_PROVIDER=qwen) - used for all content and analysis
  * (campaign generation, ad copy, landing page code, video scripts, tutoring text).
  * Pass `locale` (BCP-47 code, e.g. "es-MX") to upgrade the system prompt with
  * native copywriting directives via injectCulturalNuance(). Omit for English.
- * `thinkingLevel` defaults to "low" — these are template-filling/structured-JSON
+ * `thinkingLevel` defaults to "low" - these are template-filling/structured-JSON
  * tasks, not open-ended reasoning, so a large thinking budget only risks eating
  * into maxTokens and truncating the response. Override upward only for prompts
  * that genuinely need multi-step reasoning.
@@ -436,6 +486,7 @@ export async function generateJson<T>(params: {
   thinkingLevel?: "minimal" | "low" | "medium" | "high";
   label?: string;
   locale?: string;
+  projectId?: number | null;
   plan?: string | null;
   provider?: TextProvider;
   userId?: string | null;
@@ -452,10 +503,10 @@ export async function generateJson<T>(params: {
 
 /**
  * Fast, low-cost generation (Gemini 3.1 Flash-Lite, or the QWEN_FAST_TEXT_MODEL
- * when ACTIVE_TEXT_PROVIDER=qwen) — used exclusively for Forge AI
+ * when ACTIVE_TEXT_PROVIDER=qwen) - used exclusively for Forge AI
  * agent chat (intent classification + conversational replies). ~5x cheaper than the
  * full tier with no perceptible quality difference for chat and routing tasks.
- * Locale injection is intentionally omitted here — chat responses are always in English.
+ * Locale injection is intentionally omitted here - chat responses are always in English.
  */
 export async function generateJsonFast<T>(params: {
   system: string;
@@ -463,6 +514,8 @@ export async function generateJsonFast<T>(params: {
   maxTokens?: number;
   thinkingLevel?: "minimal" | "low" | "medium" | "high";
   label?: string;
+  locale?: string;
+  projectId?: number | null;
   plan?: string | null;
   provider?: TextProvider;
   userId?: string | null;

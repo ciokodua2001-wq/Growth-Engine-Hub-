@@ -600,6 +600,7 @@ export default function ProjectEmail() {
       )}
 
       <GenerateModal
+        projectId={projectId}
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         title={`Generate ${selectedType.charAt(0).toUpperCase() + selectedType.slice(1)} Email Sequence`}

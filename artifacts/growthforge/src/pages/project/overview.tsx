@@ -436,6 +436,8 @@ export default function ProjectOverview() {
       )}
 
       <GenerateModal
+        projectId={projectId}
+        detectedLocale={((project as { outputLanguage?: string | null } | undefined)?.outputLanguage ?? project?.detectedLocale) ?? undefined}
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         title="Run Business Analysis"

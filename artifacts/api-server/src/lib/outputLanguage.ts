@@ -7,6 +7,41 @@ export type OutputLanguage = "en" | "es-MX" | "de-DE" | "fr-FR" | "pt-BR";
 
 export const SUPPORTED_OUTPUT_LANGUAGES: OutputLanguage[] = ["en", "es-MX", "de-DE", "fr-FR", "pt-BR"];
 
+/** Explicit, customer-safe error when a caller requests an unknown language. */
+export class UnsupportedOutputLanguageError extends Error {
+  constructor(raw: unknown) {
+    super(
+      `Unsupported output language "${String(raw)}". Choose one of: ${SUPPORTED_OUTPUT_LANGUAGES.join(", ")}.`,
+    );
+    this.name = "UnsupportedOutputLanguageError";
+  }
+}
+
+/** Explicit error when a language was resolved but has no localization profile. */
+export class OutputLanguageProfileMissingError extends Error {
+  constructor(code: OutputLanguage) {
+    super(`Localization profile is missing for ${code}. The request was not sent in English instead.`);
+    this.name = "OutputLanguageProfileMissingError";
+  }
+}
+
+/** The model kept producing a different language after one corrective retry. */
+export class OutputLanguageMismatchError extends Error {
+  constructor(requested: OutputLanguage, detected: string | null) {
+    const messages: Record<OutputLanguage, string> = {
+      en: `Generated content did not match the requested output language (${requested}${detected ? `; detected ${detected}` : ""}). Please retry or choose a supported language.`,
+      "es-MX": `El contenido generado no coincidió con el idioma de salida solicitado (${requested}${detected ? `; se detectó ${detected}` : ""}). Inténtalo de nuevo o elige un idioma compatible.`,
+      "de-DE": `Der generierte Inhalt entsprach nicht der angeforderten Ausgabesprache (${requested}${detected ? `; erkannt: ${detected}` : ""}). Bitte versuchen Sie es erneut oder wählen Sie eine unterstützte Sprache.`,
+      "fr-FR": `Le contenu généré ne correspondait pas à la langue de sortie demandée (${requested}${detected ? ` ; langue détectée : ${detected}` : ""}). Réessayez ou choisissez une langue prise en charge.`,
+      "pt-BR": `O conteúdo gerado não correspondeu ao idioma de saída solicitado (${requested}${detected ? `; detectado: ${detected}` : ""}). Tente novamente ou escolha um idioma compatível.`,
+    };
+    super(
+      messages[requested],
+    );
+    this.name = "OutputLanguageMismatchError";
+  }
+}
+
 const ALIASES: Record<string, OutputLanguage> = {
   "": "en",
   en: "en",
@@ -95,9 +130,10 @@ export function outputLanguageDirective(code: OutputLanguage): string {
   const info = LANGUAGES[code];
   return (
     `\n\nOUTPUT LANGUAGE (NON-NEGOTIABLE): Produce ALL customer-facing generated content in ${info.name} (${code}). ${info.guidance}\n` +
-    `- This overrides any English wording, examples or field descriptions in this prompt; only JSON property names stay in English when the response format requires JSON.\n` +
+    `- This overrides any English wording, examples or field descriptions in this prompt. JSON property names, enum values, machine-readable identifiers, API parameters, internal keys, URLs and email addresses stay exactly as specified in English - never translate or rename them.\n` +
     `- Preserve exactly (do not translate, transliterate or alter): business names, brand/trademark names, website URLs and domains, product names, personal names, quoted customer-supplied wording, source quotations, verified numbers/units and explicit dates.\n` +
     `- Output language is NOT a market assumption: do not infer the business's location, competitors, currency or customer base from the selected language; keep them grounded in the actual business evidence supplied.\n` +
+    `- Preserve factual grounding during localization: never introduce facts, claims, offers, guarantees or statistics that are not in the supplied context, and never invent or silently convert currencies/prices into another currency. Keep source currencies/units intact unless an authoritative conversion was supplied.\n` +
     `- Do not mix English sentences or English marketing clichés into the output. Never silently fall back to English.`
   );
 }
@@ -132,9 +168,45 @@ export async function resolveProjectOutputLanguage(projectId: number | null | un
  * wins (without altering the persistent preference); otherwise the project's
  * persistent language is used; otherwise English.
  */
-export async function resolveEffectiveOutputLanguage(explicitOverride?: unknown): Promise<OutputLanguage> {
-  const override = normalizeOutputLanguage(explicitOverride);
-  if (override && typeof explicitOverride === "string" && explicitOverride.trim() !== "") return override;
+export async function resolveEffectiveOutputLanguage(
+  explicitOverride?: unknown,
+  projectId?: number | null,
+): Promise<OutputLanguage> {
+  if (typeof explicitOverride === "string" && explicitOverride.trim() !== "") {
+    const override = normalizeOutputLanguage(explicitOverride);
+    if (!override) throw new UnsupportedOutputLanguageError(explicitOverride);
+    return override;
+  }
   const ctx = getGenerationContext();
-  return resolveProjectOutputLanguage(ctx?.projectId ?? null);
+  return resolveProjectOutputLanguage(projectId ?? ctx?.projectId ?? null);
+}
+
+/** TTS locale codes offered by Google Cloud TTS for our five output languages. */
+export type NarrationLocale = "en-CA" | "fr-CA" | "es-MX" | "de-DE" | "fr-FR" | "pt-BR";
+
+export function narrationLocaleForLanguage(code: OutputLanguage): NarrationLocale {
+  switch (code) {
+    case "es-MX":
+      return "es-MX";
+    case "de-DE":
+      return "de-DE";
+    case "fr-FR":
+      return "fr-FR";
+    case "pt-BR":
+      return "pt-BR";
+    case "en":
+    default:
+      return "en-CA";
+  }
+}
+
+/**
+ * Resolve the language for a persisted video. A video's own saved output
+ * language snapshot wins; otherwise the project's current language applies.
+ */
+export async function resolveVideoOutputLanguage(video: {
+  projectId?: number | null;
+  outputLanguage?: string | null;
+}): Promise<OutputLanguage> {
+  return resolveEffectiveOutputLanguage(video.outputLanguage ?? undefined, video.projectId ?? null);
 }

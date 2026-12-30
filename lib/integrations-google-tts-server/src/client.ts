@@ -5,7 +5,7 @@ import { Buffer } from "node:buffer";
  * Google Cloud Text-to-Speech client.
  *
  * Cloud TTS (unlike the Gemini Developer API) is a full GCP service, so it's
- * authenticated with a service-account identity rather than a bare API key —
+ * authenticated with a service-account identity rather than a bare API key -
  * this is exactly why GOOGLE_APPLICATION_CREDENTIALS_JSON_STRING exists as a
  * separate credential from GOOGLE_GENAI_API_KEY. We deliberately accept the
  * service-account key as a JSON *string* env var (not a mounted file path),
@@ -15,7 +15,7 @@ import { Buffer } from "node:buffer";
  */
 // Treats unset, blank, and un-filled-in placeholder values (e.g. "REPLACE_ME",
 // copied verbatim from .env.example) as "not configured" rather than crashing
-// on JSON.parse — an env file with a placeholder still in it should fall back
+// on JSON.parse - an env file with a placeholder still in it should fall back
 // to the API key, not take down the process at startup.
 function isConfigured(value: string | undefined): value is string {
   return !!value && value.trim() !== "" && !/^(replace_me|your[_-]?key|todo|changeme|xxx+)$/i.test(value.trim());
@@ -60,7 +60,13 @@ export const ttsClient = new Proxy({} as TextToSpeechClient, {
   },
 });
 
-export type NarrationLocale = "en-CA" | "fr-CA";
+export type NarrationLocale =
+  | "en-CA"
+  | "fr-CA"
+  | "es-MX"
+  | "de-DE"
+  | "fr-FR"
+  | "pt-BR";
 export type AudioFormat = "mp3" | "wav";
 
 const AUDIO_ENCODING: Record<AudioFormat, "MP3" | "LINEAR16"> = {

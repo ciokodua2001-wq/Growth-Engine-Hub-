@@ -6,6 +6,7 @@ import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/
 import { consumeQuota, meetsMinPlan } from "../lib/planLimits.js";
 import { getGroundingContext, renderGroundingBlock } from "../lib/projectContext.js";
 import { generateJson } from "../lib/aiJson.js";
+import { sendCustomerFacingAiError } from "../lib/aiCustomerError.js";
 
 const router: IRouter = Router();
 
@@ -54,7 +55,7 @@ router.post(
 
     const businessName = ctx.project.name ?? "this business";
 
-    // NOTE: Keep this prompt concise — every list below is a fixed length so
+    // NOTE: Keep this prompt concise - every list below is a fixed length so
     // the schema itself stays bounded. maxTokens is set well above what this
     // schema needs (this is the largest structured-JSON schema in the app) to
     // leave headroom for Gemini's thinking tokens without truncating the
@@ -65,7 +66,7 @@ ${renderGroundingBlock(ctx)}
 
 Generate a specific SEO strategy for ${businessName}. Keep every string value to one concise sentence.
 
-Return ONLY a raw JSON object — no markdown, no code fences, no text outside the JSON:
+Return ONLY a raw JSON object - no markdown, no code fences, no text outside the JSON:
 {
   "overallScore": <integer 0-100>,
   "summary": "<2 sentence executive summary of the top SEO opportunity>",
@@ -126,7 +127,13 @@ Return ONLY a raw JSON object — no markdown, no code fences, no text outside t
 
     try {
       const strategy = await generateJson<Record<string, unknown>>({
-        system: "You are an elite SEO and GEO strategist. Return ONLY a raw JSON object — no markdown, no code fences, no text outside the JSON braces. Keep every string value to one concise sentence. Replace every placeholder with real, specific content for this business.",
+        projectId: id,
+        locale:
+          typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
+            ? (req.body as { targetLocale: string }).targetLocale
+            : undefined,
+        label: "seo-geo-strategy",
+        system: "You are an elite SEO and GEO strategist. Return ONLY a raw JSON object - no markdown, no code fences, no text outside the JSON braces. Keep every string value to one concise sentence. Replace every placeholder with real, specific content for this business.",
         prompt,
         maxTokens: 8000,
       });
@@ -151,6 +158,7 @@ Return ONLY a raw JSON object — no markdown, no code fences, no text outside t
           set: { status: "failed", errorMessage: msg, updatedAt: new Date() },
         })
         .catch(() => {});
+      if (sendCustomerFacingAiError(res, err)) return;
       res.status(500).json({ error: "Failed to generate SEO strategy. Please try again." });
     }
   },
