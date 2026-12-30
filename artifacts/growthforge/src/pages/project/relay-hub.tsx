@@ -32,6 +32,7 @@ interface RelayState {
   buildVersion: string; mode: string; livePublish: boolean; enabled: boolean;
   accounts: Record<string, Account>; draft: Draft | null; draftRevision: number;
   batches: Batch[]; providerConfig: Record<string, ProviderCfg>;
+  youtubeAccess?: { publicEnabled: boolean; tester: boolean; allowed: boolean };
 }
 interface LegacyPost { id: number; platform: string; caption: string; hashtags?: string | null; cta?: string | null; status?: string; scheduledAt?: string | null }
 interface LibraryItem { id: number; category: string; label: string; title: string; previewUrl: string | null; downloadUrl: string | null; sourceModule: string; createdAt: string }
@@ -154,6 +155,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
 
   const [flagState, setFlagState] = useState<"loading" | "on" | "off">("loading");
   const [state, setState] = useState<RelayState | null>(null);
+  const youtubeAllowed = state?.youtubeAccess?.allowed === true;
   const [tab, setTab] = useState<Tab>("compose");
   const [accountView, setAccountView] = useState<"accounts" | "handles">("accounts");
   const [confirmDisconnect, setConfirmDisconnect] = useState<string | null>(null);
@@ -229,7 +231,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
           setUseCustom(cu);
         }
         setDraftRevision(s.draftRevision);
-        const connected = PROVIDERS.filter(p => s.accounts[p]);
+        const connected = PROVIDERS.filter(p => s.accounts[p] && (p !== "youtube" || s.youtubeAccess?.allowed));
         const initial = connected.length ? connected.slice(0, 1) : ["linkedin"];
         setSelected(initial); setCustomPlatform(initial[0]!); setPreviewPlatform(initial[0]!);
       }
@@ -237,6 +239,16 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   }, [projectId]);
 
   useEffect(() => { void loadState(); }, [loadState]);
+  useEffect(() => {
+    if (!state || youtubeAllowed) return;
+    setSelected(prev => {
+      if (!prev.includes("youtube")) return prev;
+      const next = prev.filter(p => p !== "youtube");
+      return next.length ? next : ["linkedin"];
+    });
+    setCustomPlatform(prev => prev === "youtube" ? "linkedin" : prev);
+    setPreviewPlatform(prev => prev === "youtube" ? "linkedin" : prev);
+  }, [state, youtubeAllowed]);
   useEffect(() => {
     if (flagState !== "on" || tab !== "queue") return;
     const pending = (state?.batches ?? []).some(b => b.jobs.some(j => j.status === "queued" || j.status === "processing"));
@@ -260,6 +272,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
         "scopes": "Some required permissions were not granted. Try again and allow all requested permissions.",
         "consent": "The connection was cancelled before it finished.",
         "access-denied": "The platform blocked this sign-in. While the platform app is in test/development mode, only authorized test accounts can connect. Add this account as a tester in the platform's developer console or publish the app, then try again.",
+        "youtube-coming-soon": "YouTube is coming soon.",
         "state": "This connection request expired or was already used. Please try again.",
         "config": "This network is not ready for live connections yet.",
         "redirect": "The provider rejected the callback address. Check the app's redirect settings.",
@@ -361,6 +374,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   const setCaption = (v: string) => { setDraftDirty(true); setDraft(d => ({ ...d, caption: v })); };
 
   const toggleDestination = (p: string) => {
+    if (p === "youtube" && !youtubeAllowed) return;
     setDraftDirty(true);
     setSelected(sel => {
       const next = sel.includes(p) ? sel.filter(x => x !== p) : [...sel, p];
@@ -531,13 +545,13 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
 
   const openInCompose = (post: LegacyPost) => {
     const platform = post.platform?.toLowerCase();
-    const inRelay = PROVIDERS.includes(platform);
+    const inRelay = PROVIDERS.includes(platform) && (platform !== "youtube" || youtubeAllowed);
     setDraft(d => ({ ...d, caption: [post.caption, post.hashtags, post.cta].filter(Boolean).join("\n\n") }));
     setDraftDirty(true);
     setSelected(inRelay ? [platform] : []);
     if (inRelay) { setCustomPlatform(platform); setPreviewPlatform(platform); }
     setTab("compose");
-    setNotice(inRelay ? "Draft loaded into Compose - review and confirm before publishing." : "X is manual sharing only - copy or download the post; it cannot be published directly.");
+    setNotice(inRelay ? "Draft loaded into Compose - review and confirm before publishing." : platform === "youtube" ? "YouTube is coming soon." : "X is manual sharing only - copy or download the post; it cannot be published directly.");
   };
 
   const queueAction = async (id: string, action: "retry" | "cancel") => {
@@ -547,6 +561,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   };
   const startOAuth = async (provider: string) => {
     setError(null);
+    if (provider === "youtube" && !youtubeAllowed) { setError("YouTube is coming soon."); return; }
     try {
       const r = await api("/oauth/start", { ...jpost, body: JSON.stringify({ id: provider }) }) as { url: string };
       window.location.href = r.url;
@@ -554,6 +569,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   };
   const simulateConnect = async (provider: string, reconnect: boolean) => {
     setError(null);
+    if (provider === "youtube" && !youtubeAllowed) { setError("YouTube is coming soon."); return; }
     setConnecting(provider);
     try {
       await api("/oauth/connect", { ...jpost, body: JSON.stringify({ id: provider }) });
@@ -593,7 +609,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
 
   const jobsFlat = state.batches.flatMap(b => b.jobs.map(j => ({ ...j, batchId: b.id, createdAt: b.createdAt })));
   const countStatus = (pred: (s: string) => boolean) => jobsFlat.filter(j => pred(j.status)).length;
-  const openGenerate = (platforms: string[]) => { setGenPlatforms(platforms); setGenOpen(true); };
+  const openGenerate = (platforms: string[]) => { setGenPlatforms(platforms.filter(p => p !== "youtube" || youtubeAllowed)); setGenOpen(true); };
   const handleGenerateSubmit = (_url: string, _instructions: string, locale: string): Promise<void> => new Promise((resolve, reject) => {
     generatePosts.mutate({ id: projectId, data: { platforms: genPlatforms, targetLocale: locale || undefined } }, {
       onSuccess: () => { queryClient.invalidateQueries({ queryKey: getListSocialPostsQueryKey(projectId) }); setTab("posts"); resolve(); },
@@ -601,7 +617,8 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
     });
   });
   const postList = (posts ?? []) as LegacyPost[];
-  const visiblePosts = postList.filter(post => !COMING_SOON.includes((post.platform?.toLowerCase() ?? "")));
+  const hiddenPlatforms = youtubeAllowed ? COMING_SOON : [...COMING_SOON, "youtube"];
+  const visiblePosts = postList.filter(post => !hiddenPlatforms.includes((post.platform?.toLowerCase() ?? "")));
   const readyCount = checks.filter(c => c.errors.length === 0).length;
 
   const renderPreviewBody = () => {
@@ -729,7 +746,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
             </div>
             <div className="card-head"><h3>Destinations</h3><button className="quiet" onClick={() => setTab("accounts")}>Manage accounts</button></div>
             <div className="chips">
-              {PROVIDERS.map(p => {
+              {(youtubeAllowed ? PROVIDERS : PROVIDERS.filter(p => p !== "youtube")).map(p => {
                 const ch = RELAY_CHANNELS[p]!;
                 const on = selected.includes(p);
                 return (
@@ -1045,7 +1062,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                           <td>
                             <div className="row">
                               {["queued", "scheduled"].includes(j.status) && <button onClick={() => queueAction(j.id, "cancel")}>Cancel</button>}
-                              {j.status === "failed" && <button onClick={() => queueAction(j.id, "retry")}>Retry</button>}
+                              {j.status === "failed" && !(j.channel === "youtube" && !youtubeAllowed) && <button onClick={() => queueAction(j.id, "retry")}>Retry</button>}
                               <button className="quiet" onClick={() => setExpandedJob(expandedJob === j.id ? null : j.id)}>Details</button>
                             </div>
                             {expandedJob === j.id && (j.events ?? []).map((ev, i) => <div key={i} className="small">{new Date(ev.at).toLocaleString()} · {ev.message}</div>)}
@@ -1095,6 +1112,17 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                     const cfg = state.providerConfig[p];
                     const authorized = !!acct && acct.mode !== "simulation";
                     const isSim = acct?.mode === "simulation";
+                    if (p === "youtube" && !youtubeAllowed) {
+                      return (
+                        <div key={p} className="acct-card" data-testid={`relay-account-card-${p}`}>
+                          <div className="acct-head">
+                            <span className="glyph" style={{ background: ch.color }}>{ch.glyph}</span>
+                            <div className="acct-title">{ch.name}</div>
+                            <span className="badge">Coming soon</span>
+                          </div>
+                        </div>
+                      );
+                    }
                     return (
                       <div key={p} className="acct-card" data-testid={`relay-account-card-${p}`}>
                         <div className="acct-head">
@@ -1156,7 +1184,7 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
                   )}
                 </div>
                 <div className="stats">
-                  {["linkedin", "instagram", "facebook", "youtube"].map(p => (
+                  {(youtubeAllowed ? ["linkedin", "instagram", "facebook", "youtube"] : ["linkedin", "instagram", "facebook"]).map(p => (
                     <div key={p} className="stat">
                       <span className="small">{RELAY_CHANNELS[p]?.name ?? "X"}</span>
                       {handleEdit ? (

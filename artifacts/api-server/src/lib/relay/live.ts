@@ -4,6 +4,7 @@ import { db } from "@workspace/db";
 import { encryptToken, decryptToken } from "../tokenCrypto.js";
 import { relayProviderConfig } from "./oauth.js";
 import { createProviders, ensureFileExtension } from "./providers.js";
+import { canUseYoutube } from "../relayFeature.js";
 import { readRelayAssetBytes, relayPublicMediaUrl } from "./mediaBridge.js";
 import { decodeTikTokTicket } from "./tiktok.js";
 import {
@@ -303,6 +304,23 @@ async function updateDestination(projectId: number, destinationId: number, field
 
 async function dispatchDestination(projectId: number, provider: RelayProvider, payload: Record<string, unknown>, destinationId: number, jobId: string): Promise<boolean> {
   try {
+    if (provider === "youtube") {
+      // Temporary public-access gate: queued or retried YouTube jobs are only
+      // dispatched for internal testers / enabled public rollout.
+      const jobRow = rows<{ created_by?: string | null }>(await db.execute(sql`select created_by from relay_jobs where id = ${jobId} and project_id = ${projectId} limit 1`))[0];
+      let actorId = jobRow?.created_by ?? null;
+      if (!actorId) {
+        const projectRow = rows<{ owner_id?: string | null }>(await db.execute(sql`select owner_id from projects where id = ${projectId} limit 1`))[0];
+        actorId = projectRow?.owner_id ?? null;
+      }
+      if (!canUseYoutube(actorId)) {
+        const message = "YouTube is coming soon.";
+        await updateDestination(projectId, destinationId, { status: "failed", error_message: message, error_code: "youtube_coming_soon", provider_receipt: { message, live: true } });
+        await db.execute(sql`insert into relay_events (project_id, job_id, event_type, payload)
+          values (${projectId}, ${jobId}, 'job.failed', ${JSON.stringify({ provider, error: message })}::jsonb)`);
+        return false;
+      }
+    }
     const account = await buildAccount(projectId, provider);
     const enriched = await enrichPayload(projectId, payload);
     const api = adapters();

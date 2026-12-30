@@ -370,6 +370,8 @@ export async function handleRelayOAuthCallback(provider: string, query: URLSearc
 
   const { isRelayPublishingEnabled } = await import("../relayFeature.js");
   if (!isRelayPublishingEnabled(row.user_id)) return back(row.project_id, { oauth: "failed", reason: "state" });
+  const { canUseYoutube } = await import("../relayFeature.js");
+  if (p === "youtube" && !canUseYoutube(row.user_id)) return back(row.project_id, { oauth: "failed", reason: "youtube-coming-soon" });
 
   const providerError = query.get("error");
   if (providerError) {

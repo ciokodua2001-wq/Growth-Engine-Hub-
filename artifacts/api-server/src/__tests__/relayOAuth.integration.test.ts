@@ -66,6 +66,8 @@ const PROVIDER_ENV = {
 beforeEach(async () => {
   Object.assign(process.env, PROVIDER_ENV, {
     RELAY_PUBLISHING_ENABLED: "true",
+    RELAY_YOUTUBE_PUBLIC_ENABLED: "false",
+    RELAY_YOUTUBE_TESTER_IDS: `${USER_A},${USER_B}`,
     TOKEN_ENCRYPTION_KEY: "b".repeat(64),
     PUBLIC_APP_URL: "https://dev.usegrowthforge.com",
     INSTAGRAM_LOGIN_MODE: "instagram",
@@ -88,6 +90,8 @@ afterAll(async () => {
     await db.delete(usersTable).where(eq(usersTable.id, id));
   }
   delete process.env.RELAY_PUBLISHING_ENABLED;
+  delete process.env.RELAY_YOUTUBE_PUBLIC_ENABLED;
+  delete process.env.RELAY_YOUTUBE_TESTER_IDS;
 });
 
 async function stateRow(stateId: string) {
@@ -214,6 +218,20 @@ describe("Relay OAuth callback", () => {
     };
     const cb = await request(app).get(`/api/relay/oauth/callback/youtube?state=${state}&code=yt-code`);
     expect(cb.headers.location).toBe(`https://dev.usegrowthforge.com/projects/${projectA}/social?provider=youtube&oauth=failed&reason=no-channel`);
+    const r = (await db.execute(sql`select count(*)::int as n from relay_accounts where project_id = ${projectA} and provider = 'youtube'`)) as unknown as { rows: Array<{ n: number }> };
+    expect(r.rows[0]!.n).toBe(0);
+  });
+
+  it("refuses YouTube OAuth callback when the user is not an authorized tester", async () => {
+    const start = await request(app).post(`/api/projects/${projectA}/relay/oauth/start`).send({ id: "youtube" });
+    expect(start.status).toBe(200);
+    const state = new URL(start.body.url).searchParams.get("state")!;
+    delete process.env.RELAY_YOUTUBE_TESTER_IDS;
+    delete process.env.RELAY_YOUTUBE_PUBLIC_ENABLED;
+    fetchHandler = () => { throw new Error("provider must not be called for a blocked YouTube callback"); };
+    const cb = await request(app).get(`/api/relay/oauth/callback/youtube?state=${state}&code=yt-code`);
+    expect(cb.status).toBe(303);
+    expect(cb.headers.location).toBe(`https://dev.usegrowthforge.com/projects/${projectA}/social?provider=youtube&oauth=failed&reason=youtube-coming-soon`);
     const r = (await db.execute(sql`select count(*)::int as n from relay_accounts where project_id = ${projectA} and provider = 'youtube'`)) as unknown as { rows: Array<{ n: number }> };
     expect(r.rows[0]!.n).toBe(0);
   });

@@ -29,6 +29,7 @@ vi.mock("../lib/relay/mediaBridge.js", async (importOriginal) => {
 });
 
 const { default: relayRouter, relayMediaRouter } = await import("../routes/relay.js");
+const { dispatchJob } = await import("../lib/relay/live.js");
 const { signRelayMedia } = await import("../lib/relay/mediaBridge.js");
 
 const app = express();
@@ -49,6 +50,8 @@ let projectB = 0;
 beforeEach(async () => {
   process.env.RELAY_PUBLISHING_ENABLED = "true";
   process.env.TOKEN_ENCRYPTION_KEY = "a".repeat(64);
+  process.env.RELAY_YOUTUBE_TESTER_IDS = `${USER_A},${USER_B}`;
+  delete process.env.RELAY_YOUTUBE_PUBLIC_ENABLED;
   currentUser = USER_A;
   if (!projectA) {
     projectA = await makeUserAndProject(USER_A, "Relay Project A");
@@ -62,6 +65,7 @@ afterAll(async () => {
     await db.delete(usersTable).where(eq(usersTable.id, id));
   }
   delete process.env.RELAY_PUBLISHING_ENABLED;
+  delete process.env.RELAY_YOUTUBE_TESTER_IDS;
 });
 
 const PNG = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from([0, 0, 0, 13]), Buffer.from("IHDR"), Buffer.alloc(16)]);
@@ -231,5 +235,86 @@ describe("Relay disconnect and signed media", () => {
     // Tampered extension is rejected
     const badExt = await request(app).get(`/api/relay/media/${assetId}/${expiry}/${goodSig}.jpg`);
     expect(badExt.status).toBe(404);
+  });
+});
+
+describe("YouTube temporary public-access restriction", () => {
+  it("shows Coming soon state to ordinary customers and blocks direct API use", async () => {
+    delete process.env.RELAY_YOUTUBE_PUBLIC_ENABLED;
+    delete process.env.RELAY_YOUTUBE_TESTER_IDS;
+    currentUser = USER_A;
+
+    const state = await request(app).get(`/api/projects/${projectA}/relay/state`);
+    expect(state.status).toBe(200);
+    expect(state.body.youtubeAccess).toEqual({ publicEnabled: false, tester: false, allowed: false });
+    // Channel metadata still exists for compatibility; only access is restricted.
+    expect(state.body.channels.youtube).toBeTruthy();
+
+    const draft = { caption: "Customer YouTube attempt", variants: {} };
+    const check = await request(app).post(`/api/projects/${projectA}/relay/check`).send({ draft, channels: ["youtube"] });
+    expect(check.status).toBe(403);
+    expect(check.body.error).toBe("YouTube is coming soon.");
+
+    const publish = await request(app).post(`/api/projects/${projectA}/relay/publish`).send({ draft, channels: ["youtube"], confirmed: true, key: "yt-blocked-customer" });
+    expect(publish.status).toBe(403);
+    expect(publish.body.error).toBe("YouTube is coming soon.");
+
+    const start = await request(app).post(`/api/projects/${projectA}/relay/oauth/start`).send({ id: "youtube" });
+    expect(start.status).toBe(403);
+    expect(start.body.error).toBe("YouTube is coming soon.");
+
+    const connect = await request(app).post(`/api/projects/${projectA}/relay/oauth/connect`).send({ id: "youtube" });
+    expect(connect.status).toBe(403);
+    expect(connect.body.error).toBe("YouTube is coming soon.");
+
+    const choices = await request(app).post(`/api/projects/${projectA}/relay/oauth/choices`).send({ id: "youtube", select: "abc" });
+    expect(choices.status).toBe(403);
+    const select = await request(app).post(`/api/projects/${projectA}/relay/oauth/select`).send({ id: "youtube", accountId: "UC-1", select: "abc" });
+    expect(select.status).toBe(403);
+
+    // Other platforms remain fully actionable for the same customer.
+    const fbCheck = await request(app).post(`/api/projects/${projectA}/relay/check`).send({ draft, channels: ["linkedin", "instagram", "facebook"] });
+    expect(fbCheck.status).toBe(200);
+    expect(Array.isArray(fbCheck.body)).toBe(true);
+  });
+
+  it("keeps full YouTube access for designated internal testers", async () => {
+    process.env.RELAY_YOUTUBE_PUBLIC_ENABLED = "false";
+    process.env.RELAY_YOUTUBE_TESTER_IDS = USER_A;
+    currentUser = USER_A;
+
+    const state = await request(app).get(`/api/projects/${projectA}/relay/state`);
+    expect(state.body.youtubeAccess).toEqual({ publicEnabled: false, tester: true, allowed: true });
+
+    const draft = { caption: "Tester YouTube attempt", variants: {} };
+    const check = await request(app).post(`/api/projects/${projectA}/relay/check`).send({ draft, channels: ["youtube"] });
+    expect(check.status).toBe(200);
+
+    const connect = await request(app).post(`/api/projects/${projectA}/relay/oauth/connect`).send({ id: "youtube" });
+    expect(connect.status).toBe(201);
+    const afterConnect = await request(app).get(`/api/projects/${projectA}/relay/state`);
+    expect(afterConnect.body.accounts.youtube).toBeTruthy();
+  });
+
+  it("fails queued YouTube live jobs for ordinary customers without calling the provider", async () => {
+    process.env.RELAY_YOUTUBE_PUBLIC_ENABLED = "false";
+    process.env.RELAY_YOUTUBE_TESTER_IDS = "";
+    const jobId = randomUUID();
+    await db.execute(sql`insert into relay_jobs (id, project_id, mode, status, content_snapshot, idempotency_key, created_by)
+      values (${jobId}, ${projectA}, 'live', 'queued', ${JSON.stringify({ jobs: [{ channel: "youtube", payload: { title: "t" } }] })}::jsonb, ${`queued-${jobId}`}, ${USER_A})`);
+    await db.execute(sql`insert into relay_job_destinations (job_id, project_id, provider, provider_account_id, status)
+      values (${jobId}, ${projectA}, 'youtube', 'UC-existing', 'queued')`);
+    await dispatchJob(projectA, jobId);
+    const dest = (await db.execute(sql`select status, error_code, error_message from relay_job_destinations where job_id = ${jobId}`)) as unknown as { rows: Array<{ status: string; error_code: string | null; error_message: string | null }> };
+    expect(dest.rows[0]).toEqual({ status: "failed", error_code: "youtube_coming_soon", error_message: "YouTube is coming soon." });
+    const job = (await db.execute(sql`select status from relay_jobs where id = ${jobId}`)) as unknown as { rows: Array<{ status: string }> };
+    expect(job.rows[0]!.status).toBe("failed");
+  });
+
+  it("restoring the public flag makes YouTube available to ordinary customers again", async () => {
+    process.env.RELAY_YOUTUBE_PUBLIC_ENABLED = "true";
+    delete process.env.RELAY_YOUTUBE_TESTER_IDS;
+    const state = await request(app).get(`/api/projects/${projectA}/relay/state`);
+    expect(state.body.youtubeAccess).toEqual({ publicEnabled: true, tester: false, allowed: true });
   });
 });

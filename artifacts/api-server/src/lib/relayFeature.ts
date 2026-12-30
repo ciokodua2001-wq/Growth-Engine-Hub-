@@ -10,6 +10,8 @@ export interface RelayFeatureEnv {
   RELAY_PUBLISHING_ENABLED?: string;
   RELAY_PUBLISHING_TESTER_IDS?: string;
   RELAY_LIVE_PUBLISH?: string;
+  RELAY_YOUTUBE_PUBLIC_ENABLED?: string;
+  RELAY_YOUTUBE_TESTER_IDS?: string;
 }
 
 function flag(value: string | undefined): string {
@@ -40,4 +42,26 @@ export function isRelayLivePublishEnabled(env: RelayFeatureEnv = process.env as 
 /** Whether live publication is permitted for this specific user. */
 export function canRelayLivePublish(userId: string | null | undefined, env: RelayFeatureEnv = process.env as RelayFeatureEnv): boolean {
   return isRelayLivePublishEnabled(env) && isRelayPublishingEnabled(userId, env);
+}
+
+/**
+ * Temporary public-access switch for YouTube while Google OAuth / API approval
+ * is pending. Fail-closed: public YouTube access is off unless explicitly
+ * enabled ("true" / "1" / "on").
+ */
+export function isYoutubePublicEnabled(env: RelayFeatureEnv = process.env as RelayFeatureEnv): boolean {
+  const value = flag(env.RELAY_YOUTUBE_PUBLIC_ENABLED);
+  return value === "true" || value === "1" || value === "on";
+}
+
+/** Internal testers (and delegated verification reviewers) retain full YouTube access. */
+export function isYoutubeTester(userId: string | null | undefined, env: RelayFeatureEnv = process.env as RelayFeatureEnv): boolean {
+  if (!userId) return false;
+  const list = (env.RELAY_YOUTUBE_TESTER_IDS ?? "").split(",").map(s => s.trim()).filter(Boolean);
+  return list.includes(userId);
+}
+
+/** Whether this user may see/use the YouTube integration right now. */
+export function canUseYoutube(userId: string | null | undefined, env: RelayFeatureEnv = process.env as RelayFeatureEnv): boolean {
+  return isYoutubePublicEnabled(env) || isYoutubeTester(userId, env);
 }

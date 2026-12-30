@@ -1,12 +1,12 @@
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import express from "express";
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db, videosTable, assetsTable, socialPostsTable, adCreativesTable } from "@workspace/db";
 import { refreshSignedObjectURL, signObjectURL } from "../lib/objectStorage.js";
 import { requireProjectOwnershipParam } from "../lib/authz.js";
 import { getAuth } from "../lib/supabaseAuth.js";
-import { isRelayPublishingEnabled, isRelayLivePublishEnabled } from "../lib/relayFeature.js";
+import { isRelayPublishingEnabled, isRelayLivePublishEnabled, canUseYoutube, isYoutubePublicEnabled, isYoutubeTester } from "../lib/relayFeature.js";
 import { identifyUpload } from "../lib/relay/media-types.js";
 import { mp4Duration } from "../lib/relay/media.js";
 import {
@@ -46,6 +46,16 @@ function projectIdOf(req: Request): number {
   return Number(req.params.projectId);
 }
 
+function denyYoutubeIfBlocked(req: Request, res: Response, provider: string): boolean {
+  if (provider !== "youtube" || canUseYoutube(getAuth(req).userId)) return false;
+  res.status(403).json({ error: "YouTube is coming soon." });
+  return true;
+}
+
+function includesYoutube(channels: unknown): boolean {
+  return Array.isArray(channels) && channels.includes("youtube");
+}
+
 /** GET /api/projects/:projectId/relay/state */
 router.get("/projects/:projectId/relay/state", async (req, res): Promise<void> => {
   try {
@@ -55,7 +65,11 @@ router.get("/projects/:projectId/relay/state", async (req, res): Promise<void> =
       livePublish: isRelayLivePublishEnabled(),
       enabled: !!userId,
     });
-    res.json({ ...state, providerConfig: relayPublicProviderConfig() });
+    res.json({
+      ...state,
+      youtubeAccess: { publicEnabled: isYoutubePublicEnabled(), tester: isYoutubeTester(userId), allowed: canUseYoutube(userId) },
+      providerConfig: relayPublicProviderConfig(),
+    });
   } catch (err) { fail(res, err, 500); }
 });
 
@@ -188,6 +202,7 @@ router.post("/projects/:projectId/relay/check", async (req, res): Promise<void> 
   try {
     const projectId = projectIdOf(req);
     const draft = await cleanRelayDraft(projectId, req.body?.draft);
+    if (includesYoutube(req.body?.channels) && denyYoutubeIfBlocked(req, res, "youtube")) return;
     const ids = Array.isArray(req.body?.channels) ? req.body.channels.filter((id: string) => !!relayChannel(id)) : [];
     const accounts = await listRelayAccounts(projectId);
     const connected: Record<string, boolean> = {};
@@ -203,6 +218,7 @@ router.post("/projects/:projectId/relay/check", async (req, res): Promise<void> 
 router.post("/projects/:projectId/relay/publish", async (req, res): Promise<void> => {
   try {
     const userId = getAuth(req).userId!;
+    if (includesYoutube(req.body?.channels) && denyYoutubeIfBlocked(req, res, "youtube")) return;
     if (isRelayLivePublishEnabled()) {
       const batch = await publishRelayLive(projectIdOf(req), userId, req.body ?? {});
       res.status(201).json(batch);
@@ -221,7 +237,9 @@ router.post("/projects/:projectId/relay/publish", async (req, res): Promise<void
 router.post("/projects/:projectId/relay/oauth/start", async (req, res): Promise<void> => {
   try {
     const userId = getAuth(req).userId!;
-    const result = await beginRelayOAuth(projectIdOf(req), userId, String(req.body?.id ?? ""));
+    const provider = String(req.body?.id ?? "");
+    if (denyYoutubeIfBlocked(req, res, provider)) return;
+    const result = await beginRelayOAuth(projectIdOf(req), userId, provider);
     res.json(result);
   } catch (err) { fail(res, err); }
 });
@@ -231,6 +249,7 @@ router.post("/projects/:projectId/relay/oauth/connect", async (req, res): Promis
   try {
     const userId = getAuth(req).userId!;
     const provider = String(req.body?.id ?? "") as RelayProvider;
+    if (denyYoutubeIfBlocked(req, res, provider)) return;
     const account = await simulateRelayConnect(projectIdOf(req), provider, userId);
     res.status(201).json(account);
   } catch (err) { fail(res, err); }
@@ -240,7 +259,9 @@ router.post("/projects/:projectId/relay/oauth/connect", async (req, res): Promis
 router.post("/projects/:projectId/relay/oauth/choices", async (req, res): Promise<void> => {
   try {
     const userId = getAuth(req).userId!;
-    const choices = await listRelayOAuthSelection(projectIdOf(req), userId, String(req.body?.id ?? ""), String(req.body?.select ?? ""));
+    const provider = String(req.body?.id ?? "");
+    if (denyYoutubeIfBlocked(req, res, provider)) return;
+    const choices = await listRelayOAuthSelection(projectIdOf(req), userId, provider, String(req.body?.select ?? ""));
     res.json({ choices });
   } catch (err) { fail(res, err); }
 });
@@ -249,7 +270,9 @@ router.post("/projects/:projectId/relay/oauth/choices", async (req, res): Promis
 router.post("/projects/:projectId/relay/oauth/select", async (req, res): Promise<void> => {
   try {
     const userId = getAuth(req).userId!;
-    const account = await selectRelayOAuthDestination(projectIdOf(req), userId, String(req.body?.id ?? ""), String(req.body?.accountId ?? ""), String(req.body?.select ?? ""));
+    const provider = String(req.body?.id ?? "");
+    if (denyYoutubeIfBlocked(req, res, provider)) return;
+    const account = await selectRelayOAuthDestination(projectIdOf(req), userId, provider, String(req.body?.accountId ?? ""), String(req.body?.select ?? ""));
     res.json(account);
   } catch (err) { fail(res, err); }
 });
@@ -266,6 +289,9 @@ router.post("/projects/:projectId/relay/retry", async (req, res): Promise<void> 
   try {
     const id = Number(req.body?.id);
     if (!Number.isInteger(id)) { res.status(400).json({ error: "Job not found." }); return; }
+    const destResult = await db.execute(sql`select provider from relay_job_destinations where id = ${id} and project_id = ${projectIdOf(req)} limit 1`);
+    const destProvider = ((destResult as unknown as { rows?: Array<{ provider: string }> }).rows ?? [])[0]?.provider ?? "";
+    if (denyYoutubeIfBlocked(req, res, destProvider)) return;
     if (await relayDestinationIsLive(projectIdOf(req), id)) {
       res.json(await retryRelayLiveDestination(projectIdOf(req), id));
       return;
