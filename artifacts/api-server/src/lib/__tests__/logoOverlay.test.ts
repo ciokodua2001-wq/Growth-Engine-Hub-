@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildLogoOverlayFilter } from "../ffmpegAssembler.js";
+import { buildLogoOverlayFilter, computeVideoLogoPlacement } from "../ffmpegAssembler.js";
 
 describe("buildLogoOverlayFilter (badge can never be stretched or pushed off-frame)", () => {
   it("sizes the badge from absolute frame pixels, not scale2ref ratios", () => {
@@ -60,5 +60,34 @@ describe("buildLogoOverlayFilter (badge can never be stretched or pushed off-fra
     const f = buildLogoOverlayFilter({ frameWidth: 1080, frameHeight: 1920, x: 0.5, y: 0.5, scale: 0.2 });
     expect(f).toContain("format=rgba");
     expect(f.match(/setsar=1/g)?.length).toBe(2);
+  });
+});
+
+describe("computeVideoLogoPlacement (aspect-aware video branding)", () => {
+  it("sizes the badge from the short edge and keeps it even", () => {
+    for (const [w, h] of [[1080, 1920], [1920, 1080], [1080, 1080], [720, 1280]] as const) {
+      const p = computeVideoLogoPlacement(w, h, "br");
+      expect(p.logoWidth % 2).toBe(0);
+      expect(p.logoWidth).toBeLessThanOrEqual(Math.round(Math.min(w, h) * 0.12) + 1);
+      expect(p.logoWidth).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it("never places the badge past the safe margin on any edge", () => {
+    for (const [w, h] of [[1080, 1920], [1920, 1080], [1080, 1080]] as const) {
+      for (const pos of ["br", "bl", "tr", "tl"] as const) {
+        const p = computeVideoLogoPlacement(w, h, pos);
+        const x = Number(p.xExpr);
+        expect(x).toBeGreaterThanOrEqual(p.margin);
+        expect(x + p.logoWidth).toBeLessThanOrEqual(w - p.margin + 0.5);
+        if (pos === "tl" || pos === "tr") expect(p.yExpr).toBe(String(p.margin));
+        else expect(p.yExpr).toBe(`H-oh-${p.margin}`);
+      }
+    }
+  });
+
+  it("caps an oversized ratio so the badge can never fill the frame", () => {
+    const p = computeVideoLogoPlacement(1000, 1000, "br", 5);
+    expect(p.logoWidth).toBeLessThanOrEqual(500);
   });
 });

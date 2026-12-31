@@ -606,7 +606,7 @@ function fitText(text: string, desiredFont: number, minFont: number, maxWidth: n
   }
   throw new StudioCompositionError(
     "text_too_long",
-    `The requested text does not fit the creative at a legible size: "${normalized.slice(0, 48)}${normalized.length > 48 ? "…" : ""}"`,
+    `The requested text does not fit the creative at a legible size: "${normalized.slice(0, 48)}${normalized.length > 48 ? "..." : ""}"`,
   );
 }
 
@@ -616,11 +616,56 @@ function detectOrientation(w: number, h: number): StudioOrientation {
   return "square";
 }
 
+/**
+ * Subject-aware placement: measure edge energy (fine detail) in the two
+ * reserved regions of the actual background and prefer the calmer one as the
+ * text surface. Without this the panel always lands on the orientation
+ * default (usually the bottom), which can sit on top of a face or product.
+ *
+ * The prompt asks the generator to leave the default region clear, so the
+ * alternative is chosen only when it is clearly calmer (25% less detail),
+ * and any analysis failure falls back to the default.
+ */
+export async function chooseQuietRegion(image: Buffer, fallback: ReservedRegion): Promise<ReservedRegion> {
+  try {
+    const { data, info } = await sharp(image)
+      .resize(64, 64, { fit: "inside" })
+      .greyscale()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const w = info.width;
+    const h = info.height;
+    if (w < 4 || h < 4) return fallback;
+    const energy = (x0: number, y0: number, x1: number, y1: number) => {
+      let sum = 0;
+      let count = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const i = y * w + x;
+          const v = data[i] ?? 0;
+          if (x + 1 < w) sum += Math.abs(v - (data[i + 1] ?? v));
+          if (y + 1 < h) sum += Math.abs(v - (data[i + w] ?? v));
+          count++;
+        }
+      }
+      return count > 0 ? sum / count : 0;
+    };
+    const bottom = energy(0, Math.floor(h * 0.55), w, h);
+    const right = energy(Math.floor(w * 0.6), 0, w, h);
+    const other: ReservedRegion = fallback === "bottom" ? "right" : "bottom";
+    const fallbackEnergy = fallback === "bottom" ? bottom : right;
+    const otherEnergy = fallback === "bottom" ? right : bottom;
+    return otherEnergy < fallbackEnergy * 0.75 ? other : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-function buildBoxes(spec: StudioTextSpec, canvasW: number, canvasH: number, scale: number, hasLogo: boolean, design: StudioDesignProfile): { panel: StudioPanel; inner: StudioLayout["inner"]; boxes: StudioLayoutBox[] } {
+function buildBoxes(spec: StudioTextSpec, canvasW: number, canvasH: number, scale: number, hasLogo: boolean, design: StudioDesignProfile, regionOverride?: ReservedRegion): { panel: StudioPanel; inner: StudioLayout["inner"]; boxes: StudioLayoutBox[] } {
   const orientation = detectOrientation(canvasW, canvasH);
-  const region = reservedRegionFor(orientation);
+  const region = regionOverride ?? reservedRegionFor(orientation);
   const k = clamp(Math.min(canvasW, canvasH) / 1024, 0.55, 1.6) * scale;
   const margin = Math.round(clamp(26 * k, 14, 52));
   const padding = Math.round(clamp((design.surface === "card" ? 44 : 40) * k, 20, 90));
@@ -745,12 +790,12 @@ export function validateStudioLayout(layout: StudioLayout, spec: StudioTextSpec)
   }
 }
 
-export function planStudioOverlay(spec: StudioTextSpec, canvas: { width: number; height: number }, hasLogo: boolean, design?: StudioDesignProfile): StudioLayout {
+export function planStudioOverlay(spec: StudioTextSpec, canvas: { width: number; height: number }, hasLogo: boolean, design?: StudioDesignProfile, region?: ReservedRegion): StudioLayout {
   if (!spec.needsOverlay) throw new StudioCompositionError("not_requested", "No commercial text overlay was requested.");
   const prof = design ?? selectStudioDesign({ ctx: null, businessName: spec.businessName });
   let lastReason = "";
   for (let scale = 1.0; scale >= 0.55; scale -= 0.05) {
-    const { panel, inner, boxes } = buildBoxes(spec, canvas.width, canvas.height, scale, hasLogo, prof);
+    const { panel, inner, boxes } = buildBoxes(spec, canvas.width, canvas.height, scale, hasLogo, prof, region);
     const layout: StudioLayout = {
       canvas: { width: canvas.width, height: canvas.height },
       orientation: detectOrientation(canvas.width, canvas.height),
@@ -957,7 +1002,9 @@ export async function composeStudioCreative(params: ComposeStudioParams): Promis
     businessName: spec.businessName,
     language: params.language,
   });
-  const layout = planStudioOverlay(spec, { width, height }, hasLogo, design);
+  const orientation = height > width * 1.15 ? "portrait" : width > height * 1.15 ? "landscape" : "square";
+  const quietRegion = await chooseQuietRegion(canvasBackground, reservedRegionFor(orientation));
+  const layout = planStudioOverlay(spec, { width, height }, hasLogo, design, quietRegion);
 
   let logoDataUri: string | null = null;
   if (hasLogo && spec.logoUrl) {

@@ -38,6 +38,7 @@ import {
 import { requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { resolveReportBranding } from "../lib/reportBranding.js";
 import { buildPdfBuffer, pdfHeader, stampFooters, PDF_W } from "../lib/reportPdf.js";
+import { loadSeoAnalytics, describeSeoIntelligence } from "../lib/seoAnalytics.js";
 import { getAccountBranding } from "../lib/accountBranding.js";
 
 const router: IRouter = Router();
@@ -430,6 +431,8 @@ router.get("/projects/:id/analytics", async (req, res): Promise<void> => {
     const socialReach      = Number(social.totalReach     ?? 0);
     const socialEngagement = Number(social.totalLikes     ?? 0) + Number(social.totalComments ?? 0);
 
+    const seo = await loadSeoAnalytics(projectId).catch(() => null);
+
     res.json({
       projectId,
       period: "last_30_days",
@@ -461,6 +464,8 @@ router.get("/projects/:id/analytics", async (req, res): Promise<void> => {
       // Legacy compat
       websiteTraffic:   socialReach,
       leads:            camp.totalConversions == null ? null : Number(camp.totalConversions),
+      // SEO intelligence (see lib/seoAnalytics.ts for provenance)
+      seo,
     });
   } catch (err) {
     req.log.error({ err }, "GET /projects/:id/analytics failed");
@@ -637,10 +642,23 @@ router.post("/projects/:id/reports", requireActiveSubscription, async (req, res)
     { metric: "ROAS", value: totals.roas, change: null, trend: "unavailable" as const },
   ].filter((k) => (k.metric === "ROAS" ? totals.spend > 0 : (k.value ?? 0) > 0));
 
+  const seoSnapshot = await loadSeoAnalytics(projectId).catch(() => null);
+  const seoBlock = seoSnapshot ? describeSeoIntelligence(seoSnapshot) : "SEO intelligence unavailable.";
+  if (seoSnapshot) {
+    if (seoSnapshot.content.blogPosts.total > 0) {
+      kpiTrends.push({ metric: "SEO Blog Posts", value: seoSnapshot.content.blogPosts.total, change: null, trend: "unavailable" as const });
+    }
+    if (seoSnapshot.keywords.total > 0) {
+      kpiTrends.push({ metric: "Target Keywords", value: seoSnapshot.keywords.total, change: null, trend: "unavailable" as const });
+    }
+  }
+  const seoLine = seoSnapshot
+    ? ` SEO: ${seoSnapshot.keywords.total} target keywords, ${seoSnapshot.content.blogPosts.total} blog posts, ${seoSnapshot.content.metaTagPages} meta-tag pages, ${seoSnapshot.content.schemaBlocks} schema blocks; external search metrics unavailable (Search Console not connected).`
+    : "";
   const metricBlock = kpiTrends.map((k) => `${k.metric}: ${k.value}`).join(", ");
 
   const ctx = await getGroundingContext(projectId);
-  let summary = `${type.charAt(0).toUpperCase() + type.slice(1)} performance report for the ${period} period. Measured results: ${metricBlock || "limited verified data"}.`;
+  let summary = `${type.charAt(0).toUpperCase() + type.slice(1)} performance report for the ${period} period. Measured results: ${metricBlock || "limited verified data"}.${seoLine}`;
   let recommendations = "Review the measured metrics above and connect additional data sources to deepen this report.";
 
   if (ctx) {
@@ -662,7 +680,10 @@ router.post("/projects/:id/reports", requireActiveSubscription, async (req, res)
 This is a ${type} performance report for the ${period} period. Verified campaign metrics (totals across ${campaigns.length} campaign(s)):
 ${metricBlock || "No metrics supplied"}
 
-Report these measured numbers honestly. Do not claim positive growth or change the data does not show.
+SEO intelligence (stored project records only - never invent external search data):
+${seoBlock}
+
+Report these measured numbers honestly. Do not claim positive growth or change the data does not show. Include the SEO findings where relevant (keywords, blog posts, pages, watchdog).
 Return JSON:
 {
   "summary": "2-4 sentence narrative summary grounded in the measured metrics and this business",

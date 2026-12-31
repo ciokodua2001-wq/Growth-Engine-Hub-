@@ -525,19 +525,16 @@ async function encodeFormat(opts: EncodeOptions): Promise<void> {
   // Step 3: Logo overlay (if provided)
   let videoLabel = "vcat";
   if (logoIdx !== null) {
-    const logoW = Math.round(width * 0.12);
-    const posMap: Record<string, string> = {
-      br: `${width - logoW - 20}:${height}-oh-20`,
-      bl: `20:${height}-oh-20`,
-      tr: `${width - logoW - 20}:20`,
-      tl: `20:20`,
-    };
-    const overlayXY = posMap[logoPosition] ?? posMap.br;
+    // Aspect-aware placement: size the badge off the SHORT edge and keep a
+    // proportional safe margin, so it can never dominate a portrait frame or
+    // sit flush against the border.
+    const placement = computeVideoLogoPlacement(width, height, logoPosition);
+    const overlayXY = `${placement.xExpr}:${placement.yExpr}`;
 
     // Scale logo, apply opacity, then overlay
     const alphaVal = Math.max(0, Math.min(1, logoOpacity)).toFixed(2);
     filters.push(
-      `[${logoIdx}:v]scale=${logoW}:-1,format=rgba,colorchannelmixer=aa=${alphaVal}[logo_scaled]`,
+      `[${logoIdx}:v]scale=${placement.logoWidth}:-2,format=rgba,colorchannelmixer=aa=${alphaVal}[logo_scaled]`,
     );
     filters.push(`[${videoLabel}][logo_scaled]overlay=${overlayXY}:format=auto:eval=init[vlogo]`);
     videoLabel = "vlogo";
@@ -1110,6 +1107,34 @@ function runFFmpeg(args: string[]): Promise<void> {
  * from the PNG's own aspect ratio, so the badge can never be distorted, and
  * `overlay` centres it on the caller's 0..1 anchor in real frame pixels.
  */
+/**
+ * Brand-protection placement for the assembled-video logo badge.
+ *
+ * Sizes the badge from the SHORT edge (so a portrait video or a cropped
+ * landscape frame can never be dominated by the logo), keeps a proportional
+ * safe margin, and keeps the height even via `scale=...:-2` so yuv420p
+ * composition stays clean.
+ */
+export function computeVideoLogoPlacement(
+  frameWidth: number,
+  frameHeight: number,
+  position: "br" | "bl" | "tr" | "tl" = "br",
+  ratio = 0.12,
+): { logoWidth: number; xExpr: string; yExpr: string; margin: number } {
+  const w = Math.max(2, Math.round(frameWidth) || 1080);
+  const h = Math.max(2, Math.round(frameHeight) || 1920);
+  const short = Math.min(w, h);
+  const margin = Math.max(16, Math.round(short * 0.03));
+  const usable = Math.max(2, short - 2 * margin);
+  const target = Math.max(2, Math.min(short * Math.max(0.02, Math.min(0.5, ratio)), usable));
+  const logoWidth = Math.max(2, Math.round(target / 2) * 2);
+  const left = position === "bl" || position === "tl";
+  const top = position === "tl" || position === "tr";
+  const xExpr = left ? `${margin}` : `${w - logoWidth - margin}`;
+  const yExpr = top ? `${margin}` : `H-oh-${margin}`;
+  return { logoWidth, xExpr, yExpr, margin };
+}
+
 export function buildLogoOverlayFilter(opts: {
   frameWidth: number;
   frameHeight: number;

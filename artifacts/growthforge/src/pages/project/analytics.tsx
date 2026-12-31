@@ -19,6 +19,7 @@ import {
   Loader2, Zap, FileText, ChevronDown, ChevronUp, Download,
   BarChart2, TrendingUp, Mail, Share2, Megaphone, Video,
   Database, CheckCircle2, AlertCircle,
+  Search,
 } from "lucide-react";
 import { TrialGate } from "@/components/ui/trial-gate";
 import { useCurrentUser } from "@/hooks/use-current-user";
@@ -43,6 +44,16 @@ function fmtCurrency(n: number | undefined | null) {
 function fmtRoas(n: number | undefined | null) {
   if (!n) return "-";
   return `${n.toFixed(2)}x`;
+}
+
+interface SeoAnalyticsSnapshot {
+  keywords: { total: number; coveredByBlogPosts: number };
+  content: {
+    blogPosts: { total: number; published: number; averageWords: number };
+    metaTagPages: number; schemaBlocks: number; sitemapPages: number | null; comparisonPages: number;
+  };
+  watchdog: { available: boolean; weekOf: string | null; headline: string | null; actionCount: number };
+  externalSearch: { available: boolean; reason: string; note: string };
 }
 
 /* ── sub-components ─────────────────────────────────────────── */
@@ -160,6 +171,7 @@ export default function ProjectAnalytics() {
   const hasAnyData   = hasAdData || hasSocial || hasEmail || hasContent;
 
   const connectedPlatforms: string[] = (analytics?.connectedPlatforms as string[] | undefined) ?? [];
+  const seo = (analytics as unknown as { seo?: SeoAnalyticsSnapshot } | undefined)?.seo;
 
   return (
     <div className="p-4 sm:p-6 md:p-8 w-full max-w-5xl">
@@ -306,6 +318,34 @@ export default function ProjectAnalytics() {
               <KpiCard label="Ad Creatives" value={fmt(analytics.adsGenerated)} icon={Megaphone} color="text-cyan-400" empty={!analytics.adsGenerated} delay={0.1} />
             </div>
           </div>
+
+          {/* ── SEO Intelligence ──────────────────────── */}
+          {seo && (
+            <div className="mb-8">
+              <SectionHeader
+                icon={Search}
+                title="SEO Intelligence"
+                badge={seo.keywords.total > 0 || seo.content.blogPosts.total > 0 ? "From your SEO tools" : undefined}
+              />
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
+                <KpiCard label="Target Keywords" value={fmt(seo.keywords.total)} sub={seo.keywords.total > 0 ? `${seo.keywords.coveredByBlogPosts} covered by blog posts` : undefined} icon={Search} color="text-cyan-400" empty={seo.keywords.total === 0} delay={0} />
+                <KpiCard label="Blog Posts" value={fmt(seo.content.blogPosts.total)} sub={seo.content.blogPosts.total > 0 ? `${seo.content.blogPosts.published} complete · avg ${seo.content.blogPosts.averageWords} words` : undefined} icon={FileText} color="text-primary" empty={seo.content.blogPosts.total === 0} delay={0.05} />
+                <KpiCard label="SEO Assets" value={fmt(seo.content.metaTagPages + seo.content.schemaBlocks + (seo.content.sitemapPages ?? 0))} sub="meta tags · schema · sitemap pages" icon={Megaphone} color="text-violet-400" empty={seo.content.metaTagPages + seo.content.schemaBlocks + (seo.content.sitemapPages ?? 0) === 0} delay={0.1} />
+                <KpiCard label="Comparison Pages" value={fmt(seo.content.comparisonPages)} icon={TrendingUp} color="text-emerald-400" empty={seo.content.comparisonPages === 0} delay={0.15} />
+              </div>
+              <div className="p-4 rounded-xl border border-white/10 bg-white/2 text-xs text-muted-foreground leading-relaxed">
+                {seo.watchdog.available ? (
+                  <span className="font-medium text-foreground">SEO Watchdog ({seo.watchdog.weekOf}): "{seo.watchdog.headline}" · {seo.watchdog.actionCount} action(s)</span>
+                ) : (
+                  <span>SEO Watchdog: no weekly review generated yet.</span>
+                )}
+                <div className="mt-2 flex items-start gap-2">
+                  <AlertCircle className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <span>{seo.externalSearch.note}</span>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* ── Activity Chart ────────────────────────── */}
           {analytics.chartData && analytics.chartData.length > 0 && (

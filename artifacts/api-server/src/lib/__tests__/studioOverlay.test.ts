@@ -1,6 +1,7 @@
 import sharp from "sharp";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
+  chooseQuietRegion,
   composeStudioCreative,
   deriveAutomaticStudioText,
   deriveStudioBusinessName,
@@ -495,5 +496,47 @@ describe("Automatic branded composition for a blank brief", () => {
         expect(rendered).toContain(spec.website);
       }
     }
+  });
+});
+
+describe("chooseQuietRegion (subject-aware text placement)", () => {
+  it("prefers a clearly calmer region over the orientation default", async () => {
+    const w = 320;
+    const h = 320;
+    const raw = Buffer.alloc(w * h * 3);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 3;
+        if (x >= Math.floor(w * 0.6)) {
+          raw[i] = 128; raw[i + 1] = 128; raw[i + 2] = 128;
+        } else {
+          const v = (x * 37 + y * 53) % 255;
+          raw[i] = v; raw[i + 1] = v; raw[i + 2] = v;
+        }
+      }
+    }
+    const img = await sharp(raw, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer();
+    expect(await chooseQuietRegion(img, "bottom")).toBe("right");
+    expect(await chooseQuietRegion(img, "right")).toBe("right");
+  });
+
+  it("keeps the default region when both regions are equally calm", async () => {
+    const img = await sharp({
+      create: { width: 200, height: 200, channels: 3, background: { r: 120, g: 130, b: 140 } },
+    }).png().toBuffer();
+    expect(await chooseQuietRegion(img, "bottom")).toBe("bottom");
+    expect(await chooseQuietRegion(img, "right")).toBe("right");
+  });
+
+  it("falls back to the default on undecodable input", async () => {
+    expect(await chooseQuietRegion(Buffer.from("not an image"), "bottom")).toBe("bottom");
+  });
+
+  it("plans the overlay in the chosen region", () => {
+    const spec = extractStudioCommercialText("Poster for Quantivarian with 'Quantivarian' and 'https://quantivarian.com'", ctx());
+    const layout = planStudioOverlay(spec, { width: 1024, height: 1024 }, false, undefined, "right");
+    expect(layout.panel.region).toBe("right");
+    const bottom = planStudioOverlay(spec, { width: 1024, height: 1024 }, false, undefined, "bottom");
+    expect(bottom.panel.region).toBe("bottom");
   });
 });

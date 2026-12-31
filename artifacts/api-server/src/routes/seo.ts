@@ -7,6 +7,7 @@ import { consumeQuota, createQuotaRefund, meetsMinPlan } from "../lib/planLimits
 import { getGroundingContext, renderGroundingBlock } from "../lib/projectContext.js";
 import { generateJson } from "../lib/aiJson.js";
 import { sendCustomerFacingAiError } from "../lib/aiCustomerError.js";
+import { loadSeoAnalytics } from "../lib/seoAnalytics.js";
 
 const router: IRouter = Router();
 
@@ -24,6 +25,15 @@ router.get("/projects/:id/seo-strategy", async (req, res): Promise<void> => {
     .where(eq(seoStrategiesTable.projectId, id));
 
   res.json(row ?? null);
+});
+
+// ── GET SEO analytics (keywords, content, pages, provenance) ─────────────────
+
+router.get("/projects/:id/seo/analytics", async (req, res): Promise<void> => {
+  const id = parseInt(req.params["id"] ?? "", 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid project id" }); return; }
+  const snapshot = await loadSeoAnalytics(id);
+  res.json(snapshot);
 });
 
 // ── POST generate / regenerate SEO strategy ───────────────────────────────────
