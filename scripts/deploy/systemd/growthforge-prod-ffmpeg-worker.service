@@ -1,0 +1,21 @@
+[Unit]
+Description=GrowthForge FFmpeg assembly worker (prod)
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/prod/app/artifacts/api-server
+EnvironmentFile=/home/ubuntu/prod/app/.env
+Environment=APP_ENV=production
+Environment=FFMPEG_WORKER_ID=prod-worker-1
+# Keep the default 15-minute stale-claim window in prod (dev overrides this to
+# 5s for fast test iteration); a too-short window lets a second worker steal a
+# long encode that is still running.
+Nice=10
+ExecStart=/usr/bin/node --enable-source-maps dist/ffmpeg-worker.mjs
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
