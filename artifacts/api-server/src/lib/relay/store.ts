@@ -168,9 +168,31 @@ export async function deleteRelayAccount(projectId: number, provider: RelayProvi
 }
 
 // ── Draft ─────────────────────────────────────────────────────────────────────
+/**
+ * Coerce a stored draft row into the shape the API contract promises
+ * (`{ caption: string, variants: {...} }`). A row written by an older schema
+ * or a selective data migration may hold `{}` or a partial object with no
+ * `variants` map; returning that verbatim makes clients dereference
+ * `draft.variants[...]` and crash the Publishing Hub render. Anything
+ * unusable becomes `null` (same as "no draft saved"), anything salvageable is
+ * completed with an empty `variants` map so the stored caption is not lost.
+ */
+export function normalizeRelayDraftState(raw: unknown): RelayDraft | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.caption !== "string") return null;
+  const variants =
+    r.variants && typeof r.variants === "object" && !Array.isArray(r.variants)
+      ? (r.variants as Record<string, Record<string, unknown>>)
+      : {};
+  const base: RelayDraft = { caption: r.caption, variants };
+  if (r.asset && typeof r.asset === "object") base.asset = r.asset as RelayAssetMeta;
+  return base;
+}
+
 export async function getRelayDraft(projectId: number): Promise<{ draft: RelayDraft | null; revision: number }> {
   const row = rows<{ state: RelayDraft | null; revision: number }>(await db.execute(sql`select state, revision from relay_drafts where project_id = ${projectId} limit 1`))[0];
-  return { draft: row?.state ?? null, revision: row?.revision ?? 0 };
+  return { draft: normalizeRelayDraftState(row?.state), revision: row?.revision ?? 0 };
 }
 
 export async function saveRelayDraft(projectId: number, userId: string, raw: unknown): Promise<RelayDraft & { draftRevision: number }> {

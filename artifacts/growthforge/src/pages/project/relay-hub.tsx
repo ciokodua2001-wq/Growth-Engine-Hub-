@@ -34,6 +34,20 @@ interface RelayState {
   batches: Batch[]; providerConfig: Record<string, ProviderCfg>;
   youtubeAccess?: { publicEnabled: boolean; tester: boolean; allowed: boolean };
 }
+
+/**
+ * A stored draft can come back partial (e.g. an old row that only has `{}`),
+ * so anything the hub reads is coerced into the full shape first. Without
+ * this, `draft.variants[platform]` throws during render and blanks the page.
+ */
+function normalizeDraft(d: unknown): Draft {
+  const r = (d && typeof d === "object" ? d : {}) as Partial<Draft>;
+  return {
+    caption: typeof r.caption === "string" ? r.caption : "",
+    variants: r.variants && typeof r.variants === "object" && !Array.isArray(r.variants) ? r.variants : {},
+    ...(r.asset ? { asset: r.asset } : {}),
+  };
+}
 interface LegacyPost { id: number; platform: string; caption: string; hashtags?: string | null; cta?: string | null; status?: string; scheduledAt?: string | null }
 interface LibraryItem { id: number; category: string; label: string; title: string; previewUrl: string | null; downloadUrl: string | null; sourceModule: string; createdAt: string }
 interface TikTokCreator { username: string; nickname: string; privacyOptions: string[]; commentDisabled: boolean; duetDisabled: boolean; stitchDisabled: boolean; maxDuration: number; simulated: boolean; ticket: string }
@@ -165,7 +179,19 @@ export default function RelaySocialHub({ legacy }: { legacy: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>(["linkedin"]);
-  const [draft, setDraft] = useState<Draft>({ caption: "", variants: {} });
+  const [rawDraft, setRawDraft] = useState<Draft>({ caption: "", variants: {} });
+  // Every write is normalized before it lands in state and the value the
+  // render reads is normalized again on the way out, so no render path can
+  // ever see a draft without `variants` (project 89 blank-page incident).
+  const setDraft = useCallback(
+    (updater: Draft | ((prev: Draft) => Draft)) => {
+      setRawDraft(prev =>
+        normalizeDraft(typeof updater === "function" ? updater(normalizeDraft(prev)) : updater),
+      );
+    },
+    [],
+  );
+  const draft = normalizeDraft(rawDraft);
   const [draftRevision, setDraftRevision] = useState(0);
   const [draftDirty, setDraftDirty] = useState(false);
   const [customPlatform, setCustomPlatform] = useState("linkedin");

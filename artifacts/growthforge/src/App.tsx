@@ -7,6 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { basePath } from "@/lib/basePath";
 import { DevEnvironmentBanner } from "@/components/dev-environment-banner";
 import NotFound from "@/pages/not-found";
+import PageErrorBoundary from "@/components/page-error-boundary";
 
 import AdminDashboard from "@/pages/admin/index";
 import AdminUsers from "@/pages/admin/users";
@@ -149,6 +150,7 @@ function AppRoutes() {
       <Route path="/projects/:projectId/:path*">
         {(params) => (
           <ProjectLayout projectId={params.projectId}>
+            <PageErrorBoundary label="project page">
             <Switch>
               <Route
                 path="/projects/:projectId/overview"
@@ -221,6 +223,7 @@ function AppRoutes() {
               />
               <Route component={NotFound} />
             </Switch>
+            </PageErrorBoundary>
           </ProjectLayout>
         )}
       </Route>
@@ -240,7 +243,9 @@ function App() {
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
           <TooltipProvider>
-            <AppRoutes />
+            <PageErrorBoundary label="app">
+              <AppRoutes />
+            </PageErrorBoundary>
           </TooltipProvider>
           <QuickHelpButton />
           <Toaster />
