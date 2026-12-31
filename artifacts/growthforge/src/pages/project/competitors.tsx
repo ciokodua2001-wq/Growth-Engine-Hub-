@@ -35,19 +35,65 @@ const REPORT_STEPS = [
 ];
 
 function ScoreBar({ value, color }: { value: number | null | undefined; color: string }) {
+  // A missing score means the evidence did not support a judgement. Showing it
+  // as 0 would read as a measured "very poor" score, which it is not.
+  if (value === null || value === undefined) {
+    return <span className="text-xs italic text-muted-foreground">Insufficient evidence</span>;
+  }
   return (
     <div className="flex items-center gap-2">
       <div className="flex-1 h-1.5 bg-secondary rounded-full overflow-hidden">
         <motion.div
           initial={{ width: 0 }}
-          animate={{ width: `${value ?? 0}%` }}
+          animate={{ width: `${value}%` }}
           transition={{ duration: 0.8, ease: "easeOut" }}
           className={`h-full rounded-full ${color}`}
         />
       </div>
-      <span className="text-xs text-muted-foreground w-8 text-right">{value ?? 0}</span>
+      <span className="text-xs text-muted-foreground w-8 text-right">{value}</span>
     </div>
   );
+}
+
+/** Verification outcome attached by the API (evidence integrity). */
+interface CompetitorVerificationFields {
+  evidenceStatus?: string | null;
+  verificationReason?: string | null;
+  correctedFrom?: string | null;
+  verifiedAt?: string | null;
+  evidenceUrl?: string | null;
+  scoreBasis?: string | null;
+}
+
+const VERIFIED_STATUSES = new Set(["verified", "verified_corrected"]);
+
+function verificationLabel(status: string | null | undefined): { text: string; className: string } {
+  switch (status) {
+    case "verified":
+      return { text: "Verified", className: "bg-emerald-500/10 text-emerald-400 border-emerald-500/30" };
+    case "verified_corrected":
+      return { text: "Verified (URL corrected)", className: "bg-emerald-500/10 text-emerald-400 border-emerald-500/30" };
+    case "parked_domain":
+      return { text: "Rejected: parked / for-sale domain", className: "bg-amber-500/10 text-amber-400 border-amber-500/30" };
+    case "unrelated_redirect":
+      return { text: "Rejected: unrelated redirect", className: "bg-amber-500/10 text-amber-400 border-amber-500/30" };
+    case "insufficient_content":
+      return { text: "Rejected: insufficient content", className: "bg-amber-500/10 text-amber-400 border-amber-500/30" };
+    case "identity_mismatch":
+      return { text: "Rejected: company identity not found", className: "bg-amber-500/10 text-amber-400 border-amber-500/30" };
+    case "off_topic":
+      return { text: "Rejected: not competitive", className: "bg-amber-500/10 text-amber-400 border-amber-500/30" };
+    case "unreachable":
+      return { text: "Unverified: site unreachable", className: "bg-amber-500/10 text-amber-400 border-amber-500/30" };
+    case "blocked":
+      return { text: "Unverified: site blocked automated access", className: "bg-amber-500/10 text-amber-400 border-amber-500/30" };
+    case "non_html":
+      return { text: "Unverified: no readable website page", className: "bg-amber-500/10 text-amber-400 border-amber-500/30" };
+    case "invalid_url":
+      return { text: "Rejected: invalid URL", className: "bg-amber-500/10 text-amber-400 border-amber-500/30" };
+    default:
+      return { text: "Not verified", className: "bg-amber-500/10 text-amber-400 border-amber-500/30" };
+  }
 }
 
 export default function ProjectCompetitors() {
@@ -161,6 +207,24 @@ export default function ProjectCompetitors() {
         <div className="flex items-center justify-center py-32"><Loader2 className="h-8 w-8 animate-spin text-primary" /></div>
       ) : competitors && competitors.length > 0 ? (
         <div className="space-y-4">
+          {competitors.length > 0 && (() => {
+            const rows = competitors as unknown as CompetitorVerificationFields[];
+            const verified = rows.filter((c) => VERIFIED_STATUSES.has(String(c.evidenceStatus ?? ""))).length;
+            const unverified = rows.length - verified;
+            return (
+              <div className="p-4 rounded-xl border border-border bg-card text-xs text-muted-foreground">
+                <span className="font-semibold text-foreground">{verified} verified</span> against a live website
+                {unverified > 0 && (
+                  <>
+                    {" "}· <span className="font-semibold text-amber-400">{unverified} could not be verified</span> - no
+                    findings or scores are reported for those candidates
+                  </>
+                )}
+                . Scores are AI qualitative estimates, never measured performance; unavailable scores read
+                &ldquo;Insufficient evidence&rdquo;.
+              </div>
+            );
+          })()}
           {competitors.map((competitor, i) => (
             <motion.div
               key={competitor.id}
@@ -173,13 +237,50 @@ export default function ProjectCompetitors() {
                 <div className="h-10 w-10 rounded-xl bg-secondary flex items-center justify-center shrink-0">
                   <Globe className="h-5 w-5 text-muted-foreground" />
                 </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-3 mb-1">
-                    <h3 className="font-bold text-lg">{competitor.name}</h3>
-                  </div>
-                  <a href={competitor.websiteUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline">{competitor.websiteUrl}</a>
-                  {competitor.description && <p className="text-sm text-muted-foreground mt-2 leading-relaxed">{competitor.description}</p>}
-                </div>
+                {(() => {
+                  const v = competitor as unknown as CompetitorVerificationFields;
+                  const verified = VERIFIED_STATUSES.has(String(v.evidenceStatus ?? ""));
+                  const label = verificationLabel(v.evidenceStatus);
+                  return (
+                    <div className="flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-3 mb-1">
+                        <h3 className="font-bold text-lg">{competitor.name}</h3>
+                        <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${label.className}`}>
+                          {label.text}
+                        </span>
+                      </div>
+                      <a
+                        href={verified ? (v.evidenceUrl ?? competitor.websiteUrl) : competitor.websiteUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs text-primary hover:underline"
+                      >
+                        {verified ? (v.evidenceUrl ?? competitor.websiteUrl) : competitor.websiteUrl}
+                      </a>
+                      {v.correctedFrom && (
+                        <p className="text-[11px] text-muted-foreground mt-1">
+                          Corrected from candidate URL <span className="line-through">{v.correctedFrom}</span>
+                        </p>
+                      )}
+                      {v.verificationReason && (
+                        <p className="text-[11px] text-muted-foreground mt-1">
+                          <span className="font-semibold">Verification:</span> {v.verificationReason}
+                          {v.verifiedAt ? ` (retrieved ${new Date(v.verifiedAt).toLocaleDateString()})` : ""}
+                        </p>
+                      )}
+                      {v.scoreBasis && verified && (
+                        <p className="text-[11px] italic text-muted-foreground mt-1">{v.scoreBasis}</p>
+                      )}
+                      {!verified && (
+                        <p className="text-[11px] text-amber-400 mt-2">
+                          No competitive findings are reported for this candidate: its website evidence could not be
+                          confirmed, so nothing here is presented as fact.
+                        </p>
+                      )}
+                      {competitor.description && <p className="text-sm text-muted-foreground mt-2 leading-relaxed">{competitor.description}</p>}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="grid md:grid-cols-3 gap-4 mb-4">

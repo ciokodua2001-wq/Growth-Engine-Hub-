@@ -34,6 +34,12 @@ export const competitorsTable = pgTable("competitors", {
   confidence: text("confidence"),
   /** How the numeric scores were produced (AI qualitative estimate vs measured). */
   scoreBasis: text("score_basis"),
+  /** Why the candidate was accepted or rejected as verified evidence. */
+  verificationReason: text("verification_reason"),
+  /** Candidate URL that a verified redirect/alternate domain replaced. */
+  correctedFrom: text("corrected_from"),
+  /** When the evidence was actually retrieved and verified. */
+  verifiedAt: timestamp("verified_at", { withTimezone: true }),
   supersededAt: timestamp("superseded_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

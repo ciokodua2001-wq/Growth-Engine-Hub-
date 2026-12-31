@@ -1,12 +1,14 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { extractStructuredData, extractNoscriptText, discoverKeyPages } from "../websiteFetcher.js";
 import {
+  buildCompetitorCandidatePrompt,
+  buildCompetitorAnalysisPrompt,
   buildCompetitorDiscoveryPrompt,
   renderIntelligenceContext,
   MARKET_CONTEXT_SEMANTICS,
   COMPETITOR_SCORE_BASIS,
 } from "../businessIntelligence.js";
-import { verifyCompetitorSite } from "../competitorVerifier.js";
+import { verifyCompetitorSite, isVerifiedEvidence, domainVariants } from "../competitorVerifier.js";
 import { assertPublicHttpUrl, UnsafeUrlError } from "../urlSafety.js";
 import { renderGroundingBlock, type GroundingContext } from "../projectContext.js";
 
@@ -151,23 +153,67 @@ describe("competitor discovery prompt is geography-anchored and evidence-grounde
     expect(all).toMatch(/do NOT pad/i);
   });
 
-  it("requests classification, relevance explanation, evidence and confidence", () => {
-    const { prompt } = buildCompetitorDiscoveryPrompt({
+  it("stage 1 asks ONLY for candidate hypotheses - never for findings", () => {
+    const { system, prompt } = buildCompetitorCandidatePrompt({
       projectName: "ng.quantivarian.com",
       identityLabel: "https://ng.quantivarian.com/",
       analysis: baseAnalysis,
     });
-    for (const field of ["competitorClass", "relevanceExplanation", "evidenceNotes", "confidence", "market"]) {
+    for (const field of ["competitorClass", "relevanceHypothesis", "market", "websiteUrl"]) {
       expect(prompt).toContain(field);
     }
     expect(prompt).toMatch(/direct.*indirect.*regional.*international_benchmark/s);
+    // No analysis may be requested before the evidence exists.
+    for (const forbidden of ["strengths", "weaknesses", "pricingInsights", "hookStrength", "marketGaps"]) {
+      expect(prompt).not.toContain(`"${forbidden}"`);
+    }
+    expect(`${system}\n${prompt}`).toMatch(/CANDIDATES ONLY/i);
+    expect(`${system}\n${prompt}`).toMatch(/HYPOTHESIS/i);
+    expect(`${system}\n${prompt}`).toMatch(/will be retrieved and verified/i);
   });
 
-  it("marks scores as qualitative estimates and allows null when evidence is insufficient", () => {
-    const { prompt } = buildCompetitorDiscoveryPrompt({
+  it("stage 2 writes the analysis only from retrieved evidence and forbids outside memory", () => {
+    const { system, prompt } = buildCompetitorAnalysisPrompt({
       projectName: "ng.quantivarian.com",
       identityLabel: "https://ng.quantivarian.com/",
       analysis: baseAnalysis,
+      candidates: [
+        {
+          id: 1,
+          name: "uLesson",
+          url: "https://ulesson.com/",
+          title: "uLesson - K-12 learning",
+          description: "Lessons for Nigerian students",
+          excerpt: "WAEC JAMB NECO exam preparation for secondary school students",
+          wordCount: 480,
+        },
+      ],
+    });
+    expect(prompt).toContain("uLesson");
+    expect(prompt).toContain("https://ulesson.com/");
+    expect(prompt).toContain("WAEC JAMB NECO exam preparation");
+    expect(prompt).toContain("\"id\": 1");
+    expect(`${system}\n${prompt}`).toMatch(/ONLY from the website evidence/i);
+    expect(`${system}\n${prompt}`).toMatch(/Never use outside memory/i);
+    expect(`${system}\n${prompt}`).toMatch(/return exactly "unknown"/i);
+  });
+
+  it("marks scores as qualitative estimates and allows null when evidence is insufficient", () => {
+    const { prompt } = buildCompetitorAnalysisPrompt({
+      projectName: "ng.quantivarian.com",
+      identityLabel: "https://ng.quantivarian.com/",
+      analysis: baseAnalysis,
+      candidates: [
+        {
+          id: 1,
+          name: "uLesson",
+          url: "https://ulesson.com/",
+          title: "uLesson",
+          description: null,
+          excerpt: "Lessons for Nigerian students preparing for WAEC and JAMB examinations.",
+          wordCount: 320,
+        },
+      ],
     });
     expect(prompt).toContain("QUALITATIVE AI estimates, never measured performance");
     expect(prompt).toMatch(/return null when evidence is insufficient/i);
@@ -256,25 +302,128 @@ describe("competitor evidence verification", () => {
     vi.unstubAllGlobals();
   });
 
-  it("verifies a reachable competitor site and captures real evidence text", async () => {
+  const RICH_PAGE = (title: string, body: string) =>
+    `<html><head><title>${title}</title><meta name="description" content="${body.slice(0, 80)}"></head><body>${body}</body></html>`;
+
+  const LESSON_BODY = Array.from({ length: 12 }, (_, i) =>
+    `Lesson ${i + 1}: interactive lesson notes, practice quizzes and exam preparation for secondary school students preparing for WAEC, NECO and JAMB. `,
+  ).join(" ");
+
+  function htmlResponse(html: string, status = 200, url?: string) {
+    return new Response(html, { status, headers: { "content-type": "text/html" } });
+  }
+
+  it("verifies a reachable competitor site and captures the retrieved evidence", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(
-        `<html><head><title>uLesson - K-12 learning</title><meta name="description" content="Lessons for Nigerian students"></head><body>WAEC JAMB</body></html>`,
-        { status: 200, headers: { "content-type": "text/html" } },
-      )),
+      vi.fn(async () => htmlResponse(RICH_PAGE("uLesson - K-12 learning", LESSON_BODY))),
     );
-    const result = await verifyCompetitorSite("https://93.184.216.34/");
+    const result = await verifyCompetitorSite("https://93.184.216.34/", {
+      name: "uLesson",
+      marketCorpus: "education technology lessons curriculum students exams WAEC JAMB secondary school learning",
+    });
     expect(result.status).toBe("verified");
-    expect(result.summary).toContain("uLesson");
-    expect(result.summary).toContain("Nigerian students");
+    expect(isVerifiedEvidence(result.status)).toBe(true);
+    expect(result.excerpt).toContain("exam preparation");
+    expect(result.description).toContain("Lesson 1");
+    expect(result.fetchedAt).toBeTruthy();
+    expect(result.reason).toMatch(/Verified from the live site/);
   });
 
   it("reports unreachable sites as unverified evidence instead of pretending they exist", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("nope", { status: 404, headers: { "content-type": "text/html" } })));
-    const result = await verifyCompetitorSite("https://93.184.216.34/");
+    vi.stubGlobal("fetch", vi.fn(async () => htmlResponse("nope", 404)));
+    const result = await verifyCompetitorSite("https://93.184.216.34/", { name: "Mobillearning" });
     expect(result.status).toBe("unreachable");
-    expect(result.summary).toBeNull();
+    expect(result.excerpt).toBeNull();
+    expect(isVerifiedEvidence(result.status)).toBe(false);
+  });
+
+  it("rejects parked / for-sale domains", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        htmlResponse(
+          RICH_PAGE("learnng.com is for sale", "This domain is for sale. Buy this domain today through our parked domain marketplace. Make an offer on this domain."),
+        ),
+      ),
+    );
+    const result = await verifyCompetitorSite("https://93.184.216.34/", { name: "LearnNG" });
+    expect(result.status).toBe("parked_domain");
+    expect(result.reason).toMatch(/parked|for-sale|expired/i);
+    expect(isVerifiedEvidence(result.status)).toBe(false);
+  });
+
+  it("rejects placeholder pages with too little content", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => htmlResponse(RICH_PAGE("StudyWale", "Coming soon"))));
+    const result = await verifyCompetitorSite("https://93.184.216.34/", { name: "StudyWale" });
+    expect(result.status).toBe("insufficient_content");
+    expect(result.reason).toMatch(/too little readable content/i);
+  });
+
+  it("rejects pages that never mention the proposed company (identity mismatch)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => htmlResponse(RICH_PAGE("Lagos Carpentry Supplies", LESSON_BODY))),
+    );
+    const result = await verifyCompetitorSite("https://93.184.216.34/", { name: "Tuteria" });
+    expect(result.status).toBe("identity_mismatch");
+  });
+
+  it("rejects an unrelated redirect", async () => {
+    const responses = [
+      new Response(null, { status: 301, headers: { location: "https://93.184.216.35/" } }),
+      htmlResponse(RICH_PAGE("Some unrelated shop", LESSON_BODY)),
+    ];
+    vi.stubGlobal("fetch", vi.fn(async () => (responses.shift() ?? htmlResponse("nope", 404)) as Response));
+    const result = await verifyCompetitorSite("https://93.184.216.34/", { name: "Tuteria" });
+    expect(result.status).toBe("unrelated_redirect");
+    expect(result.reason).toMatch(/unrelated domain/i);
+  });
+
+  it("rejects a reachable site whose content is off-topic for this market", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        htmlResponse(
+          RICH_PAGE(
+            "Quantum Analytics",
+            Array.from(
+              { length: 10 },
+              () =>
+                "Quantum Analytics builds industrial telemetry dashboards, sensor calibration tooling and factory throughput reports for manufacturing plants. " +
+                "Our platform ingests PLC streams, monitors turbine vibration, schedules preventive maintenance and forecasts kiln downtime across production lines.",
+            ).join(" "),
+          ),
+        ),
+      ),
+    );
+    const result = await verifyCompetitorSite("https://93.184.216.34/", {
+      name: "Quantum Analytics",
+      marketCorpus: "education technology lessons curriculum students exams WAEC JAMB secondary school learning parents",
+    });
+    expect(result.status).toBe("off_topic");
+    expect(result.reason).toMatch(/market vocabulary/i);
+  });
+
+  it("corrects a wrong candidate domain when the real domain carries the same brand", async () => {
+    const fetchSpy = vi.fn(async (url: string) => {
+      if (String(url).startsWith("https://tuteria.com") || String(url).startsWith("https://www.tuteria.com")) {
+        return htmlResponse(RICH_PAGE("tuteria.com - Find trusted tutors", LESSON_BODY));
+      }
+      return htmlResponse("nope", 404);
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const result = await verifyCompetitorSite("https://tuteria.co/", { name: "Tuteria" });
+    expect(result.status).toBe("verified_corrected");
+    expect(result.correctedFrom).toBe("https://tuteria.co/");
+    expect(result.url).toContain("tuteria.com");
+    expect(result.reason).toMatch(/Verified from the live site/);
+  });
+
+  it("proposes plausible alternate domains for a candidate host", () => {
+    const variants = domainVariants("https://tuteria.co/");
+    expect(variants).toContain("https://tuteria.com/");
+    expect(variants).not.toContain("https://tuteria.co/");
   });
 
   it("refuses internal/loopback addresses proposed by the model (SSRF)", async () => {
@@ -284,7 +433,7 @@ describe("competitor evidence verification", () => {
     expect(result.status).toBe("invalid_url");
     expect(fetchSpy).not.toHaveBeenCalled();
     await expect(assertPublicHttpUrl("http://localhost/")).rejects.toBeInstanceOf(UnsafeUrlError);
-    await expect(assertPublicHttpUrl("http://169.254.169.254/latest/meta-data")).rejects.toBeInstanceOf(UnsafeUrlError);
+    await expect(assertPublicHttpUrl("http://169.254.169.254/latest/meta-data/")).rejects.toBeInstanceOf(UnsafeUrlError);
     await expect(assertPublicHttpUrl("file:///etc/passwd")).rejects.toBeInstanceOf(UnsafeUrlError);
   });
 });

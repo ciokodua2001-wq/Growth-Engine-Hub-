@@ -8,6 +8,7 @@ import {
   competitorsTable,
 } from "@workspace/db";
 import { renderIntelligenceContext } from "./businessIntelligence.js";
+import { isVerifiedEvidence } from "./competitorVerifier.js";
 
 export interface GroundingContext {
   project: typeof projectsTable.$inferSelect;
@@ -73,7 +74,12 @@ export async function getGroundingContext(projectId: number): Promise<GroundingC
       .where(and(eq(competitorsTable.projectId, projectId), isNull(competitorsTable.supersededAt))),
   ]);
 
-  return { project, analysis, personas, strategy: strategy ?? null, competitors };
+  // Only evidence-backed competitors may ground downstream generation: a
+  // candidate whose site could not be verified must never shape strategy,
+  // reports or content.
+  const verifiedCompetitors = competitors.filter((c) => isVerifiedEvidence(c.evidenceStatus));
+
+  return { project, analysis, personas, strategy: strategy ?? null, competitors: verifiedCompetitors };
 }
 
 /** Renders the grounding context into a compact text block for use in AI prompts. */
@@ -86,7 +92,7 @@ Customer benefits: ${analysis.customerBenefits}
 Purchase triggers: ${analysis.purchaseTriggers}
 ${strategy ? `\nPositioning statement: ${strategy.positioningStatement}\nMessaging framework: ${strategy.messagingFramework}\nBrand voice guide: ${strategy.brandVoiceGuide}\nCampaign strategy: ${strategy.campaignStrategy}` : ""}
 ${personas.length > 0 ? `\nBuyer personas:\n${personas.map(p => `- ${p.name} (${p.occupation}): motivations="${p.motivations}", objections="${p.objections}"`).join("\n")}` : ""}
-${competitors.length > 0 ? `\nKnown competitors (current set): ${competitors.map(c => `${c.name} [${c.competitorClass ?? "unclassified"}]`).join(", ")}` : ""}
+${competitors.length > 0 ? `\nVerified competitors (website evidence confirmed; never assert claims about any competitor not listed here): ${competitors.map(c => `${c.name} [${c.competitorClass ?? "unclassified"}] (evidence: ${c.evidenceUrl ?? "n/a"})`).join(", ")}` : "\nNo competitor has verified website evidence - do not assert competitive claims about named competitors."}
 
 Use the authoritative business context above for every generation. Do not invent a different target market, product set, customer segment or positioning. Respect any explicit task-specific instructions from the user; if they conflict with the confirmed context, follow the user's instruction but do not silently rewrite the business's identity.`;
 }
