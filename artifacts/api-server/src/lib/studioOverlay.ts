@@ -45,6 +45,17 @@ const LOGO_INTENT = /\blogo\b/i;
 const CTA_WORDING =
   /\b(sign\s*up|signup|book|shop|learn\s+more|start|order|call|visit|try|get\s+started|join|subscribe|download|register|claim|buy|schedule|contact|discover|explore|apply|enroll|enrol|reserve|save|redeem|request|talk\s+to|reach\s+out|click|follow|watch|reg[ií]strate|suscr[ií]bete|compra|reserva|descubre|empieza|obt[eé]n|solicita|cont[aá]ctanos|inscr[ií]bete|jetzt|sichern|buchen|entdecken|inscrivez|r[eé]servez|d[eé]couvrez|inscreva|compre|saiba)\b/i;
 
+/** Explicit "photography only / no text" instructions: never force an overlay. */
+const PHOTO_ONLY_INTENT =
+  /\b(?:no|without|zero)\s+(?:any\s+)?(?:text|wording|copy|lettering|typography|type|overlay|branding|captions?|labels?|graphics?)\b|\b(?:text|copy|overlay|branding)[-\s]?free\b|\b(?:photo|photography|image|picture|shot)\s*[-\s]?only\b|\bonly\s+(?:a\s+|the\s+)?(?:photo|photograph|picture|image|shot)\b|\bjust\s+(?:a\s+|the\s+)?(?:photo|photograph|picture|image|shot)\b|\b(?:plain|clean|unbranded)\s+(?:photo|photograph|picture|image)\b|\bsin\s+(?:texto|textos|marca|logotipo)\b|\bsolo\s+(?:foto|imagen)\b|\bs[oó]lo\s+(?:foto|imagen)\b|\bohne\s+text\b|\bnur\s+foto\b|\bsans\s+texte\b|\btexte\s+libre\b|\bsem\s+texto\b|\bsomente\s+foto\b/i;
+
+/** Negated elements are not requests: strip them before intent detection. */
+const NEGATED_ELEMENT =
+  /\b(?:no|without|zero)\s+(?:any\s+)?(?:logos?|branding|text|wording|copy|lettering|typography|type|overlay|graphics?|captions?|labels?)\b/gi;
+
+/** "No logo" must be honoured too - the logo is part of the composed layer. */
+const NO_LOGO_INTENT = /\b(?:no|without|zero)\s+(?:any\s+)?logos?\b/i;
+
 const URL_IN_QUOTES = /^(?:https?:\/\/)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d+)?(?:\/[^\s]*)?$/i;
 const BARE_URL = /\b(?:https?:\/\/[^\s"'""''<>]+|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|ng|co|io|org|net|edu|gov|ai|app|dev|uk|ca|de|fr|za|gh|ke|info|biz|xyz|tech|online|store|shop|site|me|tv|us|au|in)(?:\/[^\s"'""''<>]*)?)\b/gi;
 
@@ -111,12 +122,29 @@ export function extractStudioCommercialText(
   const overrideWebsite = stripTrailingPunctuation(cleanText(overrides.website));
   const hasOverride = Boolean(overrideBusiness || overrideHeadline || overrideCta || overrideWebsite);
 
-  const earlyUrls = collectUrls(prompt);
-  const textIntent = TEXT_INTENT.test(prompt) || earlyUrls.length > 0;
-  const logoRequested = LOGO_INTENT.test(prompt) || /\blogo\b/i.test(overrideHeadline);
-  const businessNameIntent = BRAND_INTENT.test(prompt);
-  const ctaIntent = CTA_INTENT.test(prompt);
-  const websiteIntent = WEBSITE_INTENT.test(prompt);
+  // Explicit photography-only / no-text instruction: never force an overlay.
+  if (PHOTO_ONLY_INTENT.test(prompt) && !hasOverride) {
+    return { needsOverlay: false, extraLines: [], logoRequested: false, logoUrl: null, requiredTexts: [] };
+  }
+
+  // Blank brief: the advertised automatic branded creative. Business name,
+  // headline, supporting line, CTA, website, logo and design direction are
+  // derived from the project's own intelligence instead of returning the raw
+  // background photograph. Customer-entered text overrides always win.
+  if (!prompt) {
+    return deriveAutomaticStudioText(ctx, { defaultCta: options.defaultCta, overrides });
+  }
+
+  // "no text", "no logo" and similar negations must not register as requests.
+  const intentPrompt = prompt.replace(NEGATED_ELEMENT, " ").replace(/\s+/g, " ").trim();
+
+  const earlyUrls = collectUrls(intentPrompt);
+  const textIntent = TEXT_INTENT.test(intentPrompt) || earlyUrls.length > 0;
+  const logoRequested =
+    (LOGO_INTENT.test(intentPrompt) || /\blogo\b/i.test(overrideHeadline)) && !NO_LOGO_INTENT.test(prompt);
+  const businessNameIntent = BRAND_INTENT.test(intentPrompt);
+  const ctaIntent = CTA_INTENT.test(intentPrompt);
+  const websiteIntent = WEBSITE_INTENT.test(intentPrompt);
 
   if (!textIntent && !hasOverride && !logoRequested) {
     return { needsOverlay: false, extraLines: [], logoRequested: false, logoUrl: null, requiredTexts: [] };
@@ -215,6 +243,163 @@ export function extractStudioCommercialText(
     website,
     extraLines: dedupedExtras,
     logoRequested,
+    logoUrl,
+    requiredTexts,
+  };
+}
+
+// ── Automatic commercial composition (blank brief) ───────────────────────────
+
+/** Domain labels that are never the brand token of a domain-named project. */
+const AUTO_DOMAIN_NOISE = new Set([
+  "com", "net", "org", "io", "co", "biz", "info", "xyz", "tech", "online", "store", "shop", "site", "app", "dev",
+  "ai", "me", "tv", "edu", "gov", "uk", "ca", "de", "fr", "za", "gh", "ke", "us", "au", "in", "br", "mx", "ng",
+  "www", "web", "mail",
+]);
+
+const TRAILING_CONNECTOR =
+  /\s+(?:and|or|but|for|with|to|of|in|on|at|by|the|a|an|that|which|from|as|while|plus|including|your|our|their|its)$/i;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function looksLikeDomain(value: string): boolean {
+  return /^(?:https?:\/\/)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d+)?(?:\/[^\s]*)?$/i.test(value);
+}
+
+/**
+ * Business name for an automatic creative. Uses the authoritative project name;
+ * when the project is named after its own domain (e.g. "ng.brand.com") the brand
+ * token is taken from the domain and re-cased to the exact casing the project's
+ * own business intelligence already uses.
+ */
+export function deriveStudioBusinessName(ctx: StudioBusinessContext | null): string | undefined {
+  const raw = cleanText(ctx?.project.name);
+  if (!raw) return undefined;
+  if (!looksLikeDomain(raw)) return raw;
+  const labels = hostOf(raw).split(".").filter(Boolean);
+  const core = labels.filter((l) => !AUTO_DOMAIN_NOISE.has(l.toLowerCase()));
+  const candidates = core.length > 0 ? core : labels;
+  const token = [...candidates].sort((a, b) => b.length - a.length)[0];
+  if (!token) return undefined;
+  const corpus = [
+    cleanText(ctx?.analysis?.businessSummary),
+    cleanText(ctx?.analysis?.uniqueValueProposition),
+    cleanText(ctx?.analysis?.brandPositioning),
+    cleanText(ctx?.strategy?.positioningStatement),
+  ].join(" ");
+  const exact = corpus.match(new RegExp(`\\b${escapeRegExp(token)}\\b`, "i"));
+  return exact ? exact[0] : token.charAt(0).toUpperCase() + token.slice(1);
+}
+
+function firstSentenceOf(text: string): string {
+  const t = cleanText(text);
+  if (!t) return "";
+  const match = t.match(/^(.{3,260}?[.!?])(?=\s|$)/);
+  const sentence = match ? match[1] : t;
+  return sentence.replace(/[.!?]+$/, "").trim();
+}
+
+function shortenToBudget(text: string, budget: number): string {
+  const t = cleanText(text);
+  if (t.length <= budget) return t;
+  let cut = t.slice(0, budget);
+  const lastSpace = cut.lastIndexOf(" ");
+  if (lastSpace > 0) cut = cut.slice(0, lastSpace);
+  cut = cut.replace(/[\s,;:.\---]+$/, "");
+  let previous = "";
+  while (cut !== previous) {
+    previous = cut;
+    cut = cut.replace(TRAILING_CONNECTOR, "");
+  }
+  return cut.trim();
+}
+
+export interface StudioAutoTextOptions {
+  /** Localized, offer-free CTA used when the customer did not write one. */
+  defaultCta?: string;
+  /** Customer-entered text overrides always win over derived copy. */
+  overrides?: StudioTextOverrides;
+}
+
+/**
+ * Automatic branded commercial composition for a blank brief: business name,
+ * headline, supporting line, CTA, website, logo and (via selectStudioDesign)
+ * the design direction are all derived from the project's existing business
+ * intelligence. Nothing is invented - every line is lifted from the project's
+ * own analysis, which is already generated in the project's output language -
+ * and a line is omitted rather than fabricated when no grounded source exists.
+ */
+export function deriveAutomaticStudioText(
+  ctx: StudioBusinessContext | null,
+  options: StudioAutoTextOptions = {},
+): StudioTextSpec {
+  const overrides = options.overrides ?? {};
+  const overrideBusiness = cleanText(overrides.businessName);
+  const overrideHeadline = cleanText(overrides.headline);
+  const overrideCta = cleanText(overrides.cta);
+  const overrideWebsite = stripTrailingPunctuation(cleanText(overrides.website));
+  const analysis = ctx?.analysis ?? {};
+
+  const businessName = overrideBusiness || deriveStudioBusinessName(ctx) || undefined;
+
+  const headlineSources: Array<[string, string]> = [
+    ["businessSummary", cleanText(analysis.businessSummary)],
+    ["uniqueValueProposition", cleanText(analysis.uniqueValueProposition)],
+    ["positioningStatement", cleanText(ctx?.strategy?.positioningStatement)],
+    ["brandPositioning", cleanText(analysis.brandPositioning)],
+    ["customerBenefits", cleanText(analysis.customerBenefits)],
+  ];
+  let headline: string | undefined = overrideHeadline || undefined;
+  let headlineSource = overrideHeadline ? "override" : "";
+  if (!headline) {
+    for (const [field, value] of headlineSources) {
+      const candidate = shortenToBudget(firstSentenceOf(value), 110);
+      if (candidate.length < 12) continue;
+      if (businessName && candidate.toLowerCase() === businessName.toLowerCase()) continue;
+      headline = candidate;
+      headlineSource = field;
+      break;
+    }
+  }
+
+  const supportingSources: Array<[string, string]> = [
+    ["customerBenefits", cleanText(analysis.customerBenefits)],
+    ["uniqueValueProposition", cleanText(analysis.uniqueValueProposition)],
+    ["products", cleanText(analysis.products)],
+    ["services", cleanText(analysis.services)],
+    ["targetCustomers", cleanText(analysis.targetCustomers)],
+    ["brandPositioning", cleanText(analysis.brandPositioning)],
+  ];
+  let supporting: string | undefined;
+  // An explicit customer headline defines the message: never add derived copy beside it.
+  if (!overrideHeadline) {
+    for (const [field, value] of supportingSources) {
+      if (field === headlineSource) continue;
+      const candidate = shortenToBudget(firstSentenceOf(value), 86);
+      if (candidate.length < 12) continue;
+      if (headline && candidate.toLowerCase() === headline.toLowerCase()) continue;
+      supporting = candidate;
+      break;
+    }
+  }
+
+  const website =
+    overrideWebsite || hostOf(stripTrailingPunctuation(cleanText(ctx?.project.websiteUrl))) || undefined;
+  const cta = overrideCta || cleanText(options.defaultCta) || "Learn More";
+  const logoUrl = cleanText(ctx?.project.logoUrl) || null;
+  const extraLines = supporting ? [supporting] : [];
+  const requiredTexts = [businessName, headline, ...extraLines, cta, website].filter((v): v is string => Boolean(v));
+
+  return {
+    needsOverlay: requiredTexts.length > 0 || Boolean(logoUrl),
+    businessName,
+    headline,
+    cta,
+    website,
+    extraLines,
+    logoRequested: Boolean(logoUrl),
     logoUrl,
     requiredTexts,
   };

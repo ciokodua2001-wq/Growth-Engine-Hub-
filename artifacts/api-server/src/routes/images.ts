@@ -283,7 +283,17 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
   // are already generated and the user should still receive them even if the
   // library registration fails (we log and continue).
   try {
-    const imageName = prompt?.trim() ? prompt.trim().slice(0, 80) : "AI-generated image";
+    // A blank brief has no customer wording to name the asset by: use the
+    // derived commercial copy so automatic branded creatives stay findable in
+    // the Asset Library instead of piling up as "AI-generated image".
+    const derivedName = textSpec.needsOverlay
+      ? (textSpec.headline || textSpec.businessName || textSpec.cta || "").trim()
+      : "";
+    const imageName = prompt?.trim()
+      ? prompt.trim().slice(0, 80)
+      : derivedName
+        ? derivedName.slice(0, 80)
+        : "AI-generated image";
     await db.insert(assetsTable).values(
       stored.map((s) => ({
         projectId,

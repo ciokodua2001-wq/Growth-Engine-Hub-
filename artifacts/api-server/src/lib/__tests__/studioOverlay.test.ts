@@ -2,6 +2,8 @@ import sharp from "sharp";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   composeStudioCreative,
+  deriveAutomaticStudioText,
+  deriveStudioBusinessName,
   estimateTextWidth,
   extractStudioCommercialText,
   planStudioOverlay,
@@ -9,7 +11,7 @@ import {
   StudioCompositionError,
   validateStudioLayout,
 } from "../studioOverlay.js";
-import { buildStudioPrompt } from "../studioImagePrompt.js";
+import { buildStudioPrompt, studioCanvasFor } from "../studioImagePrompt.js";
 import type { GroundingContext } from "../projectContext.js";
 
 function ctx(overrides: Partial<{ name: string; websiteUrl: string | null; logoUrl: string | null }> = {}): GroundingContext {
@@ -314,5 +316,151 @@ describe("Layer B - deterministic raster composition", () => {
 
   it("estimates widths conservatively (uppercase wider than lowercase)", () => {
     expect(estimateTextWidth("WWWW", 40)).toBeGreaterThan(estimateTextWidth("iiii", 40) * 2);
+  });
+});
+
+describe("Automatic branded composition for a blank brief", () => {
+  /** Mirrors project 213 (ng.quantivarian.com) as stored in the DEV database. */
+  function quantivarian213(): GroundingContext {
+    return {
+      project: {
+        id: 213,
+        name: "ng.quantivarian.com",
+        websiteUrl: "https://ng.quantivarian.com/",
+        logoUrl: null,
+        description: null,
+      },
+      analysis: {
+        industry: "Educational technology (EdTech) and K-12 e-learning.",
+        products:
+          "Tiered digital access packages containing interactive lesson modules, practice quizzes, exam preparation courses and parental progress reporting.",
+        services: "Curriculum-relevant content delivery synchronized with the Nigerian NERDC framework.",
+        uniqueValueProposition:
+          "It merges a globally branded digital interface with hyper-localized, curriculum-compliant study materials, uniquely integrating multi-modal learning formats and built-in parental oversight.",
+        targetCustomers:
+          "Nigerian students enrolled in Pre-Nursery through Senior Secondary programs and their parents or guardians who manage academic scheduling.",
+        targetMarkets: "Nigeria",
+        operatingLocations: "Nigeria",
+        brandVoice: "Trustworthy, encouraging",
+        brandPositioning: "Positioned as a premium, next-generation EdTech solution that standardizes academic excellence.",
+        customerBenefits:
+          "Students gain predictable access to synchronized, interactive study materials and targeted exam drills, while parents receive automated progress reporting.",
+        businessSummary:
+          "QUANTIVARIAN delivers a digital learning ecosystem for students from Pre-Nursery to Senior Secondary, providing interactive lessons, study notes, quizzes, and examination preparation tools.",
+      },
+      personas: [],
+      strategy: null,
+      competitors: [],
+    } as unknown as GroundingContext;
+  }
+
+  it("blank prompt produces a branded creative instead of the raw background", () => {
+    const spec = extractStudioCommercialText("", quantivarian213());
+    expect(spec.needsOverlay).toBe(true);
+    expect(spec.businessName).toBe("QUANTIVARIAN"); // exact casing from project intelligence
+    expect(spec.headline).toContain("delivers a digital learning ecosystem");
+    expect(spec.extraLines.length).toBe(1);
+    expect(spec.cta).toBe("Learn More");
+    expect(spec.website).toBe("ng.quantivarian.com");
+    expect(spec.requiredTexts).toEqual([spec.businessName, spec.headline, ...spec.extraLines, spec.cta, spec.website]);
+  });
+
+  it("whitespace-only prompts behave like a blank brief", () => {
+    const spec = extractStudioCommercialText("   \n  ", quantivarian213());
+    expect(spec.needsOverlay).toBe(true);
+    expect(spec.businessName).toBe("QUANTIVARIAN");
+  });
+
+  it("derives the brand token from a domain-named project when analysis is unavailable", () => {
+    expect(deriveStudioBusinessName({ project: { name: "ng.quantivarian.com" } })).toBe("Quantivarian");
+    expect(deriveStudioBusinessName({ project: { name: "Zuri Dental" } })).toBe("Zuri Dental");
+    expect(deriveStudioBusinessName(null)).toBeUndefined();
+  });
+
+  it("uses the project's output language for automatically generated CTA and copy", () => {
+    const snapshot = quantivarian213();
+    (snapshot.analysis as { businessSummary: string }).businessSummary =
+      "QUANTIVARIAN ofrece un ecosistema digital de aprendizaje para estudiantes de primaria y secundaria.";
+    (snapshot.analysis as { customerBenefits: string }).customerBenefits =
+      "Los estudiantes acceden a materiales interactivos y los padres reciben informes de progreso.";
+    const spec = extractStudioCommercialText("", snapshot, {}, { defaultCta: "Conoce Más" });
+    expect(spec.cta).toBe("Conoce Más");
+    expect(spec.headline).toContain("ecosistema digital de aprendizaje");
+    expect(spec.extraLines[0]).toContain("Los estudiantes acceden");
+    expect(JSON.stringify(spec)).not.toMatch(/Learn More/);
+  });
+
+  it("never invents offers, discounts, guarantees or statistics", () => {
+    const spec = extractStudioCommercialText("", quantivarian213());
+    expect(JSON.stringify(spec)).not.toMatch(/discount|% off|free trial|guarantee|money.back|#1|best in/i);
+  });
+
+  it("keeps explicit photography-only and no-text requests free of overlays", () => {
+    const photoOnly = extractStudioCommercialText(
+      "A bright classroom with students working at desks, photography only.",
+      quantivarian213(),
+    );
+    expect(photoOnly.needsOverlay).toBe(false);
+    expect(photoOnly.requiredTexts).toEqual([]);
+    const noText = extractStudioCommercialText("Sunlit classroom, no text and no logo", quantivarian213());
+    expect(noText.needsOverlay).toBe(false);
+    const senzaTesto = extractStudioCommercialText("Aula luminosa, sin texto", quantivarian213());
+    expect(senzaTesto.needsOverlay).toBe(false);
+  });
+
+  it("still honours a descriptive brief that asks for no wording", () => {
+    const spec = extractStudioCommercialText("Close-up of a ceramic coffee cup, no logo", quantivarian213());
+    expect(spec.logoRequested).toBe(false);
+    expect(spec.needsOverlay).toBe(false);
+  });
+
+  it("preserves exact customer-entered text when supplied alongside a blank brief", () => {
+    const spec = extractStudioCommercialText("", quantivarian213(), {
+      businessName: "Quantivarian NG",
+      headline: "LEARN WITHOUT LIMITS",
+      cta: "START TODAY",
+    });
+    expect(spec.businessName).toBe("Quantivarian NG");
+    expect(spec.headline).toBe("LEARN WITHOUT LIMITS");
+    expect(spec.cta).toBe("START TODAY");
+    expect(spec.extraLines).toEqual([]); // no derived copy beside an explicit headline
+    expect(spec.website).toBe("ng.quantivarian.com");
+  });
+
+  it("includes the available logo automatically and skips it when absent", () => {
+    const withLogo = quantivarian213();
+    (withLogo.project as { logoUrl: string | null }).logoUrl = "https://cdn.test/logo.png";
+    const spec = extractStudioCommercialText("", withLogo);
+    expect(spec.logoRequested).toBe(true);
+    expect(spec.logoUrl).toBe("https://cdn.test/logo.png");
+    expect(extractStudioCommercialText("", quantivarian213()).logoRequested).toBe(false);
+  });
+
+  it("composes the automatic creative into a real JPEG for every orientation and plan canvas", async () => {
+    const spec = deriveAutomaticStudioText(quantivarian213());
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]), { status: 404 })));
+    for (const plan of ["trial", "paid"] as const) {
+      for (const orientation of ["landscape", "portrait", "square"] as const) {
+        const canvas = studioCanvasFor(orientation, plan);
+        const background = await solidBackground(canvas.width, canvas.height);
+        const out = await composeStudioCreative({
+          background,
+          spec,
+          expected: { width: canvas.width, height: canvas.height },
+          ctx: quantivarian213(),
+          prompt: "",
+          style: "photorealistic",
+          language: "en",
+        });
+        expect(out.mimeType).toBe("image/jpeg");
+        expect(out.width).toBe(canvas.width);
+        expect(out.height).toBe(canvas.height);
+        const rendered = out.layout.boxes.map((b) => b.text);
+        expect(rendered).toContain(spec.businessName);
+        expect(rendered).toContain(spec.headline);
+        expect(rendered).toContain(spec.cta);
+        expect(rendered).toContain(spec.website);
+      }
+    }
   });
 });
