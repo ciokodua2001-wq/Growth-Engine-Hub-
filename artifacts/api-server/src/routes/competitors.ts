@@ -26,6 +26,7 @@ import {
 } from "../lib/businessIntelligence.js";
 import {
   verifyCompetitorSite,
+  isEvidenceBacked,
   isVerifiedEvidence,
   normalizeCandidateUrl,
   type EvidenceStatus,
@@ -377,7 +378,7 @@ async function generateReportInsights(
 
   // Reports may only synthesise verified findings. Unverified candidates are
   // disclosed to the customer in the UI/PDF but never shape the insights.
-  const verified = competitors.filter((c) => isVerifiedEvidence(c.evidenceStatus));
+  const verified = competitors.filter((c) => isEvidenceBacked(c));
   if (!project || !analysis || verified.length === 0) {
     return null;
   }
@@ -433,7 +434,7 @@ function serializeReport(
   competitors: (typeof competitorsTable.$inferSelect)[],
   report: (typeof competitorReportTable.$inferSelect) | null,
 ) {
-  const verifiedCount = competitors.filter((c) => isVerifiedEvidence(c.evidenceStatus)).length;
+  const verifiedCount = competitors.filter((c) => isEvidenceBacked(c)).length;
   return {
     projectId,
     verification: {
@@ -496,7 +497,7 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
   const buffer = await buildPdfBuffer(async (doc, palette) => {
     const generated = new Date().toUTCString();
     let y = await pdfHeader(doc, "Competitive Intelligence Report", `${project?.name ?? "Project"} · Generated ${generated}`, branding, undefined, palette);
-    const pdfVerified = competitors.filter((c) => isVerifiedEvidence(c.evidenceStatus)).length;
+    const pdfVerified = competitors.filter((c) => isEvidenceBacked(c)).length;
     doc
       .font("Helvetica-Oblique")
       .fontSize(8)
@@ -556,7 +557,7 @@ router.get("/projects/:id/competitor-report/pdf", async (req, res): Promise<void
       if (y + 60 > doc.page.height - 55) { doc.addPage(); y = 55; }
       section(`COMPETITOR ${i + 1}: ${c.name.toUpperCase()}`);
 
-      const competitorVerified = isVerifiedEvidence(c.evidenceStatus);
+      const competitorVerified = isEvidenceBacked(c);
       field(
         "Evidence status",
         `${c.evidenceStatus ?? "unverified"}${competitorVerified && c.confidence ? ` - confidence: ${c.confidence}` : ""}`,
@@ -630,7 +631,7 @@ router.post("/projects/:id/competitor-report", requireActiveSubscription, async 
 
   // Without at least one verified competitor there is no evidence to
   // synthesise: refuse rather than bill for invented insights.
-  if (competitors.every((c) => !isVerifiedEvidence(c.evidenceStatus))) {
+  if (competitors.every((c) => !isEvidenceBacked(c))) {
     res.status(409).json({
       error: "No verified competitor evidence yet",
       message:

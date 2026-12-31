@@ -8,7 +8,7 @@ import {
   competitorsTable,
 } from "@workspace/db";
 import { renderIntelligenceContext } from "./businessIntelligence.js";
-import { isVerifiedEvidence } from "./competitorVerifier.js";
+import { isEvidenceBacked } from "./competitorVerifier.js";
 
 export interface GroundingContext {
   project: typeof projectsTable.$inferSelect;
@@ -77,7 +77,7 @@ export async function getGroundingContext(projectId: number): Promise<GroundingC
   // Only evidence-backed competitors may ground downstream generation: a
   // candidate whose site could not be verified must never shape strategy,
   // reports or content.
-  const verifiedCompetitors = competitors.filter((c) => isVerifiedEvidence(c.evidenceStatus));
+  const verifiedCompetitors = competitors.filter((c) => isEvidenceBacked(c));
 
   return { project, analysis, personas, strategy: strategy ?? null, competitors: verifiedCompetitors };
 }

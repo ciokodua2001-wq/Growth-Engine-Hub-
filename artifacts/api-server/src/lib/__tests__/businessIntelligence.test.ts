@@ -8,7 +8,7 @@ import {
   MARKET_CONTEXT_SEMANTICS,
   COMPETITOR_SCORE_BASIS,
 } from "../businessIntelligence.js";
-import { verifyCompetitorSite, isVerifiedEvidence, domainVariants } from "../competitorVerifier.js";
+import { verifyCompetitorSite, isVerifiedEvidence, isEvidenceBacked, domainVariants } from "../competitorVerifier.js";
 import { assertPublicHttpUrl, UnsafeUrlError } from "../urlSafety.js";
 import { renderGroundingBlock, type GroundingContext } from "../projectContext.js";
 
@@ -33,6 +33,16 @@ const NG_HTML = `<!doctype html><html><head>
 <noscript>QUANTIVARIAN supports Nigerian students preparing for WAEC, NECO and JAMB.</noscript>
 <a href="/curriculum">Curriculum</a><a href="/pricing">Pricing</a><a href="https://facebook.com/quantivarian">FB</a>
 </body></html>`;
+
+describe("evidence-backed records", () => {
+  it("treats legacy 'verified' rows without a verification record as unverified", () => {
+    expect(isEvidenceBacked({ evidenceStatus: "verified", verificationReason: null })).toBe(false);
+    expect(isEvidenceBacked({ evidenceStatus: "verified", verificationReason: "  " })).toBe(false);
+    expect(isEvidenceBacked({ evidenceStatus: "verified", verificationReason: "Verified from the live site (897 words retrieved)." })).toBe(true);
+    expect(isEvidenceBacked({ evidenceStatus: "insufficient_content", verificationReason: "too little content" })).toBe(false);
+    expect(isEvidenceBacked({ evidenceStatus: null, verificationReason: "x" })).toBe(false);
+  });
+});
 
 describe("website extraction preserves market evidence", () => {
   it("reads JSON-LD geography instead of stripping it with the other scripts", () => {

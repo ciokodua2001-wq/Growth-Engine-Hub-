@@ -523,6 +523,19 @@ export async function verifyCompetitorSite(
 }
 
 /** Verified evidence is the only evidence allowed to support competitive claims. */
+/**
+ * Evidence-backed means the status says verified AND the record carries the
+ * verification that produced it. Records written before evidence-first
+ * verification have no verificationReason and are therefore NOT evidence-backed,
+ * even if the old code marked them "verified".
+ */
+export function isEvidenceBacked(c: {
+  evidenceStatus?: string | null;
+  verificationReason?: string | null;
+}): boolean {
+  return isVerifiedEvidence(c.evidenceStatus) && Boolean((c.verificationReason ?? "").trim());
+}
+
 export function isVerifiedEvidence(status: string | null | undefined): boolean {
   return status === "verified" || status === "verified_corrected";
 }

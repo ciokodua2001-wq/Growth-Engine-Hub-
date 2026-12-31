@@ -67,6 +67,11 @@ interface CompetitorVerificationFields {
 
 const VERIFIED_STATUSES = new Set(["verified", "verified_corrected"]);
 
+/** Evidence-backed: verified AND the record carries the verification that produced it. */
+function isEvidenceBacked(row: CompetitorVerificationFields): boolean {
+  return VERIFIED_STATUSES.has(String(row.evidenceStatus ?? "")) && Boolean((row.verificationReason ?? "").trim());
+}
+
 function verificationLabel(status: string | null | undefined): { text: string; className: string } {
   switch (status) {
     case "verified":
@@ -209,7 +214,7 @@ export default function ProjectCompetitors() {
         <div className="space-y-4">
           {competitors.length > 0 && (() => {
             const rows = competitors as unknown as CompetitorVerificationFields[];
-            const verified = rows.filter((c) => VERIFIED_STATUSES.has(String(c.evidenceStatus ?? ""))).length;
+            const verified = rows.filter((c) => isEvidenceBacked(c)).length;
             const unverified = rows.length - verified;
             return (
               <div className="p-4 rounded-xl border border-border bg-card text-xs text-muted-foreground">
@@ -239,7 +244,7 @@ export default function ProjectCompetitors() {
                 </div>
                 {(() => {
                   const v = competitor as unknown as CompetitorVerificationFields;
-                  const verified = VERIFIED_STATUSES.has(String(v.evidenceStatus ?? ""));
+                  const verified = isEvidenceBacked(v);
                   const label = verificationLabel(v.evidenceStatus);
                   return (
                     <div className="flex-1 min-w-0">
