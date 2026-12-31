@@ -10,6 +10,7 @@ import { getGroundingContext } from "../lib/projectContext.js";
 import { generateImageBuffer } from "@workspace/integrations-google-genai/image";
 import { objectStorageClient, signObjectURL } from "../lib/objectStorage.js";
 import {
+  buildStudioArtDirectionPrompt,
   buildStudioPrompt,
   geminiSizeFor,
   normalizeStudioOrientation,
@@ -148,6 +149,9 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
     reservedRegion: reserveForText,
     outputLanguage,
   });
+  // The prompt actually sent to the provider: trial (FLUX Schnell) uses the
+  // deterministic-overlay prompt, paid (Gemini) uses the art-directed prompt.
+  let providerPrompt = finalPrompt;
 
   const trialCanvas = studioCanvasFor(orientation, "trial");
   const wavespeedSize = wavespeedSizeFor(trialCanvas);
@@ -222,8 +226,24 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
   } else {
     // Paid plans: existing Gemini image path. Backgrounds are cached per brief
     // in object storage so a deterministic-composition retry never re-bills Gemini.
-    const hasOverlay = textSpec.needsOverlay;
-    const paidDims = paidCanvasFor(orientation);
+    // Paid image models render typography well, so the copy is art-directed
+    // INTO the artwork (the pre-f3166f2 approach, matching the approved
+    // reference creatives) instead of painting a white panel over the image.
+    const artDirectedPrompt = buildStudioArtDirectionPrompt({
+      userPrompt: prompt,
+      style,
+      orientation,
+      ctx,
+      outputLanguage,
+      copy: {
+        businessName: textSpec.businessName,
+        headline: textSpec.headline,
+        benefits: textSpec.extraLines,
+        cta: textSpec.cta,
+        website: textSpec.website,
+      },
+    });
+    providerPrompt = artDirectedPrompt;
     const overlayKey = JSON.stringify(sanitizeOverrides(overlayRaw));
     const storedPaid: StoredImage[] = [];
     let compositionFailure: StudioCompositionError | null = null;
@@ -231,31 +251,15 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
     try {
       for (let i = 0; i < safeCount; i++) {
         const cacheKey = createHash("sha256")
-          .update(`studio-paid-v1\0${projectId}\0${orientation}\0${style}\0${String(prompt ?? "").trim()}\0${overlayKey}\0${JSON.stringify(textSpec.requiredTexts)}\0i${i}`)
+          .update(`studio-paid-v2\0${projectId}\0${orientation}\0${style}\0${String(prompt ?? "").trim()}\0${overlayKey}\0${JSON.stringify(textSpec.requiredTexts)}\0i${i}`)
           .digest("hex");
         const objectName = `images/studio-bg-cache/${cacheKey}.png`;
         let background = await readCachedBackground(objectName);
         if (!background) {
-          background = await generateImageBuffer(finalPrompt, geminiSize);
+          background = await generateImageBuffer(artDirectedPrompt, geminiSize);
           await writeCachedBackground(objectName, background, await detectImageContentType(background));
         }
-        if (!hasOverlay) {
-          storedPaid.push({ url: await uploadGeneratedImage(background, "image/png", "png"), mimeType: "image/png" });
-          continue;
-        }
-        const composed = await composeStudioCreative({
-          background,
-          spec: textSpec,
-          expected: paidDims,
-          // Gemini returns its own approximate canvas (e.g. 1376x768 for a
-          // 1536x1024 request), so fit-crop onto the paid canvas before planning.
-          normalizeBackground: true,
-          ctx,
-          prompt,
-          style,
-          language: outputLanguage,
-        });
-        storedPaid.push({ url: await uploadGeneratedImage(composed.buffer, "image/jpeg", "jpg"), mimeType: composed.mimeType });
+        storedPaid.push({ url: await uploadGeneratedImage(background, "image/png", "png"), mimeType: "image/png" });
       }
       stored = storedPaid;
     } catch (err: unknown) {
@@ -314,7 +318,7 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
 
   res.json({
     urls,
-    prompt: finalPrompt,
+    prompt: providerPrompt,
     style,
     orientation,
     count: urls.length,
@@ -324,10 +328,6 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function paidCanvasFor(orientation: StudioOrientation): { width: number; height: number } {
-  const c = studioCanvasFor(orientation, "paid");
-  return { width: c.width, height: c.height };
-}
 
 
 async function detectImageContentType(buffer: Buffer): Promise<string> {

@@ -239,7 +239,7 @@ describe("Layer B - deterministic raster composition", () => {
     expect(result.width).toBe(1152);
     expect(result.height).toBe(648);
     expect(result.layout.design.id).toBe("edtech"); // education → light card, amber CTA, not a dark panel
-    expect(result.layout.design.surface).toBe("card");
+    expect(result.layout.design.surface).toBe("editorial");
     expect(result.layout.boxes.map((b) => b.text)).toEqual(
       expect.arrayContaining(["QUANTIVARIAN", "SIGN UP FOR FREE TODAY", "ng.quantivarian.com"]),
     );

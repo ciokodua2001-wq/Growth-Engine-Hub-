@@ -8,6 +8,13 @@ import { getGroundingContext, renderGroundingBlock } from "../lib/projectContext
 import { generateJson } from "../lib/aiJson.js";
 import { sendCustomerFacingAiError } from "../lib/aiCustomerError.js";
 import { loadSeoAnalytics } from "../lib/seoAnalytics.js";
+import {
+  loadPublicationRegister,
+  normalizeLiveUrl,
+  recordPublicationUrl,
+  setPublicationStatus,
+  verifyPublicationLive,
+} from "../lib/publicationRegister.js";
 
 const router: IRouter = Router();
 
@@ -28,6 +35,59 @@ router.get("/projects/:id/seo-strategy", async (req, res): Promise<void> => {
 });
 
 // ── GET SEO analytics (keywords, content, pages, provenance) ─────────────────
+
+// ── SEO content & publication register ───────────────────────────────────────
+// Generated != published != verified != indexed. Every row carries its proof.
+
+router.get("/projects/:id/seo/publications", async (req, res): Promise<void> => {
+  const id = parseInt(req.params["id"] ?? "", 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid project id" }); return; }
+  const register = await loadPublicationRegister(id);
+  res.json(register);
+});
+
+function parseKind(raw: unknown): "blog_post" | "comparison_page" | null {
+  return raw === "blog_post" || raw === "comparison_page" ? raw : null;
+}
+
+router.post("/projects/:id/seo/publications/:kind/:contentId/confirm-url", async (req, res): Promise<void> => {
+  const id = parseInt(req.params["id"] ?? "", 10);
+  const contentId = parseInt(req.params["contentId"] ?? "", 10);
+  const kind = parseKind(req.params["kind"]);
+  if (isNaN(id) || isNaN(contentId) || !kind) { res.status(400).json({ error: "Invalid publication reference" }); return; }
+  const url = normalizeLiveUrl((req.body as { url?: unknown })?.url);
+  if (!url) {
+    res.status(400).json({ error: "Enter a valid public http(s) URL for the published content." });
+    return;
+  }
+  const entry = await recordPublicationUrl({ projectId: id, kind, id: contentId, url });
+  if (!entry) { res.status(404).json({ error: "Content not found for this project" }); return; }
+  res.json(entry);
+});
+
+router.post("/projects/:id/seo/publications/:kind/:contentId/status", async (req, res): Promise<void> => {
+  const id = parseInt(req.params["id"] ?? "", 10);
+  const contentId = parseInt(req.params["contentId"] ?? "", 10);
+  const kind = parseKind(req.params["kind"]);
+  const status = (req.body as { status?: unknown })?.status;
+  if (isNaN(id) || isNaN(contentId) || !kind) { res.status(400).json({ error: "Invalid publication reference" }); return; }
+  if (status !== "draft" && status !== "ready_to_publish" && status !== "failed") {
+    res.status(400).json({ error: "status must be draft, ready_to_publish or failed" });
+    return;
+  }
+  const entry = await setPublicationStatus({ projectId: id, kind, id: contentId, status });
+  if (!entry) { res.status(404).json({ error: "Content not found for this project" }); return; }
+  res.json(entry);
+});
+
+router.post("/projects/:id/seo/publications/:kind/:contentId/verify", async (req, res): Promise<void> => {
+  const id = parseInt(req.params["id"] ?? "", 10);
+  const contentId = parseInt(req.params["contentId"] ?? "", 10);
+  const kind = parseKind(req.params["kind"]);
+  if (isNaN(id) || isNaN(contentId) || !kind) { res.status(400).json({ error: "Invalid publication reference" }); return; }
+  const result = await verifyPublicationLive({ projectId: id, kind, id: contentId });
+  res.json(result);
+});
 
 router.get("/projects/:id/seo/analytics", async (req, res): Promise<void> => {
   const id = parseInt(req.params["id"] ?? "", 10);

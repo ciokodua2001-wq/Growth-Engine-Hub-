@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { TrialGate } from "@/components/ui/trial-gate";
 import { useCurrentUser } from "@/hooks/use-current-user";
+import { SeoPublicationRegister } from "@/components/seo-publication-register";
 import { isTrialPlan, isUpgradeError } from "@/lib/plan-access";
 
 /* ── helpers ─────────────────────────────────────────────────── */
@@ -344,6 +345,7 @@ export default function ProjectAnalytics() {
                   <span>{seo.externalSearch.note}</span>
                 </div>
               </div>
+              <SeoPublicationRegister projectId={projectId} />
             </div>
           )}
 

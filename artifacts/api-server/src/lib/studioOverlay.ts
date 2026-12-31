@@ -431,8 +431,8 @@ const FONT_SERIF = "Liberation Serif, DejaVu Serif, serif";
 
 const DESIGN_PROFILES: Record<Exclude<StudioDesignProfile["id"], "editorial">, StudioDesignProfile> = {
   edtech: {
-    id: "edtech", surface: "card", bgHex: "#ffffff", textHex: "#14213d", accentHex: "#f4a300",
-    ctaTextHex: "#1a1200", ctaShape: "rounded", align: "left", brandFont: FONT_SANS, bodyFont: FONT_SANS,
+    id: "edtech", surface: "editorial", bgHex: "#0d1b2a", textHex: "#ffffff", accentHex: "#f4a300",
+    ctaTextHex: "#1a1200", ctaShape: "pill", align: "left", brandFont: FONT_SANS, bodyFont: FONT_SANS,
     serifBrand: false, letterSpacingBrand: 0.5, radius: 28,
   },
   luxury: {
@@ -441,13 +441,13 @@ const DESIGN_PROFILES: Record<Exclude<StudioDesignProfile["id"], "editorial">, S
     serifBrand: true, letterSpacingBrand: 2.5, radius: 2,
   },
   healthcare: {
-    id: "healthcare", surface: "card", bgHex: "#f4fafb", textHex: "#0b3b45", accentHex: "#0e7490",
-    ctaTextHex: "#ffffff", ctaShape: "rounded", align: "left", brandFont: FONT_SANS, bodyFont: FONT_SANS,
+    id: "healthcare", surface: "editorial", bgHex: "#082b33", textHex: "#f4fafb", accentHex: "#5eead4",
+    ctaTextHex: "#04222b", ctaShape: "pill", align: "left", brandFont: FONT_SANS, bodyFont: FONT_SANS,
     serifBrand: false, letterSpacingBrand: 0.3, radius: 22,
   },
   retail: {
-    id: "retail", surface: "card", bgHex: "#fff7ed", textHex: "#3b1d0f", accentHex: "#c81f1f",
-    ctaTextHex: "#ffffff", ctaShape: "pill", align: "center", brandFont: FONT_CONDENSED, bodyFont: FONT_SANS,
+    id: "retail", surface: "editorial", bgHex: "#241209", textHex: "#fff7ed", accentHex: "#f97316",
+    ctaTextHex: "#1a0c04", ctaShape: "pill", align: "left", brandFont: FONT_CONDENSED, bodyFont: FONT_SANS,
     serifBrand: false, letterSpacingBrand: 0, radius: 30,
   },
   corporate: {

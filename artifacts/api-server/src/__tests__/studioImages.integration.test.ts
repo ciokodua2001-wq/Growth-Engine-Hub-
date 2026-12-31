@@ -223,7 +223,7 @@ describe("Creative Image Studio - Layer A + B via /images/generate", () => {
     }
   });
 
-  it("paid plan promo: Gemini path unchanged in routing, exact text composed, jpeg uploaded, correct MIME", async () => {
+  it("paid plan promo: Gemini renders art-directed typography into the artwork (no panel), PNG uploaded", async () => {
     const { userId, projectId } = await paidProject();
     const res = await request(http)
       .post(`/projects/${projectId}/images/generate`)
@@ -240,14 +240,19 @@ describe("Creative Image Studio - Layer A + B via /images/generate", () => {
     const promptSent = geminiImage.mock.calls[0][0];
     expect(promptSent).toContain("https://acmedental.ca");
     expect(promptSent).not.toMatch(/No text, lettering, typography/i);
+    // Restored art direction: the model sets the copy into the artwork itself.
+    expect(promptSent).toContain("Typographic art direction");
+    expect(promptSent).toContain('Brand wordmark: "ACME DENTAL"');
+    expect(promptSent).toContain('Call-to-action button label: "BOOK A VISIT"');
+    expect(promptSent).not.toMatch(/composited there afterwards/i);
     expect(res.body.composition).toMatchObject({ applied: true, businessName: "ACME DENTAL", cta: "BOOK A VISIT", website: "acmedental.ca" });
 
     const meta = await sharp(savedUploads[0].buffer).metadata();
-    expect(meta.format).toBe("jpeg");
+    expect(meta.format).toBe("png");
     expect(meta.width).toBe(1536);
     expect(meta.height).toBe(1024);
     const [asset] = await db.select().from(assetsTable).where(eq(assetsTable.projectId, projectId));
-    expect(asset.mimeType).toBe("image/jpeg");
+    expect(asset.mimeType).toBe("image/png");
     expect(await getQuotaRemaining(projectId, "image_generation")).toBe((PLAN_LIMITS.starter.image_generation as number) - 1);
   });
 

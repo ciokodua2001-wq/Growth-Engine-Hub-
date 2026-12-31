@@ -206,7 +206,7 @@ export function buildStudioPrompt(params: BuildStudioPromptParams): string {
         `Language requirement: ${info.name} (${language}).`,
         `- ${info.guidance}`,
         "- Any automatically written copy in the creative direction (headlines, captions, calls to action, infographic labels) must be in this language.",
-        "- Reproduce business names, trademarks, website URLs and any customer-quoted wording exactly as supplied — never translate or alter them even if they differ from the selected language.",
+        "- Reproduce business names, trademarks, website URLs and any customer-quoted wording exactly as supplied - never translate or alter them even if they differ from the selected language.",
       ].join("\n"),
     );
   }
@@ -233,6 +233,120 @@ export function buildStudioPrompt(params: BuildStudioPromptParams): string {
       ].join("\n"),
     );
   }
+
+  return sections.join("\n\n");
+}
+
+/**
+ * Art-directed prompt used by the paid image path (Gemini image models render
+ * typography well). Unlike the deterministic-overlay prompt, this asks the
+ * model to set the commercial copy INTO the artwork as designed typography -
+ * the way the pre-`f3166f2` creative pipeline worked and the way the approved
+ * reference creatives look. Never a plain white text box.
+ */
+export interface StudioArtDirectionCopy {
+  businessName?: string;
+  headline?: string;
+  benefits?: string[];
+  cta?: string;
+  website?: string;
+}
+
+export interface BuildStudioArtDirectionPromptParams extends BuildStudioPromptParams {
+  copy: StudioArtDirectionCopy;
+}
+
+export function buildStudioArtDirectionPrompt(params: BuildStudioArtDirectionPromptParams): string {
+  const styleLine = studioStylePrefix(params.style);
+  const aspect =
+    params.orientation === "portrait"
+      ? "portrait (9:16 vertical)"
+      : params.orientation === "square"
+        ? "square (1:1)"
+        : "landscape (16:9 horizontal)";
+  const sections: string[] = [];
+  const brief = clean(params.userPrompt);
+
+  if (brief) {
+    sections.push(
+      [
+        "Creative brief (highest priority - follow these instructions exactly):",
+        brief,
+      ].join("\n"),
+    );
+  } else if (params.ctx) {
+    const a = params.ctx.analysis ?? {};
+    const facts = [
+      clean(a.uniqueValueProposition) || clean(a.industry) || clean(a.businessSummary),
+      clean(a.targetCustomers) ? `aimed at ${clean(a.targetCustomers)}` : "",
+    ].filter(Boolean).join(", ");
+    sections.push(
+      [
+        "Creative brief (no custom brief supplied - create a finished marketing key visual from the business context below):",
+        `A ${styleLine.toLowerCase()} advertisement for ${clean(params.ctx.project.name)}${facts ? ` - ${facts}` : ""}.`,
+      ].join("\n"),
+    );
+  } else {
+    sections.push(`Creative brief:\nA ${styleLine.toLowerCase()} suitable for marketing.`);
+  }
+
+  sections.push(`Style direction: ${styleLine}. Aspect ratio: ${aspect}.`);
+
+  if (params.ctx) {
+    sections.push(
+      [
+        "Business context (authoritative facts about this business - never contradict them):",
+        renderStudioGrounding(params.ctx),
+      ].join("\n"),
+    );
+  }
+
+  const language = params.outputLanguage ?? "en";
+  if (language !== "en") {
+    const info = languageInfo(language);
+    sections.push(
+      [
+        `Language requirement: ${info.name} (${language}).`,
+        `- ${info.guidance}`,
+        "- All automatically written copy must be in this language. Reproduce business names, trademarks, website addresses and any customer-supplied wording exactly.",
+      ].join("\n"),
+    );
+  }
+
+  const c = params.copy;
+  const copyLines: string[] = [];
+  if (clean(c.businessName)) copyLines.push(`- Brand wordmark: "${clean(c.businessName)}"`);
+  if (clean(c.headline)) copyLines.push(`- Headline: "${clean(c.headline)}"`);
+  for (const b of c.benefits ?? []) {
+    if (clean(b)) copyLines.push(`- Short benefit label: "${clean(b)}"`);
+  }
+  if (clean(c.cta)) copyLines.push(`- Call-to-action button label: "${clean(c.cta)}"`);
+  if (clean(c.website)) copyLines.push(`- Website address: "${clean(c.website)}"`);
+
+  if (copyLines.length > 0) sections.push(
+    [
+      "Typographic art direction (render this copy INTO the artwork as designed typography - not as a separate panel):",
+      ...copyLines,
+      "",
+      "How to compose it like a senior art director:",
+      "- Set the copy directly into the composition with a clear hierarchy (wordmark, headline, small uppercase benefit labels, CTA pill, small website line) using the palette, lighting and textures of the scene so the lettering feels designed as part of the picture.",
+      "- Prefer short, punchy typography set over naturally quiet areas of the image, soft gradient falloff if any is needed for legibility, tight tracking on headlines, confident weight contrast.",
+      "- Do NOT place a solid white rectangle, white card panel, opaque color box, sticker or banner behind the text. Do NOT darken the whole image with heavy overlays. No generic template look, no repeated layout.",
+      "- Keep the main subject (person, product, scene) fully visible and unobstructed; place the type beside or around it, never across faces or products.",
+      "- Vary composition: benefit labels may be numbered or stacked, the CTA becomes a pill or underline depending on the style, and the website sits in a quiet corner.",
+      "- Render every line above exactly as written; do not translate, correct, abbreviate or invent extra words, statistics, badges, discounts or claims.",
+    ].join("\n"),
+  );
+
+  sections.push(
+    [
+      "Rules:",
+      "- Follow the creative brief exactly; customer instructions win over stylistic preference.",
+      "- Never invent discounts, offers, guarantees, statistics, testimonials or awards that are not stated in the brief or business context.",
+      "- Produce a polished, commercially usable visual: professional lighting, composition, detail and typography.",
+      "- The lettering must be clean, spelled correctly and fully legible at a glance.",
+    ].join("\n"),
+  );
 
   return sections.join("\n\n");
 }
