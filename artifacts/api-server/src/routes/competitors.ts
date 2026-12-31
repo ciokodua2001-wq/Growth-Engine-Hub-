@@ -141,7 +141,7 @@ router.post("/projects/:id/competitors", requireActiveSubscription, async (req, 
       .map((r) => r.content ?? "")
       .sort((a, b) => b.length - a.length)[0] ?? null;
 
-  const requestedCount = 5;
+  const requestedCount = 4;
   const targetLocale =
     typeof (req.body as { targetLocale?: unknown })?.targetLocale === "string"
       ? (req.body as { targetLocale: string }).targetLocale
