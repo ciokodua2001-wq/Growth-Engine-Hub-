@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { createHash } from "node:crypto";
+import sharp from "sharp";
 import { db, assetsTable } from "@workspace/db";
 import { requireUserId, requireProjectOwnershipParam, requireActiveSubscription } from "../lib/authz.js";
 import { consumeQuota, getQuotaRemaining, releaseQuota, resolveSubscription } from "../lib/planLimits.js";
@@ -236,7 +237,7 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
         let background = await readCachedBackground(objectName);
         if (!background) {
           background = await generateImageBuffer(finalPrompt, geminiSize);
-          await writeCachedBackground(objectName, background, "image/png");
+          await writeCachedBackground(objectName, background, await detectImageContentType(background));
         }
         if (!hasOverlay) {
           storedPaid.push({ url: await uploadGeneratedImage(background, "image/png", "png"), mimeType: "image/png" });
@@ -246,6 +247,9 @@ router.post("/projects/:id/images/generate", requireActiveSubscription, async (r
           background,
           spec: textSpec,
           expected: paidDims,
+          // Gemini returns its own approximate canvas (e.g. 1376x768 for a
+          // 1536x1024 request), so fit-crop onto the paid canvas before planning.
+          normalizeBackground: true,
           ctx,
           prompt,
           style,
@@ -325,6 +329,17 @@ function paidCanvasFor(orientation: StudioOrientation): { width: number; height:
   return { width: c.width, height: c.height };
 }
 
+
+async function detectImageContentType(buffer: Buffer): Promise<string> {
+  try {
+    const meta = await sharp(buffer).metadata();
+    if (meta.format === "png") return "image/png";
+    if (meta.format === "webp") return "image/webp";
+    return "image/jpeg";
+  } catch {
+    return "image/png";
+  }
+}
 
 async function readCachedBackground(objectName: string): Promise<Buffer | null> {
   const bucketId = process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID;

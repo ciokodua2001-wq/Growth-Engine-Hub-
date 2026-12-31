@@ -436,6 +436,39 @@ describe("Automatic branded composition for a blank brief", () => {
     expect(extractStudioCommercialText("", quantivarian213()).logoRequested).toBe(false);
   });
 
+  it("fits a provider background of a different canvas onto the requested canvas when normalizing", async () => {
+    const spec = deriveAutomaticStudioText(quantivarian213());
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]), { status: 404 })));
+    // Gemini returns its own approximate canvas (e.g. 1376x768 for a 1536x1024 request).
+    const background = await solidBackground(1376, 768);
+    const strict = await composeStudioCreative({
+      background,
+      spec,
+      expected: { width: 1536, height: 1024 },
+      ctx: quantivarian213(),
+      prompt: "",
+      style: "photorealistic",
+      language: "en",
+    }).catch((err) => err);
+    expect(strict).toBeInstanceOf(StudioCompositionError);
+    expect((strict as StudioCompositionError).code).toBe("background_dimensions");
+
+    const out = await composeStudioCreative({
+      background,
+      spec,
+      expected: { width: 1536, height: 1024 },
+      normalizeBackground: true,
+      ctx: quantivarian213(),
+      prompt: "",
+      style: "photorealistic",
+      language: "en",
+    });
+    expect(out.width).toBe(1536);
+    expect(out.height).toBe(1024);
+    expect(out.mimeType).toBe("image/jpeg");
+    expect(out.layout.boxes.map((b) => b.text)).toContain(spec.headline);
+  });
+
   it("composes the automatic creative into a real JPEG for every orientation and plan canvas", async () => {
     const spec = deriveAutomaticStudioText(quantivarian213());
     vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]), { status: 404 })));

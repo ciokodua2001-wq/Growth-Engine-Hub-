@@ -899,6 +899,13 @@ export interface ComposeStudioParams {
   background: Buffer;
   spec: StudioTextSpec;
   expected?: { width: number; height: number };
+  /**
+   * Providers such as Gemini return their own approximate canvas (e.g.
+   * 1376x768 when 1536x1024 was requested), so the background is fit-cropped
+   * onto the requested canvas before the overlay is planned. Callers that
+   * request an exact canvas (WaveSpeed) keep the strict dimension assertion.
+   */
+  normalizeBackground?: boolean;
   /** Adaptive design inputs (business intelligence + brief). */
   ctx?: StudioBusinessContext | null;
   prompt?: string;
@@ -922,11 +929,24 @@ export async function composeStudioCreative(params: ComposeStudioParams): Promis
   } catch {
     throw new StudioCompositionError("background_invalid", "The generated background could not be decoded.");
   }
-  const width = meta.width ?? 0;
-  const height = meta.height ?? 0;
+  let width = meta.width ?? 0;
+  let height = meta.height ?? 0;
   if (!width || !height) throw new StudioCompositionError("background_invalid", "The generated background has no dimensions.");
+  let canvasBackground = background;
   if (params.expected && (params.expected.width !== width || params.expected.height !== height)) {
-    throw new StudioCompositionError("background_dimensions", "The generated background dimensions do not match the requested canvas.");
+    if (!params.normalizeBackground) {
+      throw new StudioCompositionError("background_dimensions", "The generated background dimensions do not match the requested canvas.");
+    }
+    try {
+      canvasBackground = await sharp(background)
+        .resize(params.expected.width, params.expected.height, { fit: "cover", position: "attention" })
+        .jpeg({ quality: 95 })
+        .toBuffer();
+    } catch {
+      throw new StudioCompositionError("background_invalid", "The generated background could not be fitted to the requested canvas.");
+    }
+    width = params.expected.width;
+    height = params.expected.height;
   }
 
   const hasLogo = Boolean(spec.logoRequested && spec.logoUrl);
@@ -959,7 +979,7 @@ export async function composeStudioCreative(params: ComposeStudioParams): Promis
 
   let composed: Buffer;
   try {
-    composed = await sharp(background)
+    composed = await sharp(canvasBackground)
       .resize(width, height, { fit: "cover" })
       .composite([{ input: Buffer.from(svg) }])
       .jpeg({ quality: 92 })
