@@ -413,7 +413,6 @@ export const PLAN_FOOTNOTES: string[] = [
   "Cloud storage is a workspace allowance for the subscription. Usage is monitored against the allowance; overages are not hard-blocked today.",
   "Publishing is supported for Facebook, Instagram and LinkedIn. YouTube publishing is coming soon (Google verification pending). TikTok and X publishing are coming soon.",
   "SEO, GEO and competitor outputs are AI-generated assessments and recommendations - not measured search-engine rankings, search volumes or traffic data.",
-  "Concierge services (onboarding, success management) are not advertised until confirmed.",
 ];
 
 /** Supported commercial durations (backend-preserved). */
