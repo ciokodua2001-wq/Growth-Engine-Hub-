@@ -696,8 +696,13 @@ function RenderPanel({
             version: Number(data.version ?? 0),
           };
           setPipelineExport(info);
-          setLogoExportUrl(info.url);
-          setLogoExportAssemblyId(info.assemblyId);
+          // Restored export only counts as "logo burned in" when the customer
+          // actually applied a logo - a captions-only or end-card-only export
+          // must not claim the logo stage is done.
+          if (info.steps.includes("logo")) {
+            setLogoExportUrl(info.url);
+            setLogoExportAssemblyId(info.assemblyId);
+          }
           setPostRenderAssemblyId(info.assemblyId);
         }
       })
