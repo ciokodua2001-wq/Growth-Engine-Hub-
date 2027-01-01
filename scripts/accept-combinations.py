@@ -286,6 +286,29 @@ def main():
         check("original AI render is byte-identical at the end of the run",
               sha256(final_original) == orig_hash, sha256(final_original)[:12])
 
+        # ── 6b. Asset Library / sharing must never substitute another version ─
+        print("\n== asset library / sharing surface")
+        st_lib, lib = request("/api/projects/%d/library" % PROJ)
+        lib_items = [i for i in (lib or {}).get("items", [])
+                     if i.get("category") == "video" and i.get("id") == VID]
+        check("the Asset Library lists the fixture video", st_lib == 200 and len(lib_items) == 1,
+              "status=%s items=%d" % (st_lib, len(lib_items)))
+        if lib_items:
+            lib_dl = lib_items[0].get("downloadUrl") or ""
+            stored_ref = acc.psql("SELECT coalesce(video_url,'') FROM videos WHERE id=%d" % VID)
+            check("library download URL is the ORIGINAL render, not a derived variant",
+                  "/assemblies/" not in lib_dl and lib_dl == stored_ref,
+                  "lib=%s stored=%s" % (lib_dl[-40:], stored_ref[-40:]))
+            check("library entry was not re-pointed at the newest export",
+                  all(str(a) not in lib_dl for a in combo_ids.values()), lib_dl[-60:])
+        # every variant stays individually addressable by its own exact URL
+        for key in ("logo", "captions", "endCard"):
+            aid = (variants.get(key) or {}).get("assemblyId")
+            check("variant %s is still downloadable by its exact assembly id" % key,
+                  aid is not None and acc.psql(
+                      "SELECT count(*) FROM commercial_assemblies WHERE id=%s AND video_id=%d AND status='complete'" % (aid, VID)) == "1",
+                  aid)
+
         # ── 7. no AI spend ──────────────────────────────────────────────────
         print("\n== quota / AI-usage audit")
         after = acc.counters(VID)
