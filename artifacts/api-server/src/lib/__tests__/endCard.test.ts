@@ -53,7 +53,9 @@ describe("content derivation from business intelligence", () => {
   it("derives brand name, headline, CTA and website without any customer input", () => {
     const c = deriveEndCardContent(analysis, baseOptions);
     expect(c.brandName).toBe("Quantivarian");
-    expect(c.headline).toBe("Interactive exam preparation that adapts to every learner");
+    // Headline is the strongest short phrase, not the whole value proposition.
+    expect(c.headlineLines.line1).toBe("Adapts to every learner");
+    expect(c.headlineLines.line2).toBeNull();
     expect(c.cta).toBe("Book now");
     expect(c.website).toBe("ng.quantivarian.com");
     expect(c.overridden).toEqual({ headline: false, cta: false, website: false });
@@ -186,7 +188,7 @@ describe("layout is overlap-proof and never truncates silently", () => {
   it("shrinks type instead of overflowing when the headline is long", () => {
     const long = deriveEndCardContent(
       { projectName: "Acme", uniqueValueProposition: "A very long value proposition ".repeat(6) },
-      baseOptions,
+      normalizeEndCardOptions({ headline: "A very long value proposition ".repeat(6) }),
     );
     const dims = { width: 1080, height: 1080 };
     const layout = buildEndCardLayout(long, dims, true);
@@ -259,13 +261,13 @@ describe("merging studio end card choices into the stored plan", () => {
     expect(merged.visualStyle).toBe("bold");
     expect(merged.shots).toHaveLength(1);
     expect(merged.branding.logoPosition).toEqual({ x: 0.82, y: 0.82, scale: 0.2 });
-    expect(merged.endCard).toEqual({ enabled: true, headline: "Apex Roofing", cta: null, website: null, durationSec: 4 });
+    expect(merged.endCard).toEqual({ enabled: true, headline: "Apex Roofing", cta: null, website: null, durationSec: 4, style: "auto" });
   });
 
   it("replaces a previous end card choice rather than stacking it", () => {
     const first = mergeEndCardIntoPlan(null, { cta: "Buy now", durationSec: 5 });
     const second = JSON.parse(mergeEndCardIntoPlan(first, { enabled: false })) as Record<string, any>;
-    expect(second.endCard).toEqual({ enabled: false, headline: null, cta: null, website: null, durationSec: 3 });
+    expect(second.endCard).toEqual({ enabled: false, headline: null, cta: null, website: null, durationSec: 3, style: "auto" });
   });
 
   it("starts clean on a missing or malformed plan and still applies the card", () => {

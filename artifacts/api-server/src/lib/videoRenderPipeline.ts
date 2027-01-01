@@ -18,7 +18,7 @@ import {
 export { resolveVideoOutputLanguage } from "./outputLanguage.js";
 import { grokBillableSeconds, GROK_EDIT_MAX_SOURCE_SECONDS } from "./grokRequest.js";
 import { compositeLogoOnVideo } from "./ffmpegAssembler.js";
-import { appendEndCardToVideo, endCardOptionsFromPlan } from "./endCardVideo.js";
+import { appendEndCardToVideo, endCardOptionsFromPlan, endCardSeed, persistPreEndCardUrl } from "./endCardVideo.js";
 import { KlingCommercialRenderer } from "./klingRenderer.js";
 import { MinimaxCommercialRenderer } from "./minimaxRenderer.js";
 import { objectStorageClient, signObjectURL } from "./objectStorage.js";
@@ -355,7 +355,7 @@ async function runGrokRender(videoId: number, resolution: RenderResolution, aspe
       const composited = await applyBlueprintLogo(videoId, video.projectId, blueprintLogoId, result.videoUrl);
       if (composited) finalVideoUrl = composited;
     }
-    const grokWithCard = await applyEndCard(videoId, video.projectId, "grok", finalVideoUrl, video.cinematicPlan);
+    const grokWithCard = await applyEndCard(videoId, video.projectId, "grok", finalVideoUrl, video.cinematicPlan, aspectRatio);
     if (grokWithCard) finalVideoUrl = grokWithCard;
     await db.update(videosTable).set({ renderStatus: "complete", videoUrl: finalVideoUrl, duration: chargedDuration, renderCompletedAt: new Date(), captionsEnabled: false, fidelityStatus: "unverified" }).where(eq(videosTable.id, videoId));
   } catch (error) {
@@ -417,7 +417,7 @@ async function runMinimaxRender(videoId: number, resolution: RenderResolution, a
       const composited = await applyBlueprintLogo(videoId, video.projectId, blueprintLogoId, result.videoUrl);
       if (composited) finalVideoUrl = composited;
     }
-    const minimaxWithCard = await applyEndCard(videoId, video.projectId, "minimax", finalVideoUrl, video.cinematicPlan);
+    const minimaxWithCard = await applyEndCard(videoId, video.projectId, "minimax", finalVideoUrl, video.cinematicPlan, aspectRatio);
     if (minimaxWithCard) finalVideoUrl = minimaxWithCard;
     await db.update(videosTable).set({
       renderStatus: "complete",
@@ -574,7 +574,7 @@ async function runKlingRender(videoId: number, resolution: RenderResolution, asp
       const composited = await applyBlueprintLogo(videoId, video.projectId, blueprintLogoId, videoUrl);
       if (composited) finalVideoUrl = composited;
     }
-    const klingWithCard = await applyEndCard(videoId, video.projectId, "grok", finalVideoUrl, video.cinematicPlan);
+    const klingWithCard = await applyEndCard(videoId, video.projectId, "grok", finalVideoUrl, video.cinematicPlan, aspectRatio);
     if (klingWithCard) finalVideoUrl = klingWithCard;
     await db.update(videosTable).set({ renderStatus: "complete", videoUrl: finalVideoUrl, duration: targetDuration, renderCompletedAt: new Date(), captionsEnabled: false, fidelityStatus: "unverified" }).where(eq(videosTable.id, videoId));
     logger.info({ videoId, durationSec: targetDuration, scenes: clips.length }, "[kling] Commercial rendered and spliced");
@@ -671,14 +671,20 @@ async function applyEndCard(
   provider: "grok" | "minimax",
   videoUrl: string,
   cinematicPlan: string | null | undefined,
+  aspectRatio: AspectRatio,
 ): Promise<string | null> {
   try {
+    // Record the card-free render first: every later application (auto or
+    // user-triggered, any number of times) rebuilds from this source instead
+    // of stacking outro on top of outro.
+    await persistPreEndCardUrl(videoId, videoUrl);
     return await appendEndCardToVideo({
       videoUrl,
       projectId,
       videoId,
       provider,
       options: endCardOptionsFromPlan(cinematicPlan),
+      seed: endCardSeed(projectId, aspectRatio),
     });
   } catch (err) {
     logger.error({ err, videoId, provider }, "[pipeline] End card step failed - keeping render without it");

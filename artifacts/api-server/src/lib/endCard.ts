@@ -23,6 +23,43 @@ import sharp from "sharp";
 import { db } from "@workspace/db";
 import { businessAnalysisTable, projectsTable } from "@workspace/db";
 import { desc, eq } from "drizzle-orm";
+import {
+  parseHex,
+  toHex,
+  relativeLuminance,
+  contrastRatio,
+  pickTextColor,
+  mix,
+  normaliseHex,
+  ensureContrast,
+} from "./endCardColor.js";
+import {
+  deriveHeadlineLines,
+  detectCtaIntent,
+  localizedCta,
+  detectSector,
+  languageBase,
+  isRtlLanguage,
+  type Sector,
+} from "./endCardCopy.js";
+import {
+  buildEndCardDesign,
+  designSvg,
+  prepareLogoLayer,
+  renderDesignFrame,
+  renderDesignStill,
+  designHasOverlap,
+  normalizeStyleChoice,
+  END_CARD_STYLES,
+  type EndCardDesign,
+  type EndCardStyleChoice,
+  type EndCardStyleId,
+  type LogoLayer,
+} from "./endCardDesign.js";
+
+// Re-exported so routes can advertise the creative directions without
+// reaching into the design module directly.
+export { END_CARD_STYLES };
 
 // ── Options (persisted inside assembly options jsonb) ────────────────────────
 
@@ -37,6 +74,8 @@ export interface EndCardOptions {
   website?: string | null;
   /** Card length in seconds (default 3, clamped 1.5 - 6). */
   durationSec?: number;
+  /** Visual direction. "auto" (default) lets the engine choose per business. */
+  style?: EndCardStyleChoice;
 }
 
 export interface NormalizedEndCardOptions {
@@ -45,6 +84,8 @@ export interface NormalizedEndCardOptions {
   cta: string | null;
   website: string | null;
   durationSec: number;
+  /** Creative direction; "auto" picks per business. */
+  style: EndCardStyleChoice;
 }
 
 export const END_CARD_DEFAULT_DURATION = 3;
@@ -72,6 +113,7 @@ export function normalizeEndCardOptions(raw: unknown): NormalizedEndCardOptions 
     cta: str(r.cta),
     website: str(r.website),
     durationSec: clampEndCardDuration(r.durationSec),
+    style: normalizeStyleChoice(r.style),
   };
 }
 
@@ -96,54 +138,11 @@ export function mergeEndCardIntoPlan(existingPlan: string | null | undefined, ra
   return JSON.stringify({ ...plan, endCard: normalizeEndCardOptions(rawOptions) });
 }
 
-// ── Colour helpers (contrast-safe palette) ───────────────────────────────────
+// ── Colour helpers ───────────────────────────────────────────────────────────
+// The palette maths lives in endCardColor.ts so the design engine, the copy
+// engine and this module all agree on what "readable" means.
 
-function parseHex(input: string | null | undefined): { r: number; g: number; b: number } | null {
-  if (!input) return null;
-  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(input.trim());
-  if (!m) return null;
-  let h = m[1]!;
-  if (h.length === 3) h = h.split("").map((c) => c + c).join("");
-  return { r: parseInt(h.slice(0, 2), 16), g: parseInt(h.slice(2, 4), 16), b: parseInt(h.slice(4, 6), 16) };
-}
-
-function toHex({ r, g, b }: { r: number; g: number; b: number }): string {
-  const c = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
-  return `#${c(r)}${c(g)}${c(b)}`;
-}
-
-function channel(n: number): number {
-  const s = n / 255;
-  return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-}
-
-export function relativeLuminance(hex: string): number {
-  const c = parseHex(hex) ?? { r: 0, g: 0, b: 0 };
-  return 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
-}
-
-export function contrastRatio(a: string, b: string): number {
-  const la = relativeLuminance(a);
-  const lb = relativeLuminance(b);
-  const hi = Math.max(la, lb);
-  const lo = Math.min(la, lb);
-  return (hi + 0.05) / (lo + 0.05);
-}
-
-/** Black or white, whichever reads better on the given background. */
-export function pickTextColor(bgHex: string): string {
-  return contrastRatio(bgHex, "#ffffff") >= contrastRatio(bgHex, "#0b1220") ? "#ffffff" : "#0b1220";
-}
-
-function mix(hex: string, target: string, amount: number): string {
-  const a = parseHex(hex) ?? { r: 11, g: 18, b: 32 };
-  const b = parseHex(target) ?? { r: 0, g: 0, b: 0 };
-  return toHex({
-    r: a.r + (b.r - a.r) * amount,
-    g: a.g + (b.g - a.g) * amount,
-    b: a.b + (b.b - a.b) * amount,
-  });
-}
+export { relativeLuminance, contrastRatio, pickTextColor, mix, normaliseHex, ensureContrast };
 
 // ── Content derivation ───────────────────────────────────────────────────────
 
@@ -162,6 +161,8 @@ export interface EndCardDerivationInput {
   industry?: string | null;
   purchaseTriggers?: string | null;
   phone?: string | null;
+  /** Language the commercial (and therefore the card) is delivered in. */
+  language?: string | null;
 }
 
 export interface EndCardPalette {
@@ -175,12 +176,19 @@ export interface EndCardPalette {
 
 export interface EndCardContent {
   brandName: string;
+  /** Single-string form (kept for logs / APIs); the card itself typesets the lines. */
   headline: string;
+  /** Two-tone headline: a primary line plus an optional accent line. */
+  headlineLines: { line1: string; line2: string | null };
   cta: string;
   website: string;
   phone: string | null;
   logoSignedUrl: string | null;
   palette: EndCardPalette;
+  /** BCP-47-ish tag of the commercial's language (drives copy + numerals). */
+  language: string;
+  /** Vertical the business sits in (drives the visual direction). */
+  sector: Sector;
   /** Which fields the customer explicitly overrode (vs derived). */
   overridden: { headline: boolean; cta: boolean; website: boolean };
 }
@@ -244,23 +252,14 @@ export function deriveHeadline(input: EndCardDerivationInput, override?: string 
   return truncateAtWord(headline, 110);
 }
 
-export function deriveCta(input: EndCardDerivationInput, override?: string | null): string {
+export function deriveCta(
+  input: EndCardDerivationInput,
+  override?: string | null,
+  language?: string | null,
+): string {
   if (override && override.trim()) return truncateAtWord(override.replace(/\s+/g, " ").trim(), 40);
-  const haystack = [input.purchaseTriggers, input.businessSummary, input.industry, input.uniqueValueProposition]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
-  const rules: Array<[RegExp, string]> = [
-    [/\b(book|booking|appointment|reservation|schedule|consultation|clinic|dental)\b/, "Book now"],
-    [/\b(shop|store|buy|order|checkout|e-?commerce|product)\b/, "Shop now"],
-    [/\b(subscribe|subscription|membership|plan)\b/, "Subscribe today"],
-    [/\b(quote|estimate|pricing)\b/, "Get a quote"],
-    [/\b(download|install|app)\b/, "Download the app"],
-    [/\b(course|enrol|enroll|class|learning|school|tutor|exam)\b/, "Start learning"],
-    [/\b(contact|call|enquir|inquir)\b/, "Contact us"],
-  ];
-  for (const [re, label] of rules) if (re.test(haystack)) return label;
-  return "Get started today";
+  // The same intent logic as before, but spoken in the commercial's language.
+  return localizedCta(detectCtaIntent(input), language ?? input.language ?? "en");
 }
 
 export function deriveWebsite(input: EndCardDerivationInput, override?: string | null): string {
@@ -353,14 +352,20 @@ export function deriveEndCardContent(
   options: NormalizedEndCardOptions,
 ): EndCardContent {
   const brandName = deriveBrandName(input);
+  const language = languageBase(input.language ?? "en");
+  const headlineLines = deriveHeadlineLines(input, options.headline);
+  const headline = [headlineLines.line1, headlineLines.line2].filter(Boolean).join(" ");
   return {
     brandName: truncateAtWord(brandName, 42),
-    headline: deriveHeadline(input, options.headline),
-    cta: deriveCta(input, options.cta),
+    headline,
+    headlineLines: { line1: headlineLines.line1, line2: headlineLines.line2 },
+    cta: deriveCta(input, options.cta, language),
     website: deriveWebsite(input, options.website),
     phone: input.phone?.trim() || null,
     logoSignedUrl: input.logoSignedUrl ?? null,
     palette: derivePalette(input),
+    language,
+    sector: detectSector(input),
     overridden: {
       headline: Boolean(options.headline),
       cta: Boolean(options.cta),
@@ -369,10 +374,10 @@ export function deriveEndCardContent(
   };
 }
 
-// ── Layout (deterministic, overlap-proof) ────────────────────────────────────
+// ── Layout + rasterisation (delegated to the design engine) ──────────────────
 
 export interface EndCardBlock {
-  kind: "brand" | "headline" | "rule" | "cta" | "website";
+  kind: "logo" | "brand" | "headline" | "rule" | "cta" | "website";
   x: number;
   y: number;
   width: number;
@@ -391,252 +396,99 @@ export interface EndCardLayout {
   websiteFontSize: number;
   blocks: EndCardBlock[];
   svg: string;
+  /** Resolved creative direction (after "auto" selection). */
+  style: EndCardStyleId;
+  styleLabel: string;
+  design: EndCardDesign;
 }
 
-/** Approximate advance width for a bold sans-serif at a given size. */
-function estimateTextWidth(text: string, fontSize: number, bold = false): number {
-  return text.length * fontSize * (bold ? 0.58 : 0.53);
+export interface EndCardRenderOptions {
+  /** "16:9" | "9:16" | "1:1" | "4:5" - inferred from the pixel box when omitted. */
+  aspectRatio?: string;
+  /** The footage/blueprint visual style, used by "auto". */
+  videoStyle?: string | null;
+  /** Stable seed so the same video always gets the same direction. */
+  seed?: string;
+  style?: EndCardStyleChoice;
+  language?: string | null;
+  /** Force logo / monogram treatment (defaults to the content's logo URL). */
+  hasLogo?: boolean;
 }
 
-/** Greedy word wrap at an estimated advance width - never drops a word. */
-function wrapLines(text: string, fontSize: number, maxWidth: number, bold: boolean): string[] {
-  const words = text.split(/\s+/).filter(Boolean);
-  const lines: string[] = [];
-  let current = "";
-  for (const word of words) {
-    const candidate = current ? `${current} ${word}` : word;
-    if (estimateTextWidth(candidate, fontSize, bold) <= maxWidth || !current) {
-      current = candidate;
-    } else {
-      lines.push(current);
-      current = word;
-    }
-  }
-  if (current) lines.push(current);
-  return lines;
+export function aspectRatioForDims(dims: { width: number; height: number }): string {
+  const ratio = dims.width / dims.height;
+  if (ratio > 1.2) return "16:9";
+  if (ratio < 0.68) return "9:16";
+  if (ratio < 0.92) return "4:5";
+  return "1:1";
 }
 
-function escapeXml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+function designFor(
+  content: EndCardContent,
+  dims: { width: number; height: number },
+  opts: EndCardRenderOptions = {},
+): EndCardDesign {
+  const aspectRatio = opts.aspectRatio ?? aspectRatioForDims(dims);
+  const hasLogo = opts.hasLogo ?? Boolean(content.logoSignedUrl);
+  return buildEndCardDesign({
+    // The engine only needs to know *whether* a logo will be drawn; the pixels
+    // are composited afterwards.
+    content: { ...content, logoSignedUrl: hasLogo ? (content.logoSignedUrl ?? "logo:present") : null },
+    headlineLines: content.headlineLines ?? { line1: content.headline, line2: null },
+    dims,
+    aspectRatio,
+    styleChoice: opts.style ?? "auto",
+    language: opts.language ?? content.language,
+    sector: content.sector,
+    brandAccent: content.palette.accent,
+    videoStyle: opts.videoStyle ?? null,
+    seed: opts.seed ?? `${content.brandName}:${content.headline}`,
+  });
+}
+
+function blocksOf(design: EndCardDesign): EndCardBlock[] {
+  const blocks: EndCardBlock[] = [];
+  if (design.blocks.logo) blocks.push({ kind: "logo", ...design.blocks.logo, width: design.blocks.logo.w, height: design.blocks.logo.h });
+  if (design.blocks.monogram) blocks.push({ kind: "logo", ...design.blocks.monogram, width: design.blocks.monogram.w, height: design.blocks.monogram.h });
+  if (design.blocks.brand) blocks.push({ kind: "brand", ...design.blocks.brand, width: design.blocks.brand.w, height: design.blocks.brand.h });
+  for (const h of design.blocks.headline) blocks.push({ kind: "headline", ...h, width: h.w, height: h.h });
+  if (design.blocks.rule) blocks.push({ kind: "rule", ...design.blocks.rule, width: design.blocks.rule.w, height: design.blocks.rule.h });
+  blocks.push({ kind: "cta", ...design.blocks.cta.box, width: design.blocks.cta.box.w, height: design.blocks.cta.box.h });
+  if (design.blocks.website) blocks.push({ kind: "website", ...design.blocks.website, width: design.blocks.website.w, height: design.blocks.website.h });
+  return blocks;
 }
 
 export function buildEndCardLayout(
   content: EndCardContent,
   dims: { width: number; height: number },
-  hasLogo: boolean,
+  _hasLogo?: boolean,
+  opts: EndCardRenderOptions = {},
 ): EndCardLayout {
-  const { width, height } = dims;
-  const U = Math.min(width, height);
-  const padX = Math.round(U * 0.09);
-  const contentWidth = width - padX * 2;
-  const { palette } = content;
-
-  // Base type scale off the short edge; shrunk below if the copy is long.
-  let scale = 1;
-  const brandBase = Math.round(U * 0.05);
-  const headlineBase = Math.round(U * 0.056);
-  const ctaBase = Math.round(U * 0.03);
-  const websiteBase = Math.round(U * 0.027);
-  const logoSizeBase = Math.round(U * (hasLogo ? 0.16 : 0.115));
-
-  type Box = { x: number; y: number; width: number; height: number };
-  interface Metrics {
-    totalH: number;
-    headlineLines: string[];
-    headlineFontSize: number;
-    brandFontSize: number;
-    ctaFontSize: number;
-    websiteFontSize: number;
-    logoBox: Box | null;
-    monogramBox: Box | null;
-    blocks: EndCardBlock[];
-  }
-
-  const measure = (k: number): Metrics => {
-    let headlineFontSize = Math.round(headlineBase * k);
-    const brandFontSize = Math.round(brandBase * k);
-    const ctaFontSize = Math.round(ctaBase * k);
-    const websiteFontSize = Math.round(websiteBase * k);
-    const logoTile = Math.round(logoSizeBase * k);
-    const gap = Math.round(U * 0.04 * Math.max(0.75, k));
-    // Shrink the headline so it fits three lines intact (never a mid-sentence
-    // cut) before falling back to an ellipsis on truly extreme copy.
-    let headlineLines = wrapLines(content.headline, headlineFontSize, contentWidth, true);
-    const minHeadlineFont = Math.max(16, Math.round(headlineBase * k * 0.55));
-    for (let gi = 0; gi < 20 && headlineLines.length > 3 && headlineFontSize > minHeadlineFont; gi++) {
-      headlineFontSize = Math.round(headlineFontSize * 0.94);
-      headlineLines = wrapLines(content.headline, headlineFontSize, contentWidth, true);
-    }
-    if (headlineLines.length > 3) {
-      headlineLines = headlineLines.slice(0, 3);
-      headlineLines[2] = `${headlineLines[2]!.replace(/[,;:.\-\s]+$/, "")}...`;
-    }
-
-    const brandH = Math.round(brandFontSize * 1.25);
-    const headlineH = Math.round(headlineFontSize * 1.18) * headlineLines.length;
-    const ruleH = Math.max(3, Math.round(U * 0.006));
-    const ctaH = Math.round(ctaFontSize * 2.1);
-    const ctaW = Math.min(
-      contentWidth,
-      Math.round(estimateTextWidth(content.cta, ctaFontSize, true) + ctaFontSize * 2.2),
-    );
-    const websiteH = content.website ? Math.round(websiteFontSize * 1.3) : 0;
-
-    const totalH =
-      logoTile + gap + brandH + gap + headlineH + gap + ruleH + gap + ctaH + (websiteH ? gap + websiteH : 0);
-    let y = Math.round((height - totalH) / 2);
-
-    const tile: Box = { x: Math.round((width - logoTile) / 2), y, width: logoTile, height: logoTile };
-    y += logoTile + gap;
-
-    const blocks: EndCardBlock[] = [];
-    blocks.push({ kind: "brand", x: padX, y, width: contentWidth, height: brandH });
-    y += brandH + gap;
-
-    blocks.push({ kind: "headline", x: padX, y, width: contentWidth, height: headlineH });
-    y += headlineH + gap;
-
-    blocks.push({ kind: "rule", x: Math.round(width / 2 - U * 0.035), y, width: Math.round(U * 0.07), height: ruleH });
-    y += ruleH + gap;
-
-    blocks.push({ kind: "cta", x: Math.round((width - ctaW) / 2), y, width: ctaW, height: ctaH });
-    y += ctaH;
-
-    if (websiteH) {
-      y += gap;
-      blocks.push({ kind: "website", x: padX, y, width: contentWidth, height: websiteH });
-      y += websiteH;
-    }
-
-    return {
-      totalH,
-      headlineLines,
-      headlineFontSize,
-      brandFontSize,
-      ctaFontSize,
-      websiteFontSize,
-      logoBox: hasLogo ? tile : null,
-      monogramBox: hasLogo ? null : tile,
-      blocks,
-    };
-  };
-
-  let m = measure(scale);
-  // Shrink type until the whole stack fits inside the safe area (max 8 passes).
-  for (let i = 0; i < 8 && m.totalH > height * 0.82; i++) {
-    scale *= 0.92;
-    m = measure(scale);
-  }
-
-  const logoBox = m.logoBox;
-  const monogramBox = m.monogramBox;
-  const blocks = m.blocks;
-  const headlineLines = m.headlineLines;
-  const headlineFontSize = m.headlineFontSize;
-  const brandFontSize = m.brandFontSize;
-  const ctaFontSize = m.ctaFontSize;
-  const websiteFontSize = m.websiteFontSize;
-
-  const [brandBlock, headlineBlock, ruleBlock, ctaBlock, websiteBlock] = (() => {
-    const byKind = (k: EndCardBlock["kind"]) => blocks.find((b) => b.kind === k)!;
-    return [byKind("brand"), byKind("headline"), byKind("rule"), byKind("cta"), byKind("website")] as const;
-  })();
-
-  // ── SVG ────────────────────────────────────────────────────────────────────
-  const FONT = "'DejaVu Sans', 'Liberation Sans', Arial, sans-serif";
-  const parts: string[] = [];
-  parts.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`);
-  parts.push(
-    `<defs>` +
-      `<linearGradient id="ecbg" x1="0" y1="0" x2="1" y2="1">` +
-      `<stop offset="0" stop-color="${palette.bg}"/><stop offset="1" stop-color="${palette.bgAlt}"/>` +
-      `</linearGradient>` +
-      `<radialGradient id="ecglow" cx="0.5" cy="0.5" r="0.6">` +
-      `<stop offset="0" stop-color="${palette.accent}" stop-opacity="0.28"/>` +
-      `<stop offset="1" stop-color="${palette.accent}" stop-opacity="0"/>` +
-      `</radialGradient>` +
-      `</defs>`,
-  );
-  // Background + soft brand glow (top-left) + accent hairline frame
-  parts.push(`<rect width="${width}" height="${height}" fill="url(#ecbg)"/>`);
-  parts.push(`<circle cx="${Math.round(width * 0.16)}" cy="${Math.round(height * 0.14)}" r="${Math.round(U * 0.72)}" fill="url(#ecglow)"/>`);
-  parts.push(`<circle cx="${Math.round(width * 0.86)}" cy="${Math.round(height * 0.9)}" r="${Math.round(U * 0.6)}" fill="url(#ecglow)"/>`);
-  parts.push(`<rect x="0" y="${height - Math.max(4, Math.round(U * 0.012))}" width="${width}" height="${Math.max(4, Math.round(U * 0.012))}" fill="${palette.accent}"/>`);
-
-  // Brand mark tile (logo is composited on top of this box later when present;
-  // otherwise a monogram tile is drawn so the card is never missing its brand).
-  const tile = logoBox ?? monogramBox;
-  if (tile) {
-    if (hasLogo) {
-      // Subtle plate behind the real logo so a dark/transparent logo stays legible.
-      parts.push(
-        `<rect x="${tile.x - Math.round(U * 0.012)}" y="${tile.y - Math.round(U * 0.012)}" width="${tile.width + Math.round(U * 0.024)}" height="${tile.height + Math.round(U * 0.024)}" rx="${Math.round(U * 0.022)}" fill="#ffffff" fill-opacity="0.90"/>`,
-      );
-    } else {
-      parts.push(`<rect x="${tile.x}" y="${tile.y}" width="${tile.width}" height="${tile.height}" rx="${Math.round(tile.width * 0.22)}" fill="${palette.accent}"/>`);
-      const initials = content.brandName
-        .split(/[\s\-.]+/)
-        .filter(Boolean)
-        .slice(0, 2)
-        .map((w) => w[0]!.toUpperCase())
-        .join("");
-      const monoSize = Math.round(tile.width * 0.42);
-      parts.push(
-        `<text x="${tile.x + tile.width / 2}" y="${tile.y + tile.height / 2 + monoSize * 0.35}" font-family="${FONT}" font-size="${monoSize}" font-weight="700" fill="${palette.onAccent}" text-anchor="middle">${escapeXml(initials || content.brandName.slice(0, 1).toUpperCase())}</text>`,
-      );
-    }
-  }
-
-  // Brand name
-  parts.push(
-    `<text x="${width / 2}" y="${brandBlock.y + brandFontSize}" font-family="${FONT}" font-size="${brandFontSize}" font-weight="700" letter-spacing="${(brandFontSize * 0.08).toFixed(2)}" fill="${palette.text}" text-anchor="middle">${escapeXml(content.brandName.toUpperCase())}</text>`,
-  );
-
-  // Headline lines
-  headlineLines.forEach((line, i) => {
-    parts.push(
-      `<text x="${width / 2}" y="${headlineBlock.y + headlineFontSize * (i + 1) * 1.16}" font-family="${FONT}" font-size="${headlineFontSize}" font-weight="700" fill="${palette.text}" text-anchor="middle">${escapeXml(line)}</text>`,
-    );
-  });
-
-  // Accent rule
-  parts.push(`<rect x="${ruleBlock.x}" y="${ruleBlock.y}" width="${ruleBlock.width}" height="${ruleBlock.height}" rx="${ruleBlock.height / 2}" fill="${palette.accent}"/>`);
-
-  // CTA pill
-  parts.push(
-    `<rect x="${ctaBlock.x}" y="${ctaBlock.y}" width="${ctaBlock.width}" height="${ctaBlock.height}" rx="${ctaBlock.height / 2}" fill="${palette.accent}"/>` +
-      `<text x="${ctaBlock.x + ctaBlock.width / 2}" y="${ctaBlock.y + ctaBlock.height / 2 + ctaFontSize * 0.36}" font-family="${FONT}" font-size="${ctaFontSize}" font-weight="700" fill="${palette.onAccent}" text-anchor="middle">${escapeXml(content.cta)}</text>`,
-  );
-
-  // Website (verified URL only) + optional phone
-  if (websiteBlock) {
-    const line = content.phone ? `${content.website}  ·  ${content.phone}` : content.website;
-    parts.push(
-      `<text x="${width / 2}" y="${websiteBlock.y + websiteFontSize}" font-family="${FONT}" font-size="${websiteFontSize}" font-weight="400" fill="${palette.muted}" text-anchor="middle">${escapeXml(line)}</text>`,
-    );
-  }
-
-  parts.push(`</svg>`);
-
+  const design = designFor(content, dims, { ...opts, hasLogo: _hasLogo ?? opts.hasLogo });
+  const svg = designSvg(design, 1, { animate: false });
   return {
-    width,
-    height,
-    logoBox,
-    monogramBox,
-    headlineLines,
-    headlineFontSize,
-    brandFontSize,
-    ctaFontSize,
-    websiteFontSize,
-    blocks,
-    svg: parts.join(""),
+    width: dims.width,
+    height: dims.height,
+    logoBox: design.blocks.logo ? { x: design.blocks.logo.x, y: design.blocks.logo.y, width: design.blocks.logo.w, height: design.blocks.logo.h } : null,
+    monogramBox: design.blocks.monogram
+      ? { x: design.blocks.monogram.x, y: design.blocks.monogram.y, width: design.blocks.monogram.w, height: design.blocks.monogram.h }
+      : null,
+    headlineLines: design.headlineLines,
+    headlineFontSize: design.headlineFontSize,
+    brandFontSize: design.brandFontSize,
+    ctaFontSize: design.ctaFontSize,
+    websiteFontSize: design.websiteFontSize,
+    blocks: blocksOf(design),
+    svg,
+    style: design.style,
+    styleLabel: END_CARD_STYLES.find((s2) => s2.id === design.style)?.label ?? design.style,
+    design,
   };
 }
 
-/** True when no two layout blocks intersect (overlap guard). */
 export function layoutHasOverlap(blocks: EndCardBlock[]): boolean {
-  for (let i = 0; i < blocks.length; i++) {
-    for (let j = i + 1; j < blocks.length; j++) {
+  for (let i = 0; i < blocks.length; i += 1) {
+    for (let j = i + 1; j < blocks.length; j += 1) {
       const a = blocks[i]!;
       const b = blocks[j]!;
       const overlapX = a.x < b.x + b.width && b.x < a.x + a.width;
@@ -647,38 +499,59 @@ export function layoutHasOverlap(blocks: EndCardBlock[]): boolean {
   return false;
 }
 
-// ── Rasterisation ────────────────────────────────────────────────────────────
+/**
+ * Fit the customer's logo into the resolved logo box (proportions and alpha
+ * preserved). Returns null when there is no usable logo.
+ */
+export async function prepareEndCardLogo(design: EndCardDesign, logoBuffer: Buffer | null): Promise<LogoLayer | null> {
+  return prepareLogoLayer(logoBuffer, design.blocks.logo);
+}
 
+export interface EndCardRenderResult {
+  png: Buffer;
+  layout: EndCardLayout;
+}
+
+/** Rasterise the settled card (preview, stills, and providers that only take a picture). */
 export async function renderEndCardPng(
   content: EndCardContent,
   dims: { width: number; height: number },
   logoBuffer: Buffer | null,
-): Promise<{ png: Buffer; layout: EndCardLayout }> {
-  const layout = buildEndCardLayout(content, dims, Boolean(logoBuffer));
-  let img = sharp(Buffer.from(layout.svg)).png();
-  if (logoBuffer && layout.logoBox) {
-    try {
-      const box = layout.logoBox;
-      // -2 keeps aspect; inside the tile the logo is "contained" and centred.
-      const fitted = await sharp(logoBuffer)
-        .rotate()
-        .resize({ width: box.width, height: box.height, fit: "inside" })
-        .png()
-        .toBuffer();
-      const meta = await sharp(fitted).metadata();
-      const left = box.x + Math.round((box.width - (meta.width ?? box.width)) / 2);
-      const top = box.y + Math.round((box.height - (meta.height ?? box.height)) / 2);
-      const composed = await sharp(await img.toBuffer())
-        .composite([{ input: fitted, left, top }])
-        .png()
-        .toBuffer();
-      return { png: composed, layout };
-    } catch {
-      // A broken logo must never produce a blank ending - fall back to the SVG
-      // (brand name, headline, CTA and website all still render).
-    }
+  opts: EndCardRenderOptions = {},
+): Promise<EndCardRenderResult> {
+  const design = designFor(content, dims, { ...opts, hasLogo: logoBuffer ? true : opts.hasLogo });
+  const layer = await prepareEndCardLogo(design, logoBuffer);
+  let png: Buffer;
+  try {
+    png = await renderDesignStill(design, { logoLayer: layer });
+  } catch {
+    // A broken logo must never produce a blank ending.
+    png = await renderDesignStill(design, { logoLayer: null });
   }
-  return { png: await img.toBuffer(), layout };
+  const layout = buildEndCardLayout(content, dims, Boolean(logoBuffer), opts);
+  return { png, layout: { ...layout, design } };
+}
+
+/**
+ * One animated frame of the card. `progress` runs 0 → 1 over the card's
+ * on-screen lifetime; the caller streams these into FFmpeg.
+ */
+export async function renderEndCardFrame(
+  design: EndCardDesign,
+  progress: number,
+  layer: LogoLayer | null,
+): Promise<Buffer> {
+  return renderDesignFrame(design, progress, { logoLayer: layer, animate: true });
+}
+
+/** Resolve the design for a content + box, so videos can animate it. */
+export function designEndCard(
+  content: EndCardContent,
+  dims: { width: number; height: number },
+  hasLogo: boolean,
+  opts: EndCardRenderOptions = {},
+): EndCardDesign {
+  return designFor(content, dims, { ...opts, hasLogo });
 }
 
 /** Downloads the (signed) logo; returns null when it cannot be fetched. */
@@ -726,7 +599,43 @@ export async function resolveEndCardContent(
       businessSummary: analysis?.businessSummary,
       industry: analysis?.industry ?? project?.industry,
       purchaseTriggers: analysis?.purchaseTriggers,
+      language: (project as { outputLanguage?: string | null } | undefined)?.outputLanguage ?? "en",
     },
     options,
   );
+}
+
+/**
+ * Everything the renderers need in one call: the copy, the resolved design and
+ * the logo pixels. Keeps the preview, the assembled commercial and the
+ * Grok/MiniMax append path pixel-identical for the same inputs.
+ */
+export async function resolveEndCardRender(args: {
+  projectId: number;
+  options: NormalizedEndCardOptions;
+  signedLogoUrl: string | null;
+  dims: { width: number; height: number };
+  aspectRatio?: string;
+  videoStyle?: string | null;
+  seed?: string;
+}): Promise<{
+  content: EndCardContent;
+  design: EndCardDesign;
+  layout: EndCardLayout;
+  logoBuffer: Buffer | null;
+  logoLayer: LogoLayer | null;
+}> {
+  const content = await resolveEndCardContent(args.projectId, args.options, args.signedLogoUrl);
+  const logoBuffer = args.signedLogoUrl ? await fetchLogoBuffer(args.signedLogoUrl) : null;
+  const renderOpts: EndCardRenderOptions = {
+    aspectRatio: args.aspectRatio,
+    videoStyle: args.videoStyle ?? null,
+    seed: args.seed ?? String(args.projectId),
+    style: args.options.style,
+    language: content.language,
+    hasLogo: Boolean(args.signedLogoUrl),
+  };
+  const design = designEndCard(content, args.dims, Boolean(logoBuffer) || Boolean(args.signedLogoUrl), renderOpts);
+  const layout = buildEndCardLayout(content, args.dims, Boolean(logoBuffer), renderOpts);
+  return { content, design, layout, logoBuffer, logoLayer: await prepareEndCardLogo(design, logoBuffer) };
 }

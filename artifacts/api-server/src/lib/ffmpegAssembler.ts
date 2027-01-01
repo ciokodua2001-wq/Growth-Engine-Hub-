@@ -42,12 +42,11 @@ import { prepareScript } from "./googleNarrator.js";
 import { transcriptToCaptionEntries, captionMaxCharsPerLine, captionMaxWidthRatio, clampCaptionX, clampCaptionY, type TranscriptSegment } from "./dialogue.js";
 import {
   normalizeEndCardOptions,
-  resolveEndCardContent,
-  fetchLogoBuffer,
-  renderEndCardPng,
+  resolveEndCardRender,
   END_CARD_FADE_SEC,
   type EndCardOptions,
 } from "./endCard.js";
+import { renderEndCardClip } from "./endCardVideo.js";
 import { resolveReportLogoUrl } from "./reportLogo.js";
 
 const FFMPEG_BIN = "ffmpeg";
@@ -319,7 +318,7 @@ export class CommercialAssembler {
         // existing business intelligence + branding). Default ON so a
         // commercial never ends on a blank frame. A failure here is logged and
         // the render continues untouched (the card degrades, never the video).
-        let endCardPng: string | null = null;
+        let endCardClip: string | null = null;
         let endCardDurationSec = 0;
         const endCardOpts = normalizeEndCardOptions(options.endCard);
         if (endCardOpts.enabled) {
@@ -329,19 +328,40 @@ export class CommercialAssembler {
               .from(projectsTable)
               .where(eq(projectsTable.id, video!.projectId));
             const signedLogo = await resolveReportLogoUrl(proj?.logoUrl ?? null);
-            const cardContent = await resolveEndCardContent(video!.projectId, endCardOpts, signedLogo);
-            const logoBuf = signedLogo ? await fetchLogoBuffer(signedLogo) : null;
-            const rendered = await renderEndCardPng(cardContent, { width, height }, logoBuf);
-            endCardPng = path.join(tmpDir, `endcard_${format}.png`);
-            fs.writeFileSync(endCardPng, rendered.png);
+            // The card inherits the commercial's own artistic style so "Smart
+            // Auto" stays coherent with the footage it ends.
+            let planStyle: string | null = null;
+            try {
+              const plan = JSON.parse((video as { cinematicPlan?: string | null }).cinematicPlan ?? "{}") as { visualStyle?: string };
+              planStyle = plan.visualStyle ?? null;
+            } catch { /* no plan - auto still works from sector + palette */ }
+            const resolved = await resolveEndCardRender({
+              projectId: video!.projectId,
+              options: endCardOpts,
+              signedLogoUrl: signedLogo,
+              dims: { width, height },
+              videoStyle: planStyle,
+              seed: `${video!.projectId}:${format}:${assemblyId}`,
+            });
+            endCardClip = path.join(tmpDir, `endcard_${format}.mp4`);
+            await renderEndCardClip(resolved.design, resolved.logoLayer, { width, height }, endCardOpts.durationSec, endCardClip);
             endCardDurationSec = endCardOpts.durationSec;
             logger.info(
-              { format, headline: cardContent.headline, cta: cardContent.cta, website: cardContent.website, hasLogo: Boolean(logoBuf), headlineLines: rendered.layout.headlineLines.length },
-              "[Assembler] Branded end card rendered",
+              {
+                format,
+                style: resolved.design.style,
+                headline: resolved.content.headlineLines.line1,
+                headline2: resolved.content.headlineLines.line2,
+                cta: resolved.content.cta,
+                website: resolved.content.website,
+                hasLogo: Boolean(resolved.logoLayer),
+                headlineLines: resolved.layout.headlineLines.length,
+              },
+              "[Assembler] Animated branded end card rendered",
             );
           } catch (err) {
             logger.error({ err, format }, "[Assembler] End card render failed - continuing without end card");
-            endCardPng = null;
+            endCardClip = null;
             endCardDurationSec = 0;
           }
         }
@@ -393,7 +413,7 @@ export class CommercialAssembler {
             transitionDurations,
             transitionType,
             totalOutputDuration,
-            endCardPng,
+            endCardClip,
             endCardDurationSec,
             logoPosition: options.logoPosition ?? "br",
             logoOpacity: options.logoOpacity ?? 0.85,
@@ -415,7 +435,7 @@ export class CommercialAssembler {
               status: "complete",
               videoUrl,
               durationSec: String(
-                (totalOutputDuration + (endCardPng ? Math.max(0, endCardDurationSec - END_CARD_FADE_SEC) : 0)).toFixed(2),
+                (totalOutputDuration + (endCardClip ? Math.max(0, endCardDurationSec - END_CARD_FADE_SEC) : 0)).toFixed(2),
               ),
               fileSizeBytes: fileSize,
               completedAt: new Date(),
@@ -476,7 +496,7 @@ interface EncodeOptions {
   transitionDurations: number[];
   transitionType: TransitionType;
   totalOutputDuration: number;
-  endCardPng: string | null;
+  endCardClip: string | null;
   endCardDurationSec: number;
   logoPosition: "br" | "bl" | "tr" | "tl";
   logoOpacity: number;
@@ -502,7 +522,7 @@ async function encodeFormat(opts: EncodeOptions): Promise<void> {
     logoPosition,
     logoOpacity,
     clipRotation,
-    endCardPng,
+    endCardClip,
     endCardDurationSec,
   } = opts;
 
@@ -525,16 +545,16 @@ async function encodeFormat(opts: EncodeOptions): Promise<void> {
     args.push("-stream_loop", "-1", "-i", musicFile);
   }
 
-  // Optional: branded end card (a still PNG looped for the card's duration)
-  if (endCardPng) {
-    args.push("-loop", "1", "-framerate", "30", "-t", endCardDurationSec.toFixed(3), "-i", endCardPng);
+  // Optional: branded end card (an animated, pre-rendered card clip)
+  if (endCardClip) {
+    args.push("-i", endCardClip);
   }
 
   // ── Input index mapping ───────────────────────────────────────────────────
   let nextInputIdx = sceneCount;
   const logoIdx = logoFile ? nextInputIdx++ : null;
   const musicIdx = musicFile ? nextInputIdx++ : null;
-  const endCardIdx = endCardPng ? nextInputIdx++ : null;
+  const endCardIdx = endCardClip ? nextInputIdx++ : null;
 
   // ── Build filter_complex ──────────────────────────────────────────────────
   const filters: string[] = [];
@@ -615,21 +635,19 @@ async function encodeFormat(opts: EncodeOptions): Promise<void> {
   // Step 4b: Branded end card. The still card gets a slow, subtle push-in and
   // is crossfaded from the last scene so the commercial resolves into the card
   // instead of cutting to a hard frame.
-  const fullDuration = endCardPng
+  const fullDuration = endCardClip
     ? totalOutputDuration + Math.max(0, endCardDurationSec - END_CARD_FADE_SEC)
     : totalOutputDuration;
-  if (endCardPng && endCardIdx !== null) {
+  if (endCardClip && endCardIdx !== null) {
     const cardDur = endCardDurationSec.toFixed(3);
     const fadeD = END_CARD_FADE_SEC.toFixed(3);
     const xfadeOffset = Math.max(0, totalOutputDuration - END_CARD_FADE_SEC).toFixed(3);
-    // ~3.5% total push-in across the life of the card, regardless of duration.
-    const zoomStep = (0.035 / Math.max(1, endCardDurationSec * 30)).toFixed(6);
+    // The card clip already carries its own motion (logo reveal, light sweep,
+    // staged type), so it only needs fitting to the delivery raster.
     filters.push(
       `[${endCardIdx}:v]trim=duration=${cardDur},setpts=PTS-STARTPTS,` +
         `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},` +
-        `fps=30,setsar=1,format=yuv420p,` +
-        `zoompan=z='min(1+${zoomStep}*on,1.035)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${width}x${height}:fps=30` +
-        `[cardv]`,
+        `fps=30,setsar=1,format=yuv420p[cardv]`,
     );
     filters.push(`[${videoLabel}][cardv]xfade=transition=fade:duration=${fadeD}:offset=${xfadeOffset}[vout]`);
   } else if (videoLabel !== "vout") {
@@ -698,7 +716,7 @@ async function encodeFormat(opts: EncodeOptions): Promise<void> {
 
   // Gentle audio fade-out over the final moments of the end card.
   let audioOutLabel = "aout";
-  if (endCardPng) {
+  if (endCardClip) {
     const fadeStart = Math.max(0, fullDuration - 0.8).toFixed(3);
     filters.push(`[aout]afade=t=out:st=${fadeStart}:d=0.8[aoutfade]`);
     audioOutLabel = "aoutfade";

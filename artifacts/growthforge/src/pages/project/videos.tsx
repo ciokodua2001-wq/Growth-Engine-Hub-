@@ -71,11 +71,31 @@ interface EndCardPreview {
     palette: { background: string; accent: string; foreground: string };
     overridden: { headline: boolean; cta: boolean; website: boolean };
     hasCustomLogo: boolean;
+    headlineLines?: { line1: string; line2: string | null };
   };
-  layout: { width: number; height: number; headlineLines: number; headlineFontSize: number; brandFontSize: number; ctaFontSize: number };
+  style: string;
+  requestedStyle: string;
+  styles?: ReadonlyArray<{ id: string; label: string; blurb: string }>;
+  layout?: { width: number; height: number; headlineLines: number; headlineFontSize: number; brandFontSize: number; ctaFontSize: number };
   defaultDurationSec: number;
   fadeSec: number;
   previewDataUrl: string;
+}
+
+/** Result of POST /videos/:videoId/endcard (FFmpeg-only, no AI charge). */
+interface EndCardExport {
+  assemblyId: number;
+  url: string;
+  downloadUrl: string;
+  style: string;
+  headline: string;
+  cta: string;
+  website: string;
+  hasLogo: boolean;
+  durationSec: number;
+  mainDurationSec: number;
+  fileSizeBytes: number;
+  replaced: boolean;
 }
 
 const END_CARD_DURATIONS = [2, 2.5, 3, 4, 5] as const;
@@ -444,6 +464,10 @@ function RenderPanel({
   const [endCardDuration, setEndCardDuration] = useState(3);
   const [endCardPreview, setEndCardPreview] = useState<EndCardPreview | null>(null);
   const [endCardPreviewLoading, setEndCardPreviewLoading] = useState(false);
+  const [endCardStyle, setEndCardStyle] = useState("auto");
+  const [endCardApplyBusy, setEndCardApplyBusy] = useState(false);
+  const [endCardApplyError, setEndCardApplyError] = useState<string | null>(null);
+  const [endCardExport, setEndCardExport] = useState<EndCardExport | null>(null);
   const [renderAvailable, setRenderAvailable] = useState(false);
   const [locallyStarted, setLocallyStarted] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -771,6 +795,8 @@ function RenderPanel({
         if (endCardHeadline.trim()) params.set("headline", endCardHeadline.trim());
         if (endCardCta.trim()) params.set("cta", endCardCta.trim());
         if (endCardWebsite.trim()) params.set("website", endCardWebsite.trim());
+        if (endCardStyle !== "auto") params.set("style", endCardStyle);
+        params.set("videoId", String(video.id));
         const res = await fetch(`/api/projects/${projectId}/endcard?${params.toString()}`, { credentials: "include" });
         if (!res.ok) return;
         const data = await res.json() as EndCardPreview;
@@ -782,15 +808,44 @@ function RenderPanel({
       }
     }, 350);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [projectId, aspectRatio, endCardEnabled, endCardHeadline, endCardCta, endCardWebsite]);
+  }, [projectId, aspectRatio, endCardEnabled, endCardHeadline, endCardCta, endCardWebsite, endCardStyle, video.id]);
 
   const endCardPayload = () => ({
     enabled: endCardEnabled,
     ...(endCardHeadline.trim() ? { headline: endCardHeadline.trim() } : {}),
     ...(endCardCta.trim() ? { cta: endCardCta.trim() } : {}),
     ...(endCardWebsite.trim() ? { website: endCardWebsite.trim() } : {}),
+    style: endCardStyle,
     durationSec: endCardDuration,
   });
+
+  // Post-render "Apply Branded End Card". FFmpeg-only: no provider call, no
+  // wallet reservation and no generation quota deduction. Always rebuilds from
+  // the recorded card-free render, so re-applying never stacks a second outro.
+  const applyEndCardToRender = async () => {
+    if (endCardApplyBusy) return;
+    setEndCardApplyBusy(true);
+    setEndCardApplyError(null);
+    try {
+      const response = await fetch(`/api/projects/${projectId}/videos/${video.id}/endcard`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(endCardPayload()),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error((payload as { error?: string; message?: string } | null)?.message
+          ?? (payload as { error?: string } | null)?.error
+          ?? "Could not apply the branded end card.");
+      }
+      setEndCardExport(payload as EndCardExport);
+    } catch (error) {
+      setEndCardApplyError(error instanceof Error ? error.message : "Could not apply the branded end card.");
+    } finally {
+      setEndCardApplyBusy(false);
+    }
+  };
 
   const handleRender = () => {
     if (!renderAvailable || startRender.isPending) return;
@@ -1145,6 +1200,35 @@ function RenderPanel({
                   )}
                 </div>
 
+                {/* Creative direction - Smart Auto reads the business analysis,
+                    brand palette and the film's own style to art-direct the outro. */}
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-[10px] text-white/35">Creative style</p>
+                    {endCardPreview?.style && (
+                      <span className="ml-auto text-[9px] font-semibold uppercase tracking-wide text-[#00D4FF]/70">
+                        {endCardStyle === "auto" ? `auto · ${endCardPreview.style}` : endCardPreview.style}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {[{ id: "auto", label: "Smart Auto" }, ...(endCardPreview?.styles ?? [])].map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setEndCardStyle(opt.id)}
+                        className={`px-2 py-0.5 rounded-md border text-[10px] font-bold transition-all ${
+                          endCardStyle === opt.id
+                            ? "border-[#00D4FF]/50 bg-[#00D4FF]/10 text-[#00D4FF]"
+                            : "border-white/8 text-white/40 hover:border-white/15"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="grid gap-1.5">
                   <input
                     value={endCardHeadline}
@@ -1197,19 +1281,66 @@ function RenderPanel({
             )}
           </div>
 
-          {/* Render button */}
-          <button
-            onClick={handleRender}
-            disabled={startRender.isPending || !renderAvailable}
-            className="w-full py-2.5 rounded-xl text-sm font-bold transition-all flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
-            style={{ background: "#00E676", color: "#040B14" }}
-          >
-            {startRender.isPending ? (
-              <><Loader2 className="w-4 h-4 animate-spin" /> Starting production...</>
-            ) : (
-              <><Film className="w-4 h-4" /> Produce video</>
-            )}
-          </button>
+          {/* Action button. Once a render exists, producing again would spend AI
+              quota for footage the customer already has - the right action is
+              the FFmpeg-only end card pass on the existing file. */}
+          {currentStatus === "complete" && currentVideoUrl ? (
+            <div className="space-y-2">
+              {endCardEnabled ? (
+                <button
+                  type="button"
+                  onClick={() => void applyEndCardToRender()}
+                  disabled={endCardApplyBusy}
+                  className="w-full py-2.5 rounded-xl text-sm font-bold transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                  style={{ background: "#00E676", color: "#040B14" }}
+                >
+                  {endCardApplyBusy ? (
+                    <><Loader2 className="w-4 h-4 animate-spin" /> Applying end card...</>
+                  ) : (
+                    <><Sparkles className="w-4 h-4" /> Apply Branded End Card</>
+                  )}
+                </button>
+              ) : (
+                <p className="text-[10px] text-white/30 leading-snug">
+                  Turn the branded end card on above to apply it to this video.
+                </p>
+              )}
+              <p className="text-[10px] text-white/30 leading-snug">
+                Works on the video you already generated - local processing only, no AI generation and no quota used.
+              </p>
+              {endCardExport && (
+                <div className="rounded-lg border border-[#00E676]/30 bg-[#00E676]/5 p-2.5 space-y-1.5">
+                  <p className="text-[11px] font-semibold text-[#00E676]">
+                    Branded end card applied - {endCardExport.durationSec.toFixed(1)}s export ({endCardExport.style})
+                  </p>
+                  <a
+                    href={endCardExport.downloadUrl}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[#00E676] text-[#040B14] hover:bg-[#00E676]/90 transition-colors"
+                  >
+                    <Download className="w-3 h-3" /> Download Branded Video
+                  </a>
+                </div>
+              )}
+              {endCardApplyError && (
+                <p role="alert" className="text-xs text-red-400 flex items-start gap-1">
+                  <AlertCircle className="w-3 h-3 mt-0.5 shrink-0" /> {endCardApplyError}
+                </p>
+              )}
+            </div>
+          ) : (
+            <button
+              onClick={handleRender}
+              disabled={startRender.isPending || !renderAvailable}
+              className="w-full py-2.5 rounded-xl text-sm font-bold transition-all flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+              style={{ background: "#00E676", color: "#040B14" }}
+            >
+              {startRender.isPending ? (
+                <><Loader2 className="w-4 h-4 animate-spin" /> Starting production...</>
+              ) : (
+                <><Film className="w-4 h-4" /> Produce video</>
+              )}
+            </button>
+          )}
 
           {startRender.isError && (
             <p className="text-xs text-red-400 flex items-center gap-1">

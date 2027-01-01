@@ -50,13 +50,20 @@ import { compositeLogoOnVideo, compositeCaptionsOnVideo } from "../lib/ffmpegAss
 import { resolveLogoFreeSource } from "../lib/logoSource.js";
 import {
   normalizeEndCardOptions,
-  resolveEndCardContent,
-  fetchLogoBuffer,
-  renderEndCardPng,
+  resolveEndCardRender,
+  renderEndCardFrame,
   END_CARD_FADE_SEC,
   END_CARD_DEFAULT_DURATION,
+  END_CARD_STYLES,
   type NormalizedEndCardOptions,
 } from "../lib/endCard.js";
+import { renderEndCardClip } from "../lib/endCardVideo.js";
+import {
+  appendEndCardToVideoDetailed,
+  endCardSeed,
+  persistPreEndCardUrl,
+  resolveEndCardFreeSource,
+} from "../lib/endCardVideo.js";
 import { projectsTable } from "@workspace/db";
 import { resolveReportLogoUrl } from "../lib/reportLogo.js";
 import pino from "pino";
@@ -534,18 +541,49 @@ async function buildEndCardPreview(
   rawOptions: Record<string, unknown>,
   format: OutputFormat,
   aspectRaw?: unknown,
-): Promise<{ png: Buffer; content: Awaited<ReturnType<typeof resolveEndCardContent>>; layout: Awaited<ReturnType<typeof renderEndCardPng>>["layout"]; dims: { width: number; height: number } }> {
+  extra: { videoId?: number | null } = {},
+): Promise<{
+  png: Buffer;
+  content: Awaited<ReturnType<typeof resolveEndCardRender>>["content"];
+  design: Awaited<ReturnType<typeof resolveEndCardRender>>["design"];
+  dims: { width: number; height: number };
+  aspect: string;
+}> {
   const [project] = await db
     .select({ logoUrl: projectsTable.logoUrl })
     .from(projectsTable)
     .where(eq(projectsTable.id, projectId));
   const signedLogo = await resolveReportLogoUrl(project?.logoUrl ?? null);
-  const opts = normalizeEndCardOptions(rawOptions);
-  const content = await resolveEndCardContent(projectId, opts, signedLogo);
-  const logoBuf = signedLogo ? await fetchLogoBuffer(signedLogo) : null;
+  const opts = normalizeEndCardOptions({ ...rawOptions, durationSec: rawOptions.durationSec });
   const dims = endCardPreviewDims(format, aspectRaw);
-  const rendered = await renderEndCardPng(content, dims, logoBuf);
-  return { png: rendered.png, content, layout: rendered.layout, dims };
+  const aspect = String(aspectRaw ?? "") in END_CARD_ASPECT_DIMS
+    ? String(aspectRaw)
+    : dims.width >= dims.height * 1.2 ? "16:9" : dims.height >= dims.width * 1.2 ? "9:16" : dims.width > dims.height ? "4:5" : "1:1";
+
+  // Same creative lock the export uses, so the preview IS the outro that lands
+  // in the file - never merely a lookalike.
+  let videoStyle: string | null = null;
+  if (extra.videoId) {
+    const [v] = await db
+      .select({ plan: videosTable.cinematicPlan })
+      .from(videosTable)
+      .where(eq(videosTable.id, extra.videoId));
+    try {
+      videoStyle = (JSON.parse(v?.plan ?? "{}") as { visualStyle?: string }).visualStyle ?? null;
+    } catch { videoStyle = null; }
+  }
+  const resolved = await resolveEndCardRender({
+    projectId,
+    options: opts,
+    signedLogoUrl: signedLogo,
+    dims,
+    aspectRatio: aspect,
+    videoStyle,
+    seed: endCardSeed(projectId, aspect),
+  });
+  const settled = await renderEndCardFrame(resolved.design, 1, resolved.logoLayer).catch(() => null);
+  const png = settled ?? (await renderEndCardFrame(resolved.design, 0.999, null));
+  return { png, content: resolved.content, design: resolved.design, dims, aspect };
 }
 
 router.get("/projects/:id/endcard", async (req, res): Promise<void> => {
@@ -555,11 +593,14 @@ router.get("/projects/:id/endcard", async (req, res): Promise<void> => {
     const q = req.query as Record<string, unknown>;
     const fmtRaw = String(q.format ?? "");
     const format: OutputFormat = VALID_FORMATS.includes(fmtRaw as OutputFormat) ? (fmtRaw as OutputFormat) : "landscape";
-    const { png, content, layout, dims } = await buildEndCardPreview(projectId, {
+    const videoIdRaw = Number(q.videoId);
+    const videoId = Number.isSafeInteger(videoIdRaw) && videoIdRaw > 0 ? videoIdRaw : null;
+    const { png, content, design, dims } = await buildEndCardPreview(projectId, {
       headline: q.headline,
       cta: q.cta,
       website: q.website,
-    }, format, q.aspect);
+      style: q.style,
+    }, format, q.aspect, { videoId });
     // Small inline preview (max 640px wide) so the studio can show it cheaply.
     const sharp = (await import("sharp")).default;
     const thumb = await sharp(png).resize({ width: Math.min(640, dims.width) }).png().toBuffer();
@@ -567,21 +608,18 @@ router.get("/projects/:id/endcard", async (req, res): Promise<void> => {
       content: {
         brandName: content.brandName,
         headline: content.headline,
+        headlineLines: content.headlineLines,
         cta: content.cta,
         website: content.website,
         phone: content.phone,
+        language: content.language,
         palette: content.palette,
         overridden: content.overridden,
         hasCustomLogo: Boolean(content.logoSignedUrl),
       },
-      layout: {
-        width: layout.width,
-        height: layout.height,
-        headlineLines: layout.headlineLines,
-        headlineFontSize: layout.headlineFontSize,
-        brandFontSize: layout.brandFontSize,
-        ctaFontSize: layout.ctaFontSize,
-      },
+      style: design.style,
+      requestedStyle: design.styleExplicit ? design.style : "auto",
+      styles: END_CARD_STYLES,
       defaultDurationSec: END_CARD_DEFAULT_DURATION,
       fadeSec: END_CARD_FADE_SEC,
       previewDataUrl: `data:image/png;base64,${thumb.toString("base64")}`,
@@ -603,6 +641,7 @@ router.get("/projects/:id/endcard/preview.png", async (req, res): Promise<void> 
       headline: q.headline,
       cta: q.cta,
       website: q.website,
+      style: q.style,
     }, format, q.aspect);
     res.setHeader("Content-Type", "image/png");
     res.setHeader("Cache-Control", "no-store");
@@ -610,6 +649,146 @@ router.get("/projects/:id/endcard/preview.png", async (req, res): Promise<void> 
   } catch (err) {
     logger.error({ err, projectId }, "[endcard] preview png failed");
     res.status(500).json({ error: "Could not build the end card preview" });
+  }
+});
+
+// ── POST /projects/:id/videos/:videoId/endcard ────────────────────────────────
+// Post-render "Apply Branded End Card": appends the animated branded outro to an
+// ALREADY GENERATED commercial using the same FFmpeg pipeline as the render-time
+// card. No AI provider is contacted, so this never charges the wallet and never
+// deducts generation quota - it only re-encodes existing footage. Re-applying
+// rebuilds from the recorded card-free source, so cards never stack.
+router.post("/projects/:id/videos/:videoId/endcard", async (req, res) => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+  const projectId = Number(req.params.id);
+  const videoId = Number(req.params.videoId);
+  if (![projectId, videoId].every(Number.isSafeInteger)) {
+    res.status(400).json({ error: "Invalid project or video ID" });
+    return;
+  }
+  const [video] = await db.select().from(videosTable)
+    .where(and(eq(videosTable.id, videoId), eq(videosTable.projectId, projectId)));
+  if (!video?.videoUrl || video.renderStatus !== "complete") {
+    res.status(404).json({ error: "Completed video render not found" });
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  if (body.enabled === false) {
+    res.status(422).json({ error: "Turn the branded end card on to apply it" });
+    return;
+  }
+  const opts = normalizeEndCardOptions(body);
+  try {
+    const source = await resolveEndCardFreeSource(videoId, [video.videoUrl]);
+    if (!source.pristine || !source.url) {
+      logger.warn({ projectId, videoId }, "[endcard] Refusing to stack a second end card");
+      res.status(409).json({
+        error: "This render already ends with a branded end card",
+        message: "Re-applying would append a second outro. Download the current export, or re-render the commercial to rebuild the ending.",
+      });
+      return;
+    }
+    const aspect = video.aspectRatio ?? "16:9";
+    const fetchable = await resolveCompletedVideoUrl(projectId, videoId, source.url);
+    const result = await appendEndCardToVideoDetailed({
+      videoUrl: fetchable,
+      projectId,
+      videoId,
+      provider: "grok",
+      options: opts,
+      seed: endCardSeed(projectId, aspect),
+    });
+    if (!result) {
+      res.status(502).json({ error: "Could not append the branded end card. Please try again." });
+      return;
+    }
+    // Remember the card-free original so any later application starts from it.
+    await persistPreEndCardUrl(videoId, source.url);
+
+    const outputFormat: OutputFormat =
+      aspect === "9:16" || aspect === "4:5" ? "vertical" : aspect === "1:1" ? "square" : "landscape";
+    const storedOptions = {
+      postRenderEndCard: {
+        durationSec: opts.durationSec,
+        style: result.style,
+        headline: result.headline,
+        cta: result.cta,
+        website: result.website,
+        hasLogo: result.hasLogo,
+        aspectRatio: aspect,
+      },
+      processing: "ffmpeg-only",
+    } as unknown as AssemblyOptions;
+
+    // One live end-card export per video: a re-apply supersedes the previous
+    // export instead of piling up rows (and duplicate downloads) in the studio.
+    const existing = await db.select({ id: commercialAssembliesTable.id, options: commercialAssembliesTable.options })
+      .from(commercialAssembliesTable)
+      .where(eq(commercialAssembliesTable.videoId, videoId));
+    const prior = existing.find(row => Boolean((row.options as { postRenderEndCard?: unknown } | null)?.postRenderEndCard));
+
+    let assemblyId: number;
+    if (prior) {
+      await db.update(commercialAssembliesTable).set({
+        status: "complete",
+        outputFormat: outputFormat as "landscape" | "square" | "vertical",
+        videoUrl: result.ref,
+        durationSec: String(result.totalDurationSec.toFixed(2)),
+        fileSizeBytes: result.bytes,
+        options: storedOptions,
+        errorMessage: null,
+        completedAt: new Date(),
+      }).where(eq(commercialAssembliesTable.id, prior.id));
+      assemblyId = prior.id;
+    } else {
+      const [inserted] = await db.insert(commercialAssembliesTable).values({
+        videoId,
+        outputFormat: outputFormat as "landscape" | "square" | "vertical",
+        status: "complete",
+        videoUrl: result.ref,
+        durationSec: String(result.totalDurationSec.toFixed(2)),
+        fileSizeBytes: result.bytes,
+        options: storedOptions,
+        completedAt: new Date(),
+      }).returning({ id: commercialAssembliesTable.id });
+      assemblyId = inserted!.id;
+    }
+
+    logger.info(
+      {
+        projectId, videoId, assemblyId, style: result.style,
+        mainDurationSec: result.mainDurationSec, totalDurationSec: result.totalDurationSec,
+        hasLogo: result.hasLogo, bytes: result.bytes,
+      },
+      "[endcard] Branded end card applied to existing render (ffmpeg only)",
+    );
+
+    res.json({
+      url: result.ref,
+      assemblyId,
+      downloadUrl: `/api/projects/${projectId}/videos/${videoId}/assemblies/${assemblyId}/download`,
+      sourceVideoId: videoId,
+      processing: "ffmpeg-only",
+      style: result.style,
+      headline: result.headline,
+      headlineLines: result.headlineLines,
+      cta: result.cta,
+      website: result.website,
+      hasLogo: result.hasLogo,
+      width: result.width,
+      height: result.height,
+      mainDurationSec: result.mainDurationSec,
+      durationSec: result.totalDurationSec,
+      fileSizeBytes: result.bytes,
+      replaced: Boolean(prior),
+    });
+  } catch (error) {
+    logger.error(
+      { projectId, videoId, error: error instanceof Error ? error.message : String(error) },
+      "[assemble] Post-render end card export failed",
+    );
+    res.status(502).json({ error: "Could not export the video with the branded end card. Please try again." });
   }
 });
 
