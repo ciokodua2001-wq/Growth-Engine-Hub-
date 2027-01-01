@@ -43,6 +43,10 @@ corepack pnpm --filter @workspace/db exec tsc -b
 corepack pnpm --filter @workspace/api-server run build
 PORT=9999 BASE_PATH=/ corepack pnpm --filter @workspace/growthforge run build
 sudo systemctl restart growthforge-dev-api
+# The FFmpeg assembly worker is a SEPARATE process that owns the commercial
+# assembly (and end card) code path - restarting only the API left it running
+# a stale build, so new assembler code never actually went live.
+sudo systemctl restart growthforge-ffmpeg-worker
 sleep 8
 "
 echo "== verify deployed identity"
@@ -55,6 +59,9 @@ echo "$HEALTH" | grep -q '"status":"ok"' || { echo "FAIL: health not ok" >&2; ex
 READY=$(ssh -o StrictHostKeyChecking=no -i "$KEY" "$HOST" "curl -s -m 10 http://127.0.0.1:4001/api/readyz")
 echo "readyz:  $READY"
 echo "$READY" | grep -q '"status":"ready"' || { echo "FAIL: runtime provider configuration incomplete (see /api/readyz)" >&2; exit 6; }
+WORKER=$(ssh -o StrictHostKeyChecking=no -i "$KEY" "$HOST" "systemctl is-active growthforge-ffmpeg-worker")
+echo "worker:  $WORKER"
+echo "$WORKER" | grep -q '^active$' || { echo "FAIL: ffmpeg assembly worker is not active" >&2; exit 7; }
 git ls-remote origin -h "refs/heads/$(git rev-parse --abbrev-ref HEAD)" | grep -q "$(git rev-parse HEAD)" \
   || echo "WARN: local HEAD not yet pushed to origin"
 echo "OK: $SHA deployed and verified"
