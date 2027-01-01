@@ -323,6 +323,8 @@ interface VideoRow {
   title: string | null;
   videoUrl: string | null;
   aspectRatio: string | null;
+  /** Source render duration; a logo/captions-only variant keeps this length. */
+  duration: number | null;
   dialogueTranscript: unknown;
   transcriptStatus: string | null;
   cinematicPlan: string | null;
@@ -337,6 +339,7 @@ async function loadVideo(projectId: number, videoId: number): Promise<VideoRow> 
     title: videosTable.title,
     videoUrl: videosTable.videoUrl,
     aspectRatio: videosTable.aspectRatio,
+    duration: videosTable.duration,
     dialogueTranscript: videosTable.dialogueTranscript,
     transcriptStatus: videosTable.transcriptStatus,
     cinematicPlan: videosTable.cinematicPlan,
@@ -371,7 +374,12 @@ async function composeRecipe(
   let current = await resolvePristineSource(video);
   const steps: PipelineStepName[] = [];
   let fileSizeBytes = 0;
-  let durationSec = 0;
+  // A logo- or captions-only export is the same length as the render it came
+  // from, so the source duration is correct until an end card (which extends
+  // the file) is appended. Without this every variant row was written with
+  // duration_sec = NULL and reported as 0s.
+  let durationSec = Number(video.duration ?? 0) || 0;
+  let mainDurationSec = durationSec;
   let width: number | null = null;
   let height: number | null = null;
   let style: string | null = null;
@@ -437,6 +445,7 @@ async function composeRecipe(
     if (!result) throw new Error("The branded end card could not be produced");
     current = result.ref;
     fileSizeBytes = result.bytes;
+    mainDurationSec = durationSec;
     durationSec = result.totalDurationSec;
     width = result.width;
     height = result.height;
@@ -450,7 +459,7 @@ async function composeRecipe(
 
   if (steps.length === 0) throw new Error("No enhancements requested");
 
-  return { storedUrl: current, steps, durationSec, mainDurationSec: 0, fileSizeBytes, width, height, style, headline, cta, website, hasLogo };
+  return { storedUrl: current, steps, durationSec, mainDurationSec, fileSizeBytes, width, height, style, headline, cta, website, hasLogo };
 }
 
 /**
