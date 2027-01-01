@@ -143,12 +143,30 @@ def frame_ocr(path, at_sec, tmpdir, tag):
     png = frame_at(path, at_sec, tmpdir, tag)
     if not os.path.exists(png):
         return ""
-    try:
-        txt = subprocess.run(["tesseract", png, "stdout", "--psm", "3"],
-                             capture_output=True, text=True).stdout
-    except FileNotFoundError:
-        return None
-    return txt.lower()
+    big = png.replace(".png", "-2x.png")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", png, "-vf", "scale=iw*2:ih*2:flags=lanczos", big],
+                   capture_output=True)
+    text = []
+    for img in (png, big):
+        try:
+            text.append(subprocess.run(["tesseract", img, "stdout", "--psm", "3"],
+                                       capture_output=True, text=True).stdout.lower())
+        except FileNotFoundError:
+            return None
+    return "\n".join(text)
+
+
+def end_card_ocr(path, dur, tmpdir, tag):
+    """OCR the end card across its readable window (the copy settles well before
+    the card ends). A single frame occasionally misses the two-line CTA, so the
+    frames are combined."""
+    parts = []
+    for i, offset in enumerate((1.5, 1.1, 0.8, 0.5)):
+        txt = frame_ocr(path, max(0.0, dur - offset), tmpdir, "%s-%d" % (tag, i))
+        if txt is None:
+            return None
+        parts.append(txt)
+    return "\n".join(parts)
 
 
 def frame_diff(png_a, png_b):
@@ -423,7 +441,7 @@ def main():
                 if "endCard" in expect:
                     check("%s: %s export is longer than the pristine video (end card appended)" % (order_name.split()[0], label),
                           dur > base_dur + 1.5, "%.2f vs %.2f" % (dur, base_dur))
-                    end_txt = frame_ocr(mp4, dur - 0.9, tmpdir, "%s-end" % label) or ""
+                    end_txt = end_card_ocr(mp4, dur, tmpdir, "%s-end" % label) or ""
                     joined = re.sub(r"\s+", " ", end_txt)
                     check("%s: %s end card shows the headline" % (order_name.split()[0], label),
                           "first steps" in joined or "exam success" in joined, joined[:160])
