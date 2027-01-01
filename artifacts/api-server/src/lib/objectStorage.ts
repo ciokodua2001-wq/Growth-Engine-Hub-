@@ -453,7 +453,17 @@ export async function refreshSignedObjectURL(storedUrl: string, ttlSec = 604800)
     // already permanent and should not be rewritten.
     if (!u.searchParams.has("X-Amz-Signature")) return storedUrl;
     const { bucketName, objectName } = parseObjectPath(u.pathname);
-    return await signObjectURL({ bucketName, objectName, method: "GET", ttlSec });
+    // u.pathname keeps %-escapes, but the object key on the bucket holds the
+    // literal characters ("Quantivarian Official Transparent Logo.png"). Signing
+    // the escaped form produces a valid-looking URL that 404s, which silently
+    // dropped real logos from rendered assets.
+    const decodedKey = objectName.split("/").map(decodeURIComponent).join("/");
+    return await signObjectURL({
+      bucketName: decodeURIComponent(bucketName),
+      objectName: decodedKey,
+      method: "GET",
+      ttlSec,
+    });
   } catch {
     // Fall back to the stored URL on any parse/sign error.
     return storedUrl;
