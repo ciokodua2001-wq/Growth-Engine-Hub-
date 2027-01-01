@@ -47,7 +47,7 @@ import {
   type EndCardOptions,
 } from "./endCard.js";
 import { renderEndCardClip } from "./endCardVideo.js";
-import { resolveReportLogoUrl } from "./reportLogo.js";
+import { resolveProjectLogoUrl } from "./reportLogo.js";
 
 const FFMPEG_BIN = "ffmpeg";
 const logger = pino({ name: "ffmpegAssembler" });
@@ -327,7 +327,7 @@ export class CommercialAssembler {
               .select({ logoUrl: projectsTable.logoUrl })
               .from(projectsTable)
               .where(eq(projectsTable.id, video!.projectId));
-            const signedLogo = await resolveReportLogoUrl(proj?.logoUrl ?? null);
+            const signedLogo = await resolveProjectLogoUrl(video!.projectId, proj?.logoUrl ?? null);
             // The card inherits the commercial's own artistic style so "Smart
             // Auto" stays coherent with the footage it ends.
             let planStyle: string | null = null;

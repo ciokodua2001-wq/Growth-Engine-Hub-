@@ -65,7 +65,7 @@ import {
   resolveEndCardFreeSource,
 } from "../lib/endCardVideo.js";
 import { projectsTable } from "@workspace/db";
-import { resolveReportLogoUrl } from "../lib/reportLogo.js";
+import { resolveProjectLogoUrl } from "../lib/reportLogo.js";
 import pino from "pino";
 
 const router = Router();
@@ -553,7 +553,7 @@ async function buildEndCardPreview(
     .select({ logoUrl: projectsTable.logoUrl })
     .from(projectsTable)
     .where(eq(projectsTable.id, projectId));
-  const signedLogo = await resolveReportLogoUrl(project?.logoUrl ?? null);
+  const signedLogo = await resolveProjectLogoUrl(projectId, project?.logoUrl ?? null);
   const opts = normalizeEndCardOptions({ ...rawOptions, durationSec: rawOptions.durationSec });
   const dims = endCardPreviewDims(format, aspectRaw);
   const aspect = String(aspectRaw ?? "") in END_CARD_ASPECT_DIMS

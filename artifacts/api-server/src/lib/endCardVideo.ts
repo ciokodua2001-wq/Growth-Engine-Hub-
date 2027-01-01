@@ -21,7 +21,7 @@ import { db } from "@workspace/db";
 import { projectsTable, videosTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { objectStorageClient, signObjectURL } from "./objectStorage.js";
-import { resolveReportLogoUrl } from "./reportLogo.js";
+import { resolveProjectLogoUrl } from "./reportLogo.js";
 import type { EndCardDesign, LogoLayer } from "./endCardDesign.js";
 import {
   END_CARD_FADE_SEC,
@@ -236,7 +236,7 @@ export async function appendEndCardToVideoDetailed(args: AppendEndCardArgs): Pro
       .select({ logoUrl: projectsTable.logoUrl })
       .from(projectsTable)
       .where(eq(projectsTable.id, args.projectId));
-    const signedLogo = await resolveReportLogoUrl(project?.logoUrl ?? null);
+    const signedLogo = await resolveProjectLogoUrl(args.projectId, project?.logoUrl ?? null);
     // The commercial's own artistic direction feeds the card's "Smart Auto"
     // style choice, so the outro belongs to the film it ends.
     let videoStyle: string | null = null;
