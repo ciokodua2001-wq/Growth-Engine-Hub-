@@ -66,7 +66,7 @@ import {
 } from "../lib/endCardVideo.js";
 import { projectsTable } from "@workspace/db";
 import { resolveProjectLogoUrl } from "../lib/reportLogo.js";
-import { applyEnhancementPatch, getEnhancementState, type PipelinePatch } from "../lib/postPipeline.js";
+import { applyEnhancementPatch, getEnhancementState, PlacementRequiredError, type PipelinePatch } from "../lib/postPipeline.js";
 import {
   refreshAssemblyUrl,
   signGrokObjectRef,
@@ -1484,7 +1484,8 @@ router.post("/projects/:id/videos/:videoId/enhancements", async (req, res) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.error({ projectId, videoId, patch, error: message }, "[assemble] Enhancement pipeline failed");
-    const status = /no finished render|Video not found/i.test(message) ? 409
+    const status = error instanceof PlacementRequiredError ? 422
+      : /no finished render|Video not found/i.test(message) ? 409
       : /transcript|PNG logo|not attached/i.test(message) ? 422 : 502;
     res.status(status).json({ error: "Could not apply the enhancement", message });
   }

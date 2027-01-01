@@ -104,30 +104,67 @@ const num = (v: unknown, fallback: number): number =>
 
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 
-function normalizeLogoStep(input: Partial<LogoStepOptions> | null | undefined, base?: LogoStepOptions): LogoStepOptions | null {
+/**
+ * The customer's placement was not supplied. Placement is the user's decision -
+ * the pipeline must never invent coordinates and burn a logo or captions into
+ * a spot nobody chose.
+ */
+export class PlacementRequiredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PlacementRequiredError";
+  }
+}
+
+const placed = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+function normalizeLogoStep(
+  input: Partial<LogoStepOptions> | null | undefined,
+  base?: LogoStepOptions,
+  strict = false,
+): LogoStepOptions | null {
   if (input === null) return null;
   const assetId = Number.isSafeInteger(input?.assetId) ? Number(input!.assetId) : base?.assetId;
   if (!assetId || assetId <= 0) return base ?? null;
+  // A patch adding a logo needs the user's own position and size. Re-applying
+  // settings to a logo that is already placed keeps the placement they chose.
+  if (strict && !base && !(placed(input?.x) && placed(input?.y) && placed(input?.scale))) {
+    throw new PlacementRequiredError(
+      "Place the logo first - choose its horizontal position, vertical position and size, then apply it.",
+    );
+  }
   return {
     assetId,
-    x: clampNum(input?.x, 0, 1, base?.x ?? 0.82),
-    y: clampNum(input?.y, 0, 1, base?.y ?? 0.82),
-    scale: clampNum(input?.scale, 0.02, 1, base?.scale ?? 0.2),
+    x: clampNum(input?.x, 0, 1, base?.x ?? input?.x ?? 0),
+    y: clampNum(input?.y, 0, 1, base?.y ?? input?.y ?? 0),
+    scale: clampNum(input?.scale, 0.02, 1, base?.scale ?? input?.scale ?? 0.2),
   };
 }
 
-function normalizeCaptionStep(input: Partial<CaptionStepOptions> | null | undefined, base?: CaptionStepOptions): CaptionStepOptions | null {
+function normalizeCaptionStep(
+  input: Partial<CaptionStepOptions> | null | undefined,
+  base?: CaptionStepOptions,
+  strict = false,
+): CaptionStepOptions | null {
   if (input === null) return null;
   if (!input && !base) return null;
   const requested = String(input?.preset ?? "");
+  if (strict && !base && !requested) {
+    throw new PlacementRequiredError("Choose a caption style and position before applying captions.");
+  }
   const preset: CaptionPreset = (CAPTION_PRESETS as string[]).includes(requested)
     ? (requested as CaptionPreset)
     : base?.preset ?? "clean";
+  if (strict && !base && !(placed(input?.x) && placed(input?.y) && placed(input?.scale))) {
+    throw new PlacementRequiredError(
+      "Place the captions first - choose their horizontal position, vertical position and size, then apply them.",
+    );
+  }
   return {
     preset,
-    x: clampNum(input?.x, 0, 1, base?.x ?? 0.5),
-    y: clampNum(input?.y, 0, 1, base?.y ?? 0.85),
-    scale: clampNum(input?.scale, 0.25, 3, base?.scale ?? 1),
+    x: clampNum(input?.x, 0, 1, base?.x ?? input?.x ?? 0.5),
+    y: clampNum(input?.y, 0, 1, base?.y ?? input?.y ?? 0.85),
+    scale: clampNum(input?.scale, 0.25, 3, base?.scale ?? input?.scale ?? 1),
   };
 }
 
@@ -148,11 +185,11 @@ function normalizeEndCardStep(input: Partial<EndCardStepOptions> | null | undefi
 export function mergeRecipe(base: EnhancementRecipe, patch: PipelinePatch): EnhancementRecipe {
   const next: EnhancementRecipe = { ...base };
   if ("logo" in patch) {
-    const logo = normalizeLogoStep(patch.logo ?? null, base.logo);
+    const logo = normalizeLogoStep(patch.logo ?? null, base.logo, true);
     if (logo) next.logo = logo; else delete next.logo;
   }
   if ("captions" in patch) {
-    const captions = normalizeCaptionStep(patch.captions ?? null, base.captions);
+    const captions = normalizeCaptionStep(patch.captions ?? null, base.captions, true);
     if (captions) next.captions = captions; else delete next.captions;
   }
   if ("endCard" in patch) {

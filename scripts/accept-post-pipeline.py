@@ -208,6 +208,21 @@ def main():
     print("== pristine export: %.2fs streams=%s" % (base_dur, base_streams))
     check("pristine export has video+audio", "video" in base_streams and "audio" in base_streams, base_streams)
 
+    # The studio must never place anything on the customer's behalf: a logo (or
+    # caption) request with no position/size from the user has to be refused and
+    # leave the recipe untouched.
+    status, refused = request("/api/projects/%d/videos/%d/enhancements" % (PROJECT_ID, VIDEO_ID),
+                              "POST", {"logo": {"assetId": asset_id}})
+    check("logo without a user placement is refused", status == 422, "%s %s" % (status, refused.get("message", "")))
+    status, refused_caps = request("/api/projects/%d/videos/%d/enhancements" % (PROJECT_ID, VIDEO_ID),
+                                   "POST", {"captions": {"preset": "clean"}})
+    check("captions without a user placement are refused", status == 422, "%s %s" % (status, refused_caps.get("message", "")))
+    status, after_refusal = request("/api/projects/%d/videos/%d/enhancements" % (PROJECT_ID, VIDEO_ID))
+    check("refused requests left the recipe empty", status == 200 and (after_refusal.get("export") or {}).get("steps") in (None, []),
+          (after_refusal.get("export") or {}).get("steps"))
+
+    # From here on the coordinates below stand in for what the customer drags on
+    # the studio stage - they are the user's choice, not a server default.
     logo_patch = {"assetId": asset_id, "x": 0.82, "y": 0.82, "scale": 0.2}
     captions_patch = {"preset": "clean", "x": 0.5, "y": 0.85, "scale": 1}
     endcard_patch = {"enabled": True, "style": "auto", "durationSec": 3, "logoScale": 1.4,

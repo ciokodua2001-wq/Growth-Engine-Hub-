@@ -805,41 +805,27 @@ function RenderPanel({
     anchor.click();
   };
 
-  /** The one download button for every post-render combination: logo,
-   *  captions, branded end card or any mix of them. It writes the whole recipe
-   *  in one call, so what downloads is exactly what the preview shows. */
+  /** Download the export the customer built. This button never APPLIES anything:
+   *  the logo, the captions and the end card are the customer's own steps and are
+   *  applied only when they press Apply on that step. Download simply hands back
+   *  the file the recipe already produced (or the clean render, if no step has
+   *  been applied yet), so what downloads is what they made. */
   const downloadComposite = async () => {
     if (!currentVideoUrl || compositeBusy) return;
     setCompositeBusy(true);
     setCompositeError(null);
     try {
-      if (logoAssetId == null && !captionsActive && !endCardEnabled) {
-        // Nothing switched on anywhere: the pristine render is the answer.
+      const applied = pipelineExport?.assemblyId ?? 0;
+      if (!applied) {
         await downloadFile(currentVideoUrl, "growthforge-video.mp4");
         return;
       }
-      const params = captionParamsRef.current;
-      const info = await applyPipelinePatch({
-        logo: logoAssetId != null ? { assetId: logoAssetId, ...logoPosition } : null,
-        captions: captionsActive
-          ? {
-              preset: params.preset ?? "clean",
-              x: params.x ?? 0.5,
-              y: params.y ?? 0.85,
-              scale: params.scale ?? 1,
-            }
-          : null,
-        endCard: endCardEnabled ? endCardPayload() : null,
-      });
-      if (info.assemblyId > 0) {
-        const suffix = info.steps.length ? `-${info.steps.join("-and-")}` : "";
-        const anchor = document.createElement("a");
-        anchor.href = `/api/projects/${projectId}/videos/${video.id}/assemblies/${info.assemblyId}/download`;
-        anchor.download = `growthforge-video${suffix}.mp4`;
-        anchor.click();
-      } else {
-        await downloadFile(info.url, "growthforge-video.mp4");
-      }
+      const steps = pipelineExport?.steps ?? [];
+      const suffix = steps.length ? `-${steps.join("-and-")}` : "";
+      const anchor = document.createElement("a");
+      anchor.href = `/api/projects/${projectId}/videos/${video.id}/assemblies/${applied}/download`;
+      anchor.download = `growthforge-video${suffix}.mp4`;
+      anchor.click();
     } catch (error) {
       setCompositeError(error instanceof Error ? error.message : "Download failed. Please try again.");
     } finally {
@@ -847,22 +833,23 @@ function RenderPanel({
     }
   };
 
-  // Human-readable description of exactly what the Download button will produce,
-  // so the owner never has to guess which overlays ended up in the file.
+  // Human-readable description of exactly what the Download button will produce:
+  // only the steps the customer has actually applied, plus a nudge for anything
+  // they have staged but not applied yet.
   const compositeSummary = (() => {
-    const wanted: string[] = [];
-    if (logoAssetId != null) wanted.push("logo");
-    if (captionsActive) wanted.push("captions");
-    if (endCardEnabled) wanted.push("end card");
-    if (wanted.length === 0) return "Clean render - watermark, captions and end card are all off.";
-    const baked = pipelineExport?.steps ?? [];
-    const pending: string[] = [];
-    if (logoAssetId != null && !baked.includes("logo")) pending.push("logo");
-    if (captionsActive && !baked.includes("captions")) pending.push("captions");
-    if (endCardEnabled && !baked.includes("endCard")) pending.push("end card");
-    return pending.length > 0
-      ? `Includes ${wanted.join(" + ")} - ${pending.join(" and ")} not in the export yet, applied first on download.`
-      : `Includes ${wanted.join(" + ")} burned into the current export.`;
+    const applied = pipelineExport?.steps ?? [];
+    const label: Record<string, string> = { logo: "logo", captions: "captions", endCard: "end card" };
+    const staged: string[] = [];
+    if (logoAssetId != null && !applied.includes("logo")) staged.push("logo");
+    if (captionsActive && !applied.includes("captions")) staged.push("captions");
+    if (endCardEnabled && !applied.includes("endCard")) staged.push("end card");
+    const have = applied.map(step => label[step] ?? step);
+    const head = have.length
+      ? `Download includes ${have.join(" + ")}.`
+      : "Download gives the clean render - nothing has been applied.";
+    return staged.length
+      ? `${head} ${staged.join(" and ")} not applied yet - place it and press Apply.`
+      : head;
   })();
 
   // Pick the most descriptive step label based on elapsed time
@@ -1147,7 +1134,7 @@ function RenderPanel({
                 style={{ left: `${logoPosition.x * 100}%`, top: `${logoPosition.y * 100}%`, width: `${logoPosition.scale * 100}%`, transform: "translate(-50%, -50%)" }}
               />
             )}
-            {logoAssetId && !logoExportUrl && <p className="absolute bottom-1 left-0 right-0 text-center text-[9px] text-white/35 pointer-events-none">Drag the logo anywhere in the frame - it renders exactly here.</p>}
+            {logoAssetId && !logoExportUrl && <p className="absolute bottom-1 left-0 right-0 text-center text-[9px] text-white/35 pointer-events-none">Preview only - nothing is burned in yet. Place the logo where you want it, then press Apply.</p>}
             {logoExportUrl && <p className="absolute bottom-1 left-0 right-0 text-center text-[9px] text-[#00E676]/70 pointer-events-none">Showing the exported file with the logo burned in.</p>}
           </div>
           <label className="block space-y-1"><span className="flex justify-between text-[11px] text-white/55"><span>Horizontal position</span><span>{Math.round(logoPosition.x * 100)}%</span></span><input aria-label="Logo horizontal position" type="range" min="0" max="1" step="0.005" value={logoPosition.x} onChange={event => setLogoPosition(position => ({ ...position, x: Number(event.target.value) }))} className="w-full accent-[#00D4FF]" /></label>

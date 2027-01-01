@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mergeRecipe, recipeHash, readState, PIPELINE_ORDER } from "../postPipeline.js";
+import { mergeRecipe, recipeHash, readState, PIPELINE_ORDER, PlacementRequiredError } from "../postPipeline.js";
 
 const logo = { assetId: 42, x: 0.8, y: 0.8, scale: 0.2 };
 const captions = { preset: "clean" as const, x: 0.5, y: 0.85, scale: 1 };
@@ -57,5 +57,26 @@ describe("post-processing recipe", () => {
     expect(state.recipe.logo).toEqual(logo);
     expect(state.exportHash).toBe("abc");
     expect(state.exportAssemblyId).toBe(12);
+  });
+
+  it("refuses to invent a logo or caption placement - that is the user's call", () => {
+    // A client that sends only an assetId (or a caption preset) is asking the
+    // pipeline to pick where to burn it. It must refuse instead of defaulting
+    // to some spot the customer never chose.
+    expect(() => mergeRecipe({}, { logo: { assetId: 7 } })).toThrow(PlacementRequiredError);
+    expect(() => mergeRecipe({}, { logo: { assetId: 7, x: 0.5 } })).toThrow(PlacementRequiredError);
+    expect(() => mergeRecipe({}, { captions: { preset: "clean" } })).toThrow(PlacementRequiredError);
+    expect(() => mergeRecipe({}, { captions: {} })).toThrow();
+
+    // The user's own placement is accepted exactly as given.
+    const placed = mergeRecipe({}, { logo: { assetId: 7, x: 0.2, y: 0.15, scale: 0.35 } });
+    expect(placed.logo).toEqual({ assetId: 7, x: 0.2, y: 0.15, scale: 0.35 });
+
+    // Re-applying settings to a logo the user already placed keeps THEIR spot.
+    const moved = mergeRecipe(placed, { logo: { assetId: 9 } });
+    expect(moved.logo).toEqual({ assetId: 9, x: 0.2, y: 0.15, scale: 0.35 });
+
+    // Removing a step still works.
+    expect(mergeRecipe(placed, { logo: null }).logo).toBeUndefined();
   });
 });
