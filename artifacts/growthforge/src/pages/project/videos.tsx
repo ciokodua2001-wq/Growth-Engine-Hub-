@@ -105,6 +105,12 @@ type VariantInfo = {
   upToDate: boolean;
   completedAt: string | null;
 };
+/** Canonical variant key: the implied stages in pipeline order, so "logo" +
+ *  "captions" and "captions" + "logo" are the same cached asset. */
+const VARIANT_STAGE_ORDER = ["captions", "logo", "endCard"] as const;
+function canonicalKey(steps: readonly string[]): string {
+  return VARIANT_STAGE_ORDER.filter((s) => steps.includes(s)).join("+");
+}
 type PipelinePatch = {
   logo?: { assetId: number; x: number; y: number; scale: number } | null;
   captions?: { preset?: string; x?: number; y?: number; scale?: number } | null;
@@ -608,7 +614,7 @@ function RenderPanel({
       steps,
       version: Number(payload.version ?? 0),
     };
-    const key = String(payload.variantKey ?? steps.join("+"));
+    const key = canonicalKey(payload.variantKey ? String(payload.variantKey).split("+") : steps);
     if (key) {
       const variant: VariantInfo = {
         variantKey: key,
@@ -838,11 +844,14 @@ function RenderPanel({
   // Renders (or reuses) ONE requested combination of the saved configuration.
   // Nothing is rendered until the customer asks for it, and each combination
   // keeps its own asset, so previous exports are never overwritten.
-  const exportKey = (["logo", "captions", "endCard"] as const).filter((s) => exportPick[s]).join("+");
+  // Canonical key order - identical to the server's pipeline order, so the
+  // in-page export and the same combination restored after a refresh resolve to
+  // the SAME cached asset.
+  const exportKey = VARIANT_STAGE_ORDER.filter((s) => exportPick[s]).join("+");
   const exportVariant = exportKey ? variants[exportKey] ?? null : null;
 
   const exportCombination = async () => {
-    const include = (["logo", "captions", "endCard"] as const).filter((s) => exportPick[s]);
+    const include = VARIANT_STAGE_ORDER.filter((s) => exportPick[s]);
     if (include.length === 0 || exportBusy) return;
     setExportBusy(true);
     setExportError(null);
@@ -858,7 +867,7 @@ function RenderPanel({
       if (!response.ok || !payload?.assemblyId || !payload?.url) {
         throw new Error(payload?.message ?? payload?.error ?? "Could not export this combination.");
       }
-      const key = String(payload.variantKey ?? include.join("+"));
+      const key = canonicalKey(payload.variantKey ? String(payload.variantKey).split("+") : include);
       const variant: VariantInfo = {
         variantKey: key,
         steps: Array.isArray(payload.steps) ? payload.steps : include,
