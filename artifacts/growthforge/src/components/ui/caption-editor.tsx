@@ -368,7 +368,18 @@ interface Props {
   /** Reports the live caption toggle + applied assembly upward, so the parent
    * page can offer ONE download button that honours whichever overlays (logo
    * and/or captions) are currently switched on. */
-  onStateChange?: (state: { captionsEnabled: boolean; exportAssemblyId: number | null }) => void;
+  onStateChange?: (state: {
+    captionsEnabled: boolean;
+    exportAssemblyId: number | null;
+    captionPreset?: string;
+    captionX?: number;
+    captionY?: number;
+    captionScale?: number;
+  }) => void;
+  /** Unified post-processing pipeline used instead of this editor's own
+   *  one-shot burn, so captions accumulate with the logo and end card. */
+  applyOverride?: (params: { captionPreset: string; captionX: number; captionY: number; captionScale: number }) =>
+    Promise<{ assemblyId: number; url: string } | null>;
 }
 
 /** Imperative handle so the parent can burn captions as part of a single
@@ -379,7 +390,7 @@ export interface CaptionEditorHandle {
 
 const CaptionEditor = forwardRef<CaptionEditorHandle, Props>(function CaptionEditor({
   projectId, videoId, videoUrl, dialogueTranscript, script, voiceover, title,
-  baseAssemblyId = null, onExported, onStateChange,
+  baseAssemblyId = null, onExported, onStateChange, applyOverride,
 }: Props, ref) {
   const apiBase = `/api/projects/${projectId}/videos/${videoId}`;
 
@@ -737,17 +748,26 @@ const CaptionEditor = forwardRef<CaptionEditorHandle, Props>(function CaptionEdi
     setExportBusy(true);
     setExportError(null);
     try {
-      const endpoint = base
-        ? `${apiBase}/assemblies/${base}/captions`
-        : `${apiBase}/captions`;
-      const response = await fetch(endpoint, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ captionPreset, captionX, captionY, captionScale }),
-      });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok || !payload.url || !payload.assemblyId) {
+      let payload: { url?: string; assemblyId?: number; message?: string; error?: string };
+      if (applyOverride) {
+        // One pipeline owns every enhancement: burning captions here must keep
+        // any logo / end card already applied to this render.
+        const result = await applyOverride({ captionPreset, captionX, captionY, captionScale });
+        payload = result ? { url: result.url, assemblyId: result.assemblyId } : { error: "Caption export failed" };
+      } else {
+        const endpoint = base
+          ? `${apiBase}/assemblies/${base}/captions`
+          : `${apiBase}/captions`;
+        const response = await fetch(endpoint, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ captionPreset, captionX, captionY, captionScale }),
+        });
+        payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.message || payload.error || "Caption export failed");
+      }
+      if (!payload.url || !payload.assemblyId) {
         throw new Error(payload.message || payload.error || "Caption export failed");
       }
       exportFingerprintRef.current = fingerprint;
@@ -774,7 +794,7 @@ const CaptionEditor = forwardRef<CaptionEditorHandle, Props>(function CaptionEdi
     } finally {
       setExportBusy(false);
     }
-  }, [apiBase, baseAssemblyId, captionPreset, captionX, captionY, captionScale, exportBusy, exportUrl, exportAssemblyId, onExported, title]);
+  }, [apiBase, baseAssemblyId, captionPreset, captionX, captionY, captionScale, exportBusy, exportUrl, exportAssemblyId, onExported, title, applyOverride]);
 
   const handleDownload = useCallback(() => {
     if (!exportAssemblyId) return;
@@ -789,8 +809,8 @@ const CaptionEditor = forwardRef<CaptionEditorHandle, Props>(function CaptionEdi
   // Keep the parent page informed of the toggle + what has actually been burned,
   // so its single download button can match the toggles exactly.
   useEffect(() => {
-    onStateChange?.({ captionsEnabled, exportAssemblyId });
-  }, [captionsEnabled, exportAssemblyId, onStateChange]);
+    onStateChange?.({ captionsEnabled, exportAssemblyId, captionPreset, captionX, captionY, captionScale });
+  }, [captionsEnabled, exportAssemblyId, captionPreset, captionX, captionY, captionScale, onStateChange]);
 
   // ── Render ─────────────────────────────────────────────────────────────────
 

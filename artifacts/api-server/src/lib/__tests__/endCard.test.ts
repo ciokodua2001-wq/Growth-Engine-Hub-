@@ -16,6 +16,7 @@ import {
   layoutHasOverlap,
   renderEndCardPng,
   mergeEndCardIntoPlan,
+  designEndCard,
 } from "../endCard.js";
 
 const baseOptions = normalizeEndCardOptions({});
@@ -262,13 +263,13 @@ describe("merging studio end card choices into the stored plan", () => {
     expect(merged.visualStyle).toBe("bold");
     expect(merged.shots).toHaveLength(1);
     expect(merged.branding.logoPosition).toEqual({ x: 0.82, y: 0.82, scale: 0.2 });
-    expect(merged.endCard).toEqual({ enabled: true, headline: "Apex Roofing", cta: null, website: null, durationSec: 4, style: "auto" });
+    expect(merged.endCard).toEqual({ enabled: true, headline: "Apex Roofing", cta: null, website: null, durationSec: 4, style: "auto", logoScale: 1 });
   });
 
   it("replaces a previous end card choice rather than stacking it", () => {
     const first = mergeEndCardIntoPlan(null, { cta: "Buy now", durationSec: 5 });
     const second = JSON.parse(mergeEndCardIntoPlan(first, { enabled: false })) as Record<string, any>;
-    expect(second.endCard).toEqual({ enabled: false, headline: null, cta: null, website: null, durationSec: 3, style: "auto" });
+    expect(second.endCard).toEqual({ enabled: false, headline: null, cta: null, website: null, durationSec: 3, style: "auto", logoScale: 1 });
   });
 
   it("starts clean on a missing or malformed plan and still applies the card", () => {
@@ -314,5 +315,43 @@ describe("end card copy - brand-specific phrasing", () => {
       purchaseTriggers: "Storm damage or a leaking roof.",
     };
     expect(localizedCta(detectCtaIntent(roofer as never), "en").toLowerCase()).toContain("quote");
+  });
+});
+
+describe("end card logo presentation", () => {
+  const base = {
+    projectName: "Quantivarian",
+    websiteUrl: "ng.quantivarian.com",
+    uniqueValueProposition: "Interactive exam preparation with mock exams",
+  };
+
+  it("defaults the end-card logo far larger than the old 72/1000 stamp", () => {
+    const content = deriveEndCardContent(base, normalizeEndCardOptions({}));
+    const design = designEndCard(content, { width: 1920, height: 1080 }, true, { aspectRatio: "16:9", seed: "s" });
+    // unit = 1.08 for 1920x1080 -> 118 * 1.08 = 127px tall logo box.
+    expect(design.blocks.logo!.h).toBeGreaterThanOrEqual(120);
+  });
+
+  it("scales the logo independently of everything else", () => {
+    const content = deriveEndCardContent(base, normalizeEndCardOptions({}));
+    const small = designEndCard(content, { width: 1920, height: 1080 }, true, { aspectRatio: "16:9", seed: "s", logoScale: 1 });
+    const big = designEndCard(content, { width: 1920, height: 1080 }, true, { aspectRatio: "16:9", seed: "s", logoScale: 2 });
+    expect(big.blocks.logo!.h).toBeGreaterThan(small.blocks.logo!.h * 1.8);
+    // The stack still fits: type may tighten slightly to make room, but it never
+    // collapses below the readable floor and nothing leaves the frame.
+    expect(big.blocks.headline[0]!.fontSize).toBeGreaterThanOrEqual(Math.round(small.blocks.headline[0]!.fontSize * 0.85));
+    // The stack still fits at double size: no overlaps, nothing pushed off frame.
+    const layout = buildEndCardLayout(content, { width: 1920, height: 1080 }, true, { aspectRatio: "16:9", seed: "s", logoScale: 2 });
+    expect(layoutHasOverlap(layout.blocks)).toBe(false);
+    for (const b of layout.blocks) {
+      expect(b.y).toBeGreaterThanOrEqual(0);
+      expect(b.y + b.height).toBeLessThanOrEqual(1080);
+    }
+  });
+
+  it("clamps the slider to a sane range", () => {
+    expect(normalizeEndCardOptions({ logoScale: 99 }).logoScale).toBe(2.5);
+    expect(normalizeEndCardOptions({ logoScale: 0.01 }).logoScale).toBe(0.5);
+    expect(normalizeEndCardOptions({ logoScale: "nonsense" }).logoScale).toBe(1);
   });
 });

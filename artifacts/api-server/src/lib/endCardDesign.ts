@@ -355,6 +355,8 @@ export interface BuildDesignInput {
   brandAccent?: string | null;
   videoStyle?: string | null;
   seed?: string;
+  /** Independent end-card logo size multiplier (1 = the larger default). */
+  logoScale?: number;
 }
 
 /**
@@ -406,7 +408,11 @@ export function buildEndCardDesign(input: BuildDesignInput): EndCardDesign {
   const contentX = align === "center" ? safeBox.x + (safeBox.w - contentW) / 2 : safeBox.x + (rtl && aspectRatio === "16:9" ? 0 : 0);
 
   // ── Base type scale ────────────────────────────────────────────────────────
-  const logoH = Math.round(72 * unit);
+  // The logo is the brand signature on the card: default it generously
+  // (it used to be a 72/1000 stamp that read as a favicon on a 16:9 frame) and
+  // let the studio scale it further with its own slider.
+  const logoScale = Math.min(2.5, Math.max(0.5, Number.isFinite(input.logoScale) ? (input.logoScale as number) : 1));
+  const logoH = Math.round(118 * unit * logoScale);
   const brandFontSize = Math.round(30 * unit);
   const brandTracking = 0.16;
   const ctaFontSize = Math.round(33 * unit);
@@ -665,14 +671,18 @@ function windowed(p: number, start: number, end: number): number {
 }
 
 const MOTION = {
-  decor: [0.0, 0.62],
-  logo: [0.04, 0.34],
-  brand: [0.16, 0.44],
-  headline1: [0.22, 0.54],
-  headline2: [0.32, 0.64],
-  cta: [0.44, 0.72],
-  website: [0.54, 0.8],
-  sweep: [0.72, 1.02],
+  decor: [0.0, 0.4],
+  logo: [0.02, 0.18],
+  brand: [0.06, 0.26],
+  // Everything readable has to be on screen early: the card is short, so the
+  // headline, CTA and URL all settle by the halfway point. On the shortest 2s
+  // card that still leaves a full second with every element fully opaque.
+  headline1: [0.08, 0.28],
+  headline2: [0.13, 0.36],
+  cta: [0.18, 0.44],
+  website: [0.22, 0.50],
+  // The light sweep closes the card, after the copy has settled.
+  sweep: [0.55, 0.98],
   ambient: [0.0, 1.0],
 } as const;
 
@@ -999,9 +1009,10 @@ export function designSvg(design: EndCardDesign, progress: number, opts: RenderF
   let logoLayer = "";
   const logoBox = design.blocks.logo;
   if (logoBox && opts.logoLayer) {
-    // The halftone glow is vector; the logo pixels themselves are composited
-    // after rasterisation so they keep full fidelity and transparency.
-    logoLayer = `<ellipse cx="${(logoBox.x + logoBox.w / 2).toFixed(1)}" cy="${(logoBox.y + logoBox.h / 2).toFixed(1)}" rx="${(logoBox.w * 0.7).toFixed(1)}" ry="${(logoBox.h * 1.05).toFixed(1)}" fill="url(#logoGlow)" opacity="${(0.55 * logoP).toFixed(3)}"/>`;
+    // Nothing is drawn behind the logo: no halo, no glow disc, no backdrop.
+    // A transparent PNG must sit on the card's own background exactly as the
+    // customer exported it, with its own transparency and proportions intact.
+    logoLayer = "";
   } else if (design.blocks.monogram) {
     const m = design.blocks.monogram;
     const scale = 0.9 + 0.1 * logoP;
@@ -1082,10 +1093,9 @@ export function designSvg(design: EndCardDesign, progress: number, opts: RenderF
       <rect x="${sweepX.toFixed(0)}" y="${(-0.3 * H).toFixed(0)}" width="${(0.35 * W).toFixed(0)}" height="${(1.6 * H).toFixed(0)}" fill="url(#sweepGrad)" transform="rotate(14 ${(W / 2).toFixed(0)} ${(H / 2).toFixed(0)})"/>
     </g>`;
 
-  const logoGlowDef = `<radialGradient id="logoGlow" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="${pal.accent}" stop-opacity="0.45"/><stop offset="1" stop-color="${pal.accent}" stop-opacity="0"/></radialGradient>`;
 
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-  ${defsBase(c).replace("</defs>", `${logoGlowDef}</defs>`)}
+  ${defsBase(c)}
   ${scene.background}
   ${scene.decor}
   ${logoLayer}

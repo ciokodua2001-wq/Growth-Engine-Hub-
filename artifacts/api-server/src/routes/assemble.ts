@@ -66,6 +66,14 @@ import {
 } from "../lib/endCardVideo.js";
 import { projectsTable } from "@workspace/db";
 import { resolveProjectLogoUrl } from "../lib/reportLogo.js";
+import { applyEnhancementPatch, getEnhancementState, type PipelinePatch } from "../lib/postPipeline.js";
+import {
+  refreshAssemblyUrl,
+  signGrokObjectRef,
+  resolveCompletedVideoUrl,
+  fetchStoredObject,
+  hasPngTransparency,
+} from "../lib/mediaSource.js";
 import pino from "pino";
 
 const router = Router();
@@ -73,68 +81,6 @@ const logger = pino({ name: "assemble.route" });
 
 // Re-sign a GCS signed URL with a fresh 24-hour TTL.
 // Both scene videos (4-hour TTL) and assembled videos (24-hour TTL) can expire.
-/**
- * Fetch a stored object, re-signing on a 403/404 before giving up.
- * Asset rows store presigned Wasabi URLs whose signature expires; reading them
- * verbatim (or signing once and racing a slow encode) produced intermittent
- * "Logo asset unavailable (403)" and the badge silently never appeared.
- */
-async function fetchStoredObject(storedUrl: string, label: string): Promise<Buffer> {
-  const attempt = async (): Promise<Response> =>
-    fetch(await refreshAssemblyUrl(storedUrl), { signal: AbortSignal.timeout(20_000) });
-  let first: Response;
-  try { first = await attempt(); }
-  catch (e) { throw new Error(`${label} fetch failed: ${e instanceof Error ? e.message : String(e)}`); }
-  if (first.ok) return Buffer.from(await first.arrayBuffer());
-  if (first.status === 403 || first.status === 404) {
-    // Re-sign from scratch and retry once - a stale signature is indistinguishable
-    // from a genuinely missing key until you ask again with fresh credentials.
-    const second = await attempt();
-    if (second.ok) return Buffer.from(await second.arrayBuffer());
-    throw new Error(`${label} unavailable (${second.status})`);
-  }
-  throw new Error(`${label} unavailable (${first.status})`);
-}
-
-async function refreshAssemblyUrl(storedUrl: string): Promise<string> {
-  if (!storedUrl || !storedUrl.startsWith("http")) return storedUrl;
-  try {
-    const u = new URL(storedUrl);
-    const parts = u.pathname.split("/").filter(Boolean);
-    if (parts.length < 2) return storedUrl;
-    const bucketName = parts[0]!;
-    const objectName = parts.slice(1).map(decodeURIComponent).join("/");
-    return await signObjectURL({ bucketName, objectName, method: "GET", ttlSec: 86_400 });
-  } catch {
-    return storedUrl;
-  }
-}
-
-/**
- * Sign an internal `grok-object://` reference for a specific video.
- *
- * End-card exports (and newer provider renders) are stored as bucket refs
- * rather than presigned https URLs, so anything that consumes them - the
- * download proxy, the end-card pass, the studio player - needs a signed GET.
- * Only the namespaces belonging to that video are allowed.
- */
-async function signGrokObjectRef(videoId: number, storedUrl: string): Promise<string | null> {
-  if (!storedUrl.startsWith("grok-object://")) return null;
-  const ref = storedUrl.slice("grok-object://".length);
-  const slash = ref.indexOf("/");
-  if (slash <= 0) return null;
-  const bucketName = decodeURIComponent(ref.slice(0, slash));
-  const objectName = ref.slice(slash + 1).split("/").map(decodeURIComponent).join("/");
-  const allowedPrefixes = [`commercial/grok/${videoId}/`, `commercial/minimax/${videoId}/`];
-  if (bucketName !== process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID) return null;
-  if (!allowedPrefixes.some((prefix) => objectName.startsWith(prefix))) return null;
-  try {
-    return await signObjectURL({ bucketName, objectName, method: "GET", ttlSec: 600 });
-  } catch {
-    return null;
-  }
-}
-
 const VALID_FORMATS: OutputFormat[] = ["landscape", "square", "vertical"];
 const VALID_TRANSITIONS = ["fade", "dissolve", "wipeleft", "wiperight", "slideup", "slidedown"];
 const VALID_POSITIONS = ["br", "bl", "tr", "tl"];
@@ -225,29 +171,7 @@ router.post("/projects/:id/videos/:videoId/assemblies/:assemblyId/logo", async (
   }
 });
 
-async function resolveCompletedVideoUrl(projectId: number, videoId: number, storedUrl: string): Promise<string> {
-  if (storedUrl.startsWith("grok-object://")) {
-    const signed = await signGrokObjectRef(videoId, storedUrl);
-    if (!signed) throw new Error("Stored video reference is invalid");
-    return signed;
-  }
-  if (storedUrl.startsWith("/api/projects/")) throw new Error("Unsupported video media URL");
-  return refreshAssemblyUrl(storedUrl);
-}
 
-function hasPngTransparency(png: Buffer): boolean {
-  if (png[25] === 4 || png[25] === 6) return true;
-  if (png[25] !== 3) return false;
-  for (let offset = 8; offset + 12 <= png.length;) {
-    const length = png.readUInt32BE(offset);
-    if (length > png.length - offset - 12) return false;
-    const type = png.toString("ascii", offset + 4, offset + 8);
-    if (type === "tRNS") return true;
-    if (type === "IEND") return false;
-    offset += 12 + length;
-  }
-  return false;
-}
 
 //
 // ── POST /projects/:id/logo-assets ───────────────────────────────────────────
@@ -628,6 +552,7 @@ router.get("/projects/:id/endcard", async (req, res): Promise<void> => {
       cta: q.cta,
       website: q.website,
       style: q.style,
+      logoScale: q.logoScale,
     }, format, q.aspect, { videoId });
     // Small inline preview (max 640px wide) so the studio can show it cheaply.
     const sharp = (await import("sharp")).default;
@@ -675,6 +600,7 @@ router.get("/projects/:id/endcard/preview.png", async (req, res): Promise<void> 
       cta: q.cta,
       website: q.website,
       style: q.style,
+      logoScale: q.logoScale,
     }, format, q.aspect, { videoId });
     res.setHeader("Content-Type", "image/png");
     res.setHeader("Cache-Control", "no-store");
@@ -1483,5 +1409,85 @@ function formatAssembly(a: typeof commercialAssembliesTable.$inferSelect) {
     updatedAt: a.updatedAt,
   };
 }
+
+// ── Post-processing pipeline ─────────────────────────────────────────────────
+// One endpoint for every post-render enhancement (watermark logo, burned
+// captions, branded end card). The recipe lives on the video, so enhancements
+// accumulate in any order, re-applying replaces rather than stacks, and removing
+// one rebuilds the export without it. FFmpeg only - no AI call, no quota.
+
+router.get("/projects/:id/videos/:videoId/enhancements", async (req, res) => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+  const projectId = Number(req.params.id);
+  const videoId = Number(req.params.videoId);
+  if (!Number.isSafeInteger(projectId) || !Number.isSafeInteger(videoId)) {
+    res.status(400).json({ error: "Invalid project or video ID" });
+    return;
+  }
+  try {
+    const { state, exportAssemblyId, upToDate } = await getEnhancementState(projectId, videoId);
+    let exportInfo: Record<string, unknown> | null = null;
+    if (exportAssemblyId) {
+      const [row] = await db.select().from(commercialAssembliesTable)
+        .where(and(eq(commercialAssembliesTable.id, exportAssemblyId), eq(commercialAssembliesTable.videoId, videoId)));
+      if (row?.videoUrl) {
+        exportInfo = {
+          assemblyId: row.id,
+          url: await resolveCompletedVideoUrl(projectId, videoId, row.videoUrl),
+          downloadUrl: `/api/projects/${projectId}/assemblies/${row.id}/download`,
+          durationSec: Number(row.durationSec ?? 0),
+          fileSizeBytes: row.fileSizeBytes ?? 0,
+          steps: (((row.options ?? {}) as { pipeline?: { steps?: string[] } }).pipeline?.steps) ?? [],
+        };
+      }
+    }
+    res.json({ version: state.version, recipe: state.recipe, upToDate, export: exportInfo });
+  } catch (error) {
+    logger.error({ projectId, videoId, error: error instanceof Error ? error.message : String(error) }, "[assemble] Read enhancement recipe failed");
+    res.status(500).json({ error: "Could not read the enhancement settings" });
+  }
+});
+
+router.post("/projects/:id/videos/:videoId/enhancements", async (req, res) => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+  const projectId = Number(req.params.id);
+  const videoId = Number(req.params.videoId);
+  if (!Number.isSafeInteger(projectId) || !Number.isSafeInteger(videoId)) {
+    res.status(400).json({ error: "Invalid project or video ID" });
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const patch: PipelinePatch = {};
+  if ("logo" in body) patch.logo = body.logo === null ? null : (body.logo as PipelinePatch["logo"]);
+  if ("captions" in body) patch.captions = body.captions === null ? null : (body.captions as PipelinePatch["captions"]);
+  if ("endCard" in body) {
+    if (body.endCard === null) patch.endCard = null;
+    else if (body.endCard && typeof body.endCard === "object" && (body.endCard as { enabled?: boolean }).enabled === false) patch.endCard = null;
+    else patch.endCard = body.endCard as PipelinePatch["endCard"];
+  }
+  if (Object.keys(patch).length === 0) {
+    res.status(400).json({ error: "Nothing to apply", message: "Send at least one of logo, captions or endCard." });
+    return;
+  }
+  try {
+    const result = await applyEnhancementPatch(projectId, videoId, patch);
+    let url = result.storedUrl;
+    try { url = await resolveCompletedVideoUrl(projectId, videoId, result.storedUrl); }
+    catch { /* the download route still resolves it */ }
+    res.json({
+      ...result,
+      url,
+      processing: "ffmpeg-only" as const,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.error({ projectId, videoId, patch, error: message }, "[assemble] Enhancement pipeline failed");
+    const status = /no finished render|Video not found/i.test(message) ? 409
+      : /transcript|PNG logo|not attached/i.test(message) ? 422 : 502;
+    res.status(status).json({ error: "Could not apply the enhancement", message });
+  }
+});
 
 export default router;

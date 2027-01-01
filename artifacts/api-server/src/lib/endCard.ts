@@ -86,13 +86,24 @@ export interface NormalizedEndCardOptions {
   durationSec: number;
   /** Creative direction; "auto" picks per business. */
   style: EndCardStyleChoice;
+  /** Independent logo size multiplier on the card (1 = default, larger). */
+  logoScale: number;
 }
 
 export const END_CARD_DEFAULT_DURATION = 3;
 export const END_CARD_MIN_DURATION = 1.5;
 export const END_CARD_MAX_DURATION = 6;
+export const END_CARD_LOGO_SCALE_MIN = 0.5;
+export const END_CARD_LOGO_SCALE_MAX = 2.5;
+export const END_CARD_LOGO_SCALE_DEFAULT = 1;
 /** Crossfade from the last scene into the card (seconds). */
 export const END_CARD_FADE_SEC = 0.6;
+
+export function clampEndCardLogoScale(v: unknown): number {
+  const n = typeof v === "number" ? v : Number(v);
+  if (!Number.isFinite(n)) return END_CARD_LOGO_SCALE_DEFAULT;
+  return Math.min(END_CARD_LOGO_SCALE_MAX, Math.max(END_CARD_LOGO_SCALE_MIN, Math.round(n * 100) / 100));
+}
 
 export function clampEndCardDuration(v: unknown): number {
   const n = typeof v === "number" && Number.isFinite(v) ? v : END_CARD_DEFAULT_DURATION;
@@ -114,6 +125,7 @@ export function normalizeEndCardOptions(raw: unknown): NormalizedEndCardOptions 
     website: str(r.website),
     durationSec: clampEndCardDuration(r.durationSec),
     style: normalizeStyleChoice(r.style),
+    logoScale: clampEndCardLogoScale(r.logoScale),
   };
 }
 
@@ -413,6 +425,8 @@ export interface EndCardRenderOptions {
   language?: string | null;
   /** Force logo / monogram treatment (defaults to the content's logo URL). */
   hasLogo?: boolean;
+  /** Independent end-card logo size multiplier (1 = the default, larger size). */
+  logoScale?: number;
 }
 
 export function aspectRatioForDims(dims: { width: number; height: number }): string {
@@ -443,6 +457,7 @@ function designFor(
     brandAccent: content.palette.accent,
     videoStyle: opts.videoStyle ?? null,
     seed: opts.seed ?? `${content.brandName}:${content.headline}`,
+    logoScale: clampEndCardLogoScale(opts.logoScale),
   });
 }
 
@@ -634,6 +649,7 @@ export async function resolveEndCardRender(args: {
     style: args.options.style,
     language: content.language,
     hasLogo: Boolean(args.signedLogoUrl),
+    logoScale: args.options.logoScale,
   };
   const design = designEndCard(content, args.dims, Boolean(logoBuffer) || Boolean(args.signedLogoUrl), renderOpts);
   const layout = buildEndCardLayout(content, args.dims, Boolean(logoBuffer), renderOpts);

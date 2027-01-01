@@ -73,6 +73,14 @@ export const videosTable = pgTable("videos", {
   // `script` and resets scriptStatus to "proposed" (re-approval required) - never
   // a silent rewrite.
   scriptSuggestion: jsonb("script_suggestion"),
+
+  // ── Post-processing recipe (versioned) ─────────────────────────────────────
+  // Single source of truth for the enhancements applied to a finished video:
+  // { version, recipe: { logo?, captions?, endCard? } }. Every export is
+  // recomposed from this recipe in a fixed order, so enhancements accumulate
+  // instead of replacing one another.
+  postEnhancements: jsonb("post_enhancements"),
+  postEnhancementsVersion: integer("post_enhancements_version").notNull().default(0),
 });
 
 export const insertVideoSchema = createInsertSchema(videosTable).omit({ id: true, createdAt: true });
