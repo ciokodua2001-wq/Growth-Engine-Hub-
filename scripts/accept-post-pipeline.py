@@ -427,8 +427,10 @@ def main():
                     joined = re.sub(r"\s+", " ", end_txt)
                     check("%s: %s end card shows the headline" % (order_name.split()[0], label),
                           "first steps" in joined or "exam success" in joined, joined[:160])
+                    # The CTA is typeset over two lines, which OCR can read in
+                    # either order - match on its words, not its line order.
                     check("%s: %s end card shows the CTA" % (order_name.split()[0], label),
-                          "start learning" in joined, joined[:160])
+                          ("start" in joined and "learn" in joined), joined[:160])
                     check("%s: %s end card shows the URL" % (order_name.split()[0], label),
                           "quantivarian" in joined, joined[:160])
 
