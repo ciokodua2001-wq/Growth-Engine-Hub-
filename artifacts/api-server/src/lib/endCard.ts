@@ -177,11 +177,33 @@ function tidySentence(raw: string | null | undefined): string {
   return t.replace(/[.!?]+$/, "").trim();
 }
 
+/** Strip dangling connectors and close any parenthesis the cut left open. */
+function tidyTail(text: string): string {
+  let t = text.replace(/[,;:.\-\u2013\u2014\s]+$/, "").trim();
+  const opens = (t.match(/\(/g) ?? []).length;
+  const closes = (t.match(/\)/g) ?? []).length;
+  if (opens > closes) {
+    const idx = t.lastIndexOf("(");
+    if (idx > 0) t = t.slice(0, idx).replace(/[,;:.\-\u2013\u2014\s]+$/, "").trim();
+  }
+  return t;
+}
+
 function truncateAtWord(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   const cut = text.slice(0, maxChars);
   const lastSpace = cut.lastIndexOf(" ");
-  return (lastSpace > maxChars * 0.5 ? cut.slice(0, lastSpace) : cut).replace(/[,;:.\-\s]+$/, "");
+  let t = lastSpace > maxChars * 0.5 ? cut.slice(0, lastSpace) : cut;
+  // A headline should end at a clause boundary, not mid-phrase.
+  const clause = Math.max(
+    t.lastIndexOf(","),
+    t.lastIndexOf(";"),
+    t.lastIndexOf(" - "),
+    t.lastIndexOf(" \u2013 "),
+    t.lastIndexOf(" \u2014 "),
+  );
+  if (clause > maxChars * 0.55) t = t.slice(0, clause);
+  return tidyTail(t);
 }
 
 export function deriveHeadline(input: EndCardDerivationInput, override?: string | null): string {
@@ -262,11 +284,54 @@ export function derivePalette(input: EndCardDerivationInput): EndCardPalette {
   return { bg, bgAlt, accent, onAccent, text, muted };
 }
 
+const LOOKS_LIKE_DOMAIN = /^(https?:\/\/)?(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i;
+
+function titleCaseIfShouting(word: string): string {
+  if (word.length < 3) return word;
+  if (word !== word.toUpperCase()) return word;
+  return word.charAt(0) + word.slice(1).toLowerCase();
+}
+
+/**
+ * The customer's business name, from what GrowthForge already knows.
+ * Prefers the explicit branding company name, then the name the business
+ * analysis itself uses ("QUANTIVARIAN is a ..."), then a project name that is
+ * not a bare URL, then the domain label behind the website. Never the raw
+ * "https://www.example.com" string.
+ */
+export function deriveBrandName(input: EndCardDerivationInput): string {
+  const explicit = (input.brandingCompanyName ?? "").trim();
+  if (explicit) return explicit;
+
+  const summary = (input.businessSummary ?? "").replace(/\s+/g, " ").trim();
+  if (summary) {
+    const m = /^([A-Za-z][A-Za-z0-9&'.-]*(?:\s+[A-Z][A-Za-z0-9&'.-]*){0,3})\s+(?:is|are|provides|offers|specialises|specializes|delivers)\b/.exec(summary);
+    if (m && m[1]!.length <= 42) return titleCaseIfShouting(m[1]!);
+  }
+
+  const project = (input.projectName ?? "").trim();
+  if (project && !LOOKS_LIKE_DOMAIN.test(project)) return project;
+
+  const site = (input.websiteUrl ?? input.brandingWebsite ?? "").trim();
+  if (site) {
+    const host = site.replace(/^https?:\/\//i, "").replace(/^www\./i, "").split("/")[0] ?? "";
+    const labels = host.split(".").filter(Boolean);
+    // Second-level label of a bare domain (e.g. "example" in example.co.uk),
+    // falling back to whatever label exists.
+    const label = labels.length >= 2 ? labels[labels.length - 2]! : labels[0];
+    if (label && label.length >= 2) {
+      const cleaned = label.replace(/[-_]+/g, " ").trim();
+      if (cleaned) return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+    }
+  }
+  return project || "Your brand";
+}
+
 export function deriveEndCardContent(
   input: EndCardDerivationInput,
   options: NormalizedEndCardOptions,
 ): EndCardContent {
-  const brandName = (input.brandingCompanyName || input.projectName || "").trim() || "Your brand";
+  const brandName = deriveBrandName(input);
   return {
     brandName: truncateAtWord(brandName, 42),
     headline: deriveHeadline(input, options.headline),

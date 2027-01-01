@@ -8,6 +8,8 @@ import {
   deriveCta,
   deriveWebsite,
   derivePalette,
+  deriveBrandName,
+  normalizeEndCardOptions as normalizeOpts,
   contrastRatio,
   buildEndCardLayout,
   layoutHasOverlap,
@@ -82,6 +84,40 @@ describe("content derivation from business intelligence", () => {
     expect(deriveWebsite({ websiteUrl: "not a site" })).toBe("");
     expect(deriveWebsite({ websiteUrl: "ftp://example.com" })).toBe("");
     expect(deriveWebsite({ websiteUrl: "example.com", brandingWebsite: null }, "https://custom.io/x")).toBe("custom.io/x");
+  });
+
+  it("derives the business name, never the raw URL", () => {
+    expect(deriveBrandName({ projectName: "ng.quantivarian.com", websiteUrl: "https://ng.quantivarian.com/", businessSummary: "QUANTIVARIAN is a digital learning platform." })).toBe("Quantivarian");
+    expect(deriveBrandName({ projectName: "ng.quantivarian.com", websiteUrl: "https://ng.quantivarian.com/" })).toBe("Quantivarian");
+    expect(deriveBrandName({ projectName: "Acme Dental", websiteUrl: "https://acme.com" })).toBe("Acme Dental");
+    expect(deriveBrandName({ brandingCompanyName: "Acme Dental Ltd", projectName: "acme.com" })).toBe("Acme Dental Ltd");
+    expect(deriveBrandName({})).toBe("Your brand");
+  });
+
+  it("ends long headlines at a clause boundary with balanced punctuation", () => {
+    const c = deriveEndCardContent(
+      { projectName: "Quantivarian", uniqueValueProposition: "A comprehensive, intelligent digital learning platform covering the full K-12 spectrum (Pre-Nursery to Senior Secondary) with built-in visual reasoning and exam preparation." },
+      baseOptions,
+    );
+    expect(c.headline.length).toBeLessThanOrEqual(110);
+    expect(c.headline.endsWith("(")).toBe(false);
+    expect((c.headline.match(/\(/g) ?? []).length).toBe((c.headline.match(/\)/g) ?? []).length);
+    expect(c.headline).not.toMatch(/,$/);
+  });
+
+  it("reads per-video overrides from the cinematic plan, if any", async () => {
+    const { endCardOptionsFromPlan } = await import("../endCardVideo.js");
+    expect(endCardOptionsFromPlan(null)).toBeUndefined();
+    expect(endCardOptionsFromPlan("not json")).toBeUndefined();
+    expect(endCardOptionsFromPlan(JSON.stringify({ endCard: { enabled: false } }))).toEqual({ enabled: false });
+    expect(endCardOptionsFromPlan(JSON.stringify({ branding: { endCard: { cta: "Book now" } } }))).toEqual({ cta: "Book now" });
+  });
+
+  it("stays enabled by default and normalises a plan-level opt-out", () => {
+    expect(normalizeOpts(undefined).enabled).toBe(true);
+    const off = normalizeOpts({ enabled: false });
+    expect(off.enabled).toBe(false);
+    expect(normalizeOpts({ headline: "  Admit  " }).headline).toBe("Admit");
   });
 
   it("honours customer overrides over derived copy", () => {

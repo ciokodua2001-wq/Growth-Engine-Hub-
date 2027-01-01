@@ -18,6 +18,7 @@ import {
 export { resolveVideoOutputLanguage } from "./outputLanguage.js";
 import { grokBillableSeconds, GROK_EDIT_MAX_SOURCE_SECONDS } from "./grokRequest.js";
 import { compositeLogoOnVideo } from "./ffmpegAssembler.js";
+import { appendEndCardToVideo, endCardOptionsFromPlan } from "./endCardVideo.js";
 import { KlingCommercialRenderer } from "./klingRenderer.js";
 import { MinimaxCommercialRenderer } from "./minimaxRenderer.js";
 import { objectStorageClient, signObjectURL } from "./objectStorage.js";
@@ -354,6 +355,8 @@ async function runGrokRender(videoId: number, resolution: RenderResolution, aspe
       const composited = await applyBlueprintLogo(videoId, video.projectId, blueprintLogoId, result.videoUrl);
       if (composited) finalVideoUrl = composited;
     }
+    const grokWithCard = await applyEndCard(videoId, video.projectId, "grok", finalVideoUrl, video.cinematicPlan);
+    if (grokWithCard) finalVideoUrl = grokWithCard;
     await db.update(videosTable).set({ renderStatus: "complete", videoUrl: finalVideoUrl, duration: chargedDuration, renderCompletedAt: new Date(), captionsEnabled: false, fidelityStatus: "unverified" }).where(eq(videosTable.id, videoId));
   } catch (error) {
     logger.error({ err: error, videoId }, "Grok render failed");
@@ -414,6 +417,8 @@ async function runMinimaxRender(videoId: number, resolution: RenderResolution, a
       const composited = await applyBlueprintLogo(videoId, video.projectId, blueprintLogoId, result.videoUrl);
       if (composited) finalVideoUrl = composited;
     }
+    const minimaxWithCard = await applyEndCard(videoId, video.projectId, "minimax", finalVideoUrl, video.cinematicPlan);
+    if (minimaxWithCard) finalVideoUrl = minimaxWithCard;
     await db.update(videosTable).set({
       renderStatus: "complete",
       videoUrl: finalVideoUrl,
@@ -569,6 +574,8 @@ async function runKlingRender(videoId: number, resolution: RenderResolution, asp
       const composited = await applyBlueprintLogo(videoId, video.projectId, blueprintLogoId, videoUrl);
       if (composited) finalVideoUrl = composited;
     }
+    const klingWithCard = await applyEndCard(videoId, video.projectId, "grok", finalVideoUrl, video.cinematicPlan);
+    if (klingWithCard) finalVideoUrl = klingWithCard;
     await db.update(videosTable).set({ renderStatus: "complete", videoUrl: finalVideoUrl, duration: targetDuration, renderCompletedAt: new Date(), captionsEnabled: false, fidelityStatus: "unverified" }).where(eq(videosTable.id, videoId));
     logger.info({ videoId, durationSec: targetDuration, scenes: clips.length }, "[kling] Commercial rendered and spliced");
   } catch (error) {
@@ -651,6 +658,33 @@ async function applyBlueprintLogo(videoId: number, projectId: number, logoAssetI
 }
 
 // ── Core render pipeline ──────────────────────────────────────────────────────
+
+/**
+ * Best-effort branded end card. Appends the project's end card to a finished
+ * commercial so every provider (Grok / MiniMax / Kling) ends on the client's
+ * branding. Returns the new storage reference, or null when the card is
+ * disabled or could not be produced - a card failure must never fail a render.
+ */
+async function applyEndCard(
+  videoId: number,
+  projectId: number,
+  provider: "grok" | "minimax",
+  videoUrl: string,
+  cinematicPlan: string | null | undefined,
+): Promise<string | null> {
+  try {
+    return await appendEndCardToVideo({
+      videoUrl,
+      projectId,
+      videoId,
+      provider,
+      options: endCardOptionsFromPlan(cinematicPlan),
+    });
+  } catch (err) {
+    logger.error({ err, videoId, provider }, "[pipeline] End card step failed - keeping render without it");
+    return null;
+  }
+}
 
 async function runRenderPipeline(
   videoId: number,
@@ -1202,6 +1236,9 @@ async function runVideoRefine(videoId: number, startSec: number, endSec: number,
     const ref = `grok-object://${encodeURIComponent(bucket)}/${outKey.split("/").map(encodeURIComponent).join("/")}`;
     // The refined clip is logo-free; put the badge back with ffmpeg so it keeps
     // its exact dimensions, position and look instead of being AI-redrawn.
+    // NOTE: no end card step here - a refine only replaces a mid-video segment,
+    // so the card appended by the original render is still in the tail and
+    // appending again would stack two cards on the same commercial.
     let finalUrl = ref;
     if (logoMeta.assetId) {
       const recomposited = await applyBlueprintLogo(videoId, video.projectId, logoMeta.assetId, ref);
