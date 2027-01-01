@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { deriveHeadlineLines, detectCtaIntent, localizedCta } from "../endCardCopy.js";
 import sharp from "sharp";
 import {
   normalizeEndCardOptions,
@@ -275,5 +276,43 @@ describe("merging studio end card choices into the stored plan", () => {
     expect(merged.endCard.website).toBe("acme.com");
     expect(merged.endCard.enabled).toBe(true);
     expect(JSON.parse(mergeEndCardIntoPlan(undefined, {})).endCard.durationSec).toBe(3);
+  });
+});
+
+describe("end card copy - brand-specific phrasing", () => {
+  const growthforge = {
+    brandPositioning:
+      "Positions itself as the AI Growth Operating System for founders and small teams who need a full marketing department without hiring one.",
+    uniqueValueProposition:
+      "Paste your URL and get your marketing department: business analysis, competitor research, marketing assets and video campaigns in one AI Growth Operating System.",
+    businessSummary:
+      "GrowthForge is an AI Growth Operating System that analyzes a business from its website, creates marketing assets and generates video campaigns. Start your free trial today.",
+    purchaseTriggers: "Paying an agency more than the marketing budget allows.",
+    industry: "AI Marketing SaaS",
+  };
+
+  it("lifts the imperative brand line instead of an audience label", () => {
+    const { line1, line2 } = deriveHeadlineLines(growthforge as never);
+    const full = `${line1} ${line2 ?? ""}`.trim();
+    expect(full.toLowerCase()).not.toMatch(/^small teams/i);
+    expect(full.toLowerCase()).toMatch(/paste your url|get your marketing department/);
+  });
+
+  it("chooses a self-serve trial CTA rather than a quote for a SaaS", () => {
+    const intent = detectCtaIntent(growthforge as never);
+    const cta = localizedCta(intent, "en");
+    expect(intent).not.toBe("quote");
+    expect(cta.toLowerCase()).toMatch(/trial|start|get started/);
+  });
+
+  it("still picks a quote CTA when the business really asks for quotes", () => {
+    const roofer = {
+      industry: "Roofing contractor",
+      businessSummary: "Free written estimate for every roof replacement.",
+      uniqueValueProposition: "Request a free quote for your roof.",
+      brandPositioning: "Local roofing experts.",
+      purchaseTriggers: "Storm damage or a leaking roof.",
+    };
+    expect(localizedCta(detectCtaIntent(roofer as never), "en").toLowerCase()).toContain("quote");
   });
 });

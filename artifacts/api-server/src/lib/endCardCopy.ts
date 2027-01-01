@@ -16,6 +16,7 @@ import type { EndCardDerivationInput } from "./endCard.js";
 export type CtaIntent =
   | "book"
   | "shop"
+  | "trial"
   | "subscribe"
   | "quote"
   | "download"
@@ -49,57 +50,57 @@ export function isRtlLanguage(language: string | null | undefined): boolean {
 
 const CTA_BY_LANGUAGE: Record<string, Record<CtaIntent, string>> = {
   en: {
-    book: "Book now", shop: "Shop now", subscribe: "Subscribe today", quote: "Get a quote",
+    book: "Book now", shop: "Shop now", trial: "Start free trial", subscribe: "Subscribe today", quote: "Get a quote",
     download: "Download the app", learn: "Start learning", contact: "Contact us",
     generic: "Get started today",
   },
   es: {
-    book: "Reserva ahora", shop: "Compra ahora", subscribe: "Suscríbete hoy", quote: "Pide tu cotización",
+    book: "Reserva ahora", shop: "Compra ahora", trial: "Empieza tu prueba gratis", subscribe: "Suscríbete hoy", quote: "Pide tu cotización",
     download: "Descarga la app", learn: "Empieza a aprender", contact: "Contáctanos",
     generic: "Empieza hoy",
   },
   fr: {
-    book: "Réservez maintenant", shop: "Achetez maintenant", subscribe: "Abonnez-vous", quote: "Demandez un devis",
+    book: "Réservez maintenant", shop: "Achetez maintenant", trial: "Essai gratuit", subscribe: "Abonnez-vous", quote: "Demandez un devis",
     download: "Téléchargez l'appli", learn: "Commencez à apprendre", contact: "Contactez-nous",
     generic: "Commencez aujourd'hui",
   },
   de: {
-    book: "Jetzt buchen", shop: "Jetzt entdecken", subscribe: "Jetzt abonnieren", quote: "Angebot anfordern",
+    book: "Jetzt buchen", shop: "Jetzt entdecken", trial: "Kostenlos testen", subscribe: "Jetzt abonnieren", quote: "Angebot anfordern",
     download: "App herunterladen", learn: "Jetzt starten", contact: "Kontakt aufnehmen",
     generic: "Heute starten",
   },
   pt: {
-    book: "Reserve agora", shop: "Compre agora", subscribe: "Assine hoje", quote: "Peça uma cotação",
+    book: "Reserve agora", shop: "Compre agora", trial: "Comece grátis", subscribe: "Assine hoje", quote: "Peça uma cotação",
     download: "Baixe o aplicativo", learn: "Comece a aprender", contact: "Fale conosco",
     generic: "Comece hoje",
   },
   it: {
-    book: "Prenota ora", shop: "Acquista ora", subscribe: "Abbonati oggi", quote: "Richiedi un preventivo",
+    book: "Prenota ora", shop: "Acquista ora", trial: "Prova gratis", subscribe: "Abbonati oggi", quote: "Richiedi un preventivo",
     download: "Scarica l'app", learn: "Inizia a imparare", contact: "Contattaci",
     generic: "Inizia oggi",
   },
   nl: {
-    book: "Boek nu", shop: "Shop nu", subscribe: "Abonneer je vandaag", quote: "Vraag een offerte",
+    book: "Boek nu", shop: "Shop nu", trial: "Start gratis proefperiode", subscribe: "Abonneer je vandaag", quote: "Vraag een offerte",
     download: "Download de app", learn: "Begin met leren", contact: "Neem contact op",
     generic: "Start vandaag",
   },
   tr: {
-    book: "Şimdi rezervasyon yap", shop: "Şimdi alışveriş yap", subscribe: "Bugün abone ol", quote: "Teklif al",
+    book: "Şimdi rezervasyon yap", shop: "Şimdi alışveriş yap", trial: "Ücretsiz dene", subscribe: "Bugün abone ol", quote: "Teklif al",
     download: "Uygulamayı indir", learn: "Öğrenmeye başla", contact: "Bize ulaşın",
     generic: "Bugün başla",
   },
   ar: {
-    book: "احجز الآن", shop: "تسوّق الآن", subscribe: "اشترك اليوم", quote: "اطلب عرض سعر",
+    book: "احجز الآن", shop: "تسوّق الآن", trial: "ابدأ النسخة المجانية", subscribe: "اشترك اليوم", quote: "اطلب عرض سعر",
     download: "حمّل التطبيق", learn: "ابدأ التعلّم", contact: "تواصل معنا",
     generic: "ابدأ اليوم",
   },
   hi: {
-    book: "अभी बुक करें", shop: "अभी खरीदें", subscribe: "आज ही सब्सक्राइब करें", quote: "कोटेशन लें",
+    book: "अभी बुक करें", shop: "अभी खरीदें", trial: "मुफ़्त ट्रायल शुरू करें", subscribe: "आज ही सब्सक्राइब करें", quote: "कोटेशन लें",
     download: "ऐप डाउनलोड करें", learn: "सीखना शुरू करें", contact: "संपर्क करें",
     generic: "आज ही शुरू करें",
   },
   sw: {
-    book: "Weka nafasi sasa", shop: "Nunua sasa", subscribe: "Jiandikishe leo", quote: "Pata nukuu ya bei",
+    book: "Weka nafasi sasa", shop: "Nunua sasa", trial: "Anza majaribio ya bure", subscribe: "Jiandikishe leo", quote: "Pata nukuu ya bei",
     download: "Pakua programu", learn: "Anza kujifunza", contact: "Wasiliana nasi",
     generic: "Anza leo",
   },
@@ -110,7 +111,11 @@ const INTENT_KEYWORDS: Record<CtaIntent, RegExp> = {
   book: /\b(book|booking|appointment|reservation|reserve|schedule|consultation|clinic|dental|reserv\w*|cita|reserva|termin|buchen|rendez-vous|réserver|prenota|agendar|buchung)\b/i,
   shop: /\b(shop|store|buy|order|checkout|e-?commerce|product|catalog|compra|comprar|tienda|kaufen|bestellen|shoppen|acheter|boutique|acquista|negozio|loja|comprar)\b/i,
   subscribe: /\b(subscribe|subscription|membership|plan|plans|abonn\w*|suscri\w*|suscríbete|mitgliedschaft|abonnement|abbonamento|assinar)\b/i,
-  quote: /\b(quote|estimate|pricing|proposal|budget|cotizaci\w*|presupuesto|angebot|kostenvoranschlag|devis|preventivo|orçamento)\b/i,
+  // "budget"/"pricing" used to drag every business that merely mentions money
+  // into "Get a quote" - wrong for a self-serve SaaS whose real action is a
+  // trial. Only explicit quote/estimate language should choose that CTA.
+  quote: /\b(quote|free quote|estimate|proposal|cotizaci\w*|presupuesto|angebot|kostenvoranschlag|devis|preventivo|orçamento)\b/i,
+  trial: /\b(free trial|start (?:your )?free trial|sign ?up|sign-up|saas|self-serve|free forever|start free)\b/i,
   download: /\b(download|install|app|app store|google play|descarga|herunterladen|télécharger|scarica|baixar)\b/i,
   learn: /\b(course|enrol|enroll|class|classes|learning|learn|school|tutor|exam|exams|curriculum|education|academy|students?|aprender|aprendizaje|curso|clase|escuela|examen|lernen|schule|kurs|prüfung|bildung|apprendre|école|formation|imparare|scuola|aprendizado|escola)\b/i,
   contact: /\b(contact|call us|enquir\w*|inquir\w*|speak to|contacto|contáctanos|llama|kontakt|anrufen|contacter|appeler|contatto|chiama|contato)\b/i,
@@ -129,7 +134,7 @@ export function detectCtaIntent(input: EndCardDerivationInput): CtaIntent {
     .join(" ");
 
   // Order matters: the more specific a call to action is, the earlier it wins.
-  for (const intent of ["book", "shop", "subscribe", "quote", "download", "learn", "contact"] as CtaIntent[]) {
+  for (const intent of ["book", "shop", "trial", "subscribe", "quote", "download", "learn", "contact"] as CtaIntent[]) {
     if (INTENT_KEYWORDS[intent].test(haystack)) return intent;
   }
   return "generic";
@@ -154,6 +159,18 @@ const DANGLING_TAIL =
 
 const BAD_CONTENT =
   /(\d|[()\[\]{}/]|\b(?:platform|solution|provider|company|business|empresa|unternehmen|plateforme|plataforma|anbieter|hersteller|producto|service|servicio|leistungen|features?|users?|usuarios?|subjects?|alumnos|estudiantes)\b)/i;
+
+/** Headlines that command the viewer read like campaign end frames. */
+const IMPERATIVE_LEAD =
+  /^(paste|get|start|discover|book|reserve|try|build|grow|launch|see|meet|unlock|transform|design|create|find|join|save|boost|automate|simplify|choose|compare|learn|explore|shop|order|download|install|register|claim|request|schedule|call|talk|apply|enrol|enroll|master|scale|win|own|run|make|turn|upgrade|supercharge|streamline|elevate|empieza|descubre|reserva|prueba|consigue|crea|diseña|comienza|starte|entdecke|buche|probiere|gestalte|beginne|commence|découvre|réserve|essaie|crée|inizia|scopri|prenota|prova|comece|descubra|experimente|crie|anza|jaribu)\b/i;
+
+/** Phrases that are calls to action, not headlines - the card shows both. */
+const CTA_LIKE =
+  /^(?:start (?:your )?(?:free )?trial|start free|try (?:it )?free|sign ?up|sign-up|get started|book now|shop now|order now|subscribe|download (?:the )?app|contact us|call (?:us )?today|request a quote|get a quote)\b/i;
+
+/** Target-audience labels that are not headlines on their own. */
+const AUDIENCE_ONLY =
+  /^(?:(?:small|medium|large|busy|modern|young|local|new|every|all|ambitious)\s+)?(?:teams?|business(?:es)?|founders?|owners?|companies|brands?|startups?|students?|parents?|families|professionals?|customers?|clients?|users?|companies|equipos|empresas|fundadores|clientes|estudiantes|familias|équipes?|entreprises?|fondateurs|clients|unternehmen|gründer|kunden|schüler|familias|aziende|clienti|squadre|timu|kampuni)\.?$/i;
 
 const BENEFIT_WORDS =
   /(elektromobilität|mobilität|zukunft|freiheit|vertrauen|qualität|lösung|energie|welt|heute|jetzt|mobil|mobility|movilidad|movilidade|future|zukunft|avenir|futuro|soberan|sovereign|instant|instantly|fast|faster|quick|smart|smarter|simple|simpler|easy|easier|premium|luxury|free|more|better|best|new|live|real|every|all|world|today|now|first|trusted|proven|powerful|seconds|minutes|guarantee|welcome|comfort|comfortable|space|classroom|learning|learn|idea|ideas|energy|power|growth|scale|faster|confidence|quality|award|care|health|home|future|freedom|control|sovereign|instante|rápido|inteligente|simple|fácil|premium|gratis|mejor|nuevo|vivo|real|mundo|hoy|ahora|primero|confianza|calidad|energía|energética|soberanía|crecimiento|futuro|schnell|sofort|intelligent|einfach|besser|mehr|neu|welt|heute|jetzt|vertrauen|qualität|energie|zukunft|freiheit|komfort|sofort|rapide|simple|facile|premium|meilleur|nouveau|monde|aujourd'hui|confiance|qualité|énergie|avenir|liberté|instantaneo|semplice|migliore|nuovo|mondo|oggi|fiducia|qualità|energia|futuro)/i;
@@ -221,6 +238,14 @@ export function scoreHeadlineCandidate(candidate: string, fieldWeight: number, b
 
   if (words >= 2 && words <= 5) score += 3;
   else if (words === 1) score += 0;
+
+  // "Paste your URL" / "Get your marketing department" is a headline; "Small
+  // teams" is a target-audience label. Reward the imperative voice and enough
+  // substance to actually say something, and mark audience-only fragments down.
+  if (IMPERATIVE_LEAD.test(candidate)) score += 4;
+  if (AUDIENCE_ONLY.test(candidate)) score -= 5;
+  if (CTA_LIKE.test(candidate)) score -= 6;
+  score += Math.min(3, Math.floor(candidate.length / 12));
 
   if (BENEFIT_WORDS.test(candidate)) score += 4;
   if (BAD_CONTENT.test(candidate)) score -= 5;

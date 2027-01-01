@@ -665,12 +665,17 @@ router.get("/projects/:id/endcard/preview.png", async (req, res): Promise<void> 
     const q = req.query as Record<string, unknown>;
     const fmtRaw = String(q.format ?? "");
     const format: OutputFormat = VALID_FORMATS.includes(fmtRaw as OutputFormat) ? (fmtRaw as OutputFormat) : "landscape";
+    // videoId matters: the video's own artistic style feeds Smart Auto, so a
+    // full-resolution preview that ignored it would show a different design
+    // than the one the export actually uses.
+    const videoIdRaw = Number(q.videoId);
+    const videoId = Number.isSafeInteger(videoIdRaw) && videoIdRaw > 0 ? videoIdRaw : null;
     const { png } = await buildEndCardPreview(projectId, {
       headline: q.headline,
       cta: q.cta,
       website: q.website,
       style: q.style,
-    }, format, q.aspect);
+    }, format, q.aspect, { videoId });
     res.setHeader("Content-Type", "image/png");
     res.setHeader("Cache-Control", "no-store");
     res.send(png);
