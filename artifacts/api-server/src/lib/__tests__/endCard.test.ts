@@ -18,7 +18,9 @@ import {
   renderEndCardPng,
   mergeEndCardIntoPlan,
   designEndCard,
+  prepareEndCardLogo,
 } from "../endCard.js";
+import { renderDesignFrame } from "../endCardDesign.js";
 
 const baseOptions = normalizeEndCardOptions({});
 
@@ -369,5 +371,108 @@ describe("end card logo presentation", () => {
     expect(normalizeEndCardOptions({ logoScale: 99 }).logoScale).toBe(2.5);
     expect(normalizeEndCardOptions({ logoScale: 0.01 }).logoScale).toBe(0.5);
     expect(normalizeEndCardOptions({ logoScale: "nonsense" }).logoScale).toBe(1);
+  });
+});
+
+describe("end card logo compositing", () => {
+  /** A fully-typed card content fixture - no casts, so drift breaks the build. */
+  const content = (): Parameters<typeof designEndCard>[0] => ({
+    brandName: "Quantivarian",
+    headline: "From First Steps to Exam Success",
+    headlineLines: { line1: "From First Steps", line2: "to Exam Success" },
+    cta: "Start learning today",
+    website: "ng.quantivarian.com",
+    phone: null,
+    logoSignedUrl: "logo:present",
+    palette: {
+      bg: "#0b1220",
+      bgAlt: "#111a2e",
+      accent: "#00D4FF",
+      onAccent: "#04121c",
+      text: "#ffffff",
+      muted: "#9fb3c8",
+    },
+    language: "en",
+    sector: "education" as Parameters<typeof designEndCard>[0]["sector"],
+    overridden: { headline: true, cta: true, website: true },
+  });
+
+  /** The designed card the studio would render for this content. */
+  const makeDesign = () =>
+    designEndCard(content(), { width: 1920, height: 1080 }, true, { aspectRatio: "16:9", seed: "s" });
+
+  /** A transparent PNG: solid white block in the middle, wide empty margin. */
+  async function transparentLogo(w = 300, h = 300): Promise<Buffer> {
+    const raw = Buffer.alloc(w * h * 4, 0);
+    for (let y = h * 0.25; y < h * 0.75; y += 1) {
+      for (let x = w * 0.25; x < w * 0.75; x += 1) {
+        const i = (Math.floor(y) * w + Math.floor(x)) * 4;
+        raw[i] = 255; raw[i + 1] = 255; raw[i + 2] = 255; raw[i + 3] = 255;
+      }
+    }
+    return sharp(raw, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
+  }
+
+  it("paints nothing but the logo's own pixels - no halo, glow or backdrop", async () => {
+    const design = makeDesign();
+    const layer = await prepareEndCardLogo(design, await transparentLogo());
+    expect(layer).not.toBeNull();
+
+    // Settled frame, with and without the customer's logo.
+    const withLogo = await sharp(await renderDesignFrame(design, 1, { logoLayer: layer, animate: false, durationSec: 3 }))
+      .raw().toBuffer({ resolveWithObject: true });
+    const without = await sharp(await renderDesignFrame(design, 1, { logoLayer: null, animate: false, durationSec: 3 }))
+      .raw().toBuffer({ resolveWithObject: true });
+
+    const { width: W, height: H, channels } = withLogo.info;
+    const a = withLogo.data;
+    const b = without.data;
+
+    // Where does the composite actually change the frame?
+    let minX = W, maxX = -1, minY = H, maxY = -1;
+    let changed = 0;
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const i = (y * W + x) * channels;
+        if (Math.abs(a[i]! - b[i]!) > 6 || Math.abs(a[i + 1]! - b[i + 1]!) > 6 || Math.abs(a[i + 2]! - b[i + 2]!) > 6) {
+          changed += 1;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    expect(changed).toBeGreaterThan(1000);
+
+    // The changed footprint must be no larger than the opaque part of the logo
+    // (the transparent border is 25% of each side), so nothing is painted into
+    // the surrounding background: no glow, no shadow, no plate.
+    const box = design.blocks.logo!;
+    expect(maxX - minX).toBeLessThanOrEqual(Math.ceil(layer!.width * 0.56));
+    expect(maxY - minY).toBeLessThanOrEqual(Math.ceil(layer!.height * 0.56));
+
+    // ...and it must sit inside the logo box the layout reserved for it.
+    expect(minX).toBeGreaterThanOrEqual(Math.floor(box.x) - 2);
+    expect(maxX).toBeLessThanOrEqual(Math.ceil(box.x + box.w) + 2);
+    expect(minY).toBeGreaterThanOrEqual(Math.floor(box.y) - 2);
+    expect(maxY).toBeLessThanOrEqual(Math.ceil(box.y + box.h) + 2);
+  });
+
+  it("keeps the logo's proportions and gives it a generous default size", async () => {
+    const design = makeDesign();
+    const box = design.blocks.logo!;
+    // Default size on a 1920x1080 card: the logo owns a real slice of the frame.
+    expect(box.h).toBeGreaterThanOrEqual(1080 * 0.1);
+    // A 2:1 logo must stay 2:1, never squashed into the box.
+    const wide = await transparentLogo(400, 200);
+    const layer = await prepareEndCardLogo(design, wide);
+    expect(layer).not.toBeNull();
+    const ratio = layer!.width / layer!.height;
+    expect(ratio).toBeGreaterThan(1.9);
+    expect(ratio).toBeLessThan(2.1);
+    // ...and it fits inside the reserved box.
+    expect(layer!.width).toBeLessThanOrEqual(Math.ceil(box.w) + 2);
+    expect(layer!.height).toBeLessThanOrEqual(Math.ceil(box.h) + 2);
   });
 });
