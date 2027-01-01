@@ -14,6 +14,7 @@ import {
   buildEndCardLayout,
   layoutHasOverlap,
   renderEndCardPng,
+  mergeEndCardIntoPlan,
 } from "../endCard.js";
 
 const baseOptions = normalizeEndCardOptions({});
@@ -244,5 +245,33 @@ describe("rasterisation", () => {
       if (r > 180 && g < 60 && b < 60) redPixels++;
     }
     expect(redPixels).toBeGreaterThan(1000);
+  });
+});
+
+describe("merging studio end card choices into the stored plan", () => {
+  it("keeps every other blueprint field intact", () => {
+    const existing = JSON.stringify({
+      visualStyle: "bold",
+      shots: [{ shotNumber: 1, duration: 5 }],
+      branding: { logoPosition: { x: 0.82, y: 0.82, scale: 0.2 } },
+    });
+    const merged = JSON.parse(mergeEndCardIntoPlan(existing, { headline: "Apex Roofing", durationSec: 4 })) as Record<string, any>;
+    expect(merged.visualStyle).toBe("bold");
+    expect(merged.shots).toHaveLength(1);
+    expect(merged.branding.logoPosition).toEqual({ x: 0.82, y: 0.82, scale: 0.2 });
+    expect(merged.endCard).toEqual({ enabled: true, headline: "Apex Roofing", cta: null, website: null, durationSec: 4 });
+  });
+
+  it("replaces a previous end card choice rather than stacking it", () => {
+    const first = mergeEndCardIntoPlan(null, { cta: "Buy now", durationSec: 5 });
+    const second = JSON.parse(mergeEndCardIntoPlan(first, { enabled: false })) as Record<string, any>;
+    expect(second.endCard).toEqual({ enabled: false, headline: null, cta: null, website: null, durationSec: 3 });
+  });
+
+  it("starts clean on a missing or malformed plan and still applies the card", () => {
+    const merged = JSON.parse(mergeEndCardIntoPlan("not json", { website: "acme.com" })) as Record<string, any>;
+    expect(merged.endCard.website).toBe("acme.com");
+    expect(merged.endCard.enabled).toBe(true);
+    expect(JSON.parse(mergeEndCardIntoPlan(undefined, {})).endCard.durationSec).toBe(3);
   });
 });

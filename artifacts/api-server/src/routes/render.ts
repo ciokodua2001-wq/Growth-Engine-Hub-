@@ -12,7 +12,7 @@ import { checkVideoSeconds, reserveVideoSeconds, deductRefineVideoSeconds } from
 import { grokBillableSeconds, GROK_EDIT_MAX_SOURCE_SECONDS } from "../lib/grokRequest.js";
 import pino from "pino";
 import { pipeReadableHandled } from "../lib/streamProxy.js";
-import { normalizeEndCardOptions } from "../lib/endCard.js";
+import { normalizeEndCardOptions, mergeEndCardIntoPlan } from "../lib/endCard.js";
 
 const router = Router();
 const logger = pino({ name: "render.route" });
@@ -89,21 +89,9 @@ router.post("/projects/:id/videos/:videoId/render", async (req, res) => {
   // the studio's choices (on/off, copy overrides, duration) are persisted into
   // the cinematic plan, where endCardOptionsFromPlan() picks them up.
   if (endCard !== undefined) {
-    const normalized = normalizeEndCardOptions(endCard);
-    let plan: Record<string, unknown> = {};
-    if (video.cinematicPlan) {
-      try {
-        const parsed: unknown = JSON.parse(video.cinematicPlan);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          plan = parsed as Record<string, unknown>;
-        }
-      } catch {
-        // Malformed plan: still persist the end card choice on a clean object.
-      }
-    }
-    plan.endCard = normalized;
-    await db.update(videosTable).set({ cinematicPlan: JSON.stringify(plan) }).where(eq(videosTable.id, videoId));
-    logger.info({ videoId, endCard: normalized }, "[render] end card options saved from studio");
+    const mergedPlan = mergeEndCardIntoPlan(video.cinematicPlan, endCard);
+    await db.update(videosTable).set({ cinematicPlan: mergedPlan }).where(eq(videosTable.id, videoId));
+    logger.info({ videoId, endCard: normalizeEndCardOptions(endCard) }, "[render] end card options saved from studio");
   }
 
   const { ready, missing } = provider === "minimax" ? checkMinimaxRequirements() : checkRenderRequirements();

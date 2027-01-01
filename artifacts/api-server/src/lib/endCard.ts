@@ -75,6 +75,27 @@ export function normalizeEndCardOptions(raw: unknown): NormalizedEndCardOptions 
   };
 }
 
+/**
+ * Merge the studio's end card choices into a video's stored cinematic plan.
+ * Every other blueprint field (shots, branding, logo placement) is preserved,
+ * because the render worker reads its whole configuration from this JSON.
+ * Returns the serialised plan ready to persist on the video row.
+ */
+export function mergeEndCardIntoPlan(existingPlan: string | null | undefined, rawOptions: unknown): string {
+  let plan: Record<string, unknown> = {};
+  if (existingPlan) {
+    try {
+      const parsed: unknown = JSON.parse(existingPlan);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        plan = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Malformed plan: start clean rather than dropping the end card choice.
+    }
+  }
+  return JSON.stringify({ ...plan, endCard: normalizeEndCardOptions(rawOptions) });
+}
+
 // ── Colour helpers (contrast-safe palette) ───────────────────────────────────
 
 function parseHex(input: string | null | undefined): { r: number; g: number; b: number } | null {
