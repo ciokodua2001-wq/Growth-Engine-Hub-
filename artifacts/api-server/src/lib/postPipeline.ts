@@ -25,7 +25,7 @@
 import { createHash } from "crypto";
 import { db } from "@workspace/db";
 import { videosTable, assetsTable, commercialAssembliesTable } from "@workspace/db";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import {
   compositeLogoOnVideo,
   compositeCaptionsOnVideo,
@@ -80,6 +80,22 @@ export interface EnhancementState {
   /** Option hash of the export that currently matches `recipe`, if any. */
   exportHash: string | null;
   exportAssemblyId: number | null;
+  /**
+   * Cached exports per enhancement COMBINATION, keyed by variantKey.
+   *
+   * Each combination (logo only, captions only, logo+captions, ...) is its own
+   * asset with its own assembly row, storage object, preview URL and download
+   * URL. Creating or re-rendering one combination never touches the asset of
+   * another - that single shared export is exactly what used to make an end
+   * card appear inside the logo and caption reviewers.
+   */
+  exports: Record<string, CachedVariant>;
+}
+
+export interface CachedVariant {
+  assemblyId: number;
+  exportHash: string;
+  steps: PipelineStepName[];
 }
 
 export interface PipelinePatch {
@@ -216,7 +232,7 @@ export function recipeHash(recipe: EnhancementRecipe): string {
 
 export function readState(video: { postEnhancements?: unknown; postEnhancementsVersion?: number | null }): EnhancementState {
   const raw = (video.postEnhancements ?? null) as
-    | { version?: number; recipe?: EnhancementRecipe; exportHash?: string | null; exportAssemblyId?: number | null }
+    | { version?: number; recipe?: EnhancementRecipe; exportHash?: string | null; exportAssemblyId?: number | null; exports?: Record<string, CachedVariant> }
     | null;
   const recipe: EnhancementRecipe = {};
   if (raw?.recipe && typeof raw.recipe === "object") {
@@ -224,11 +240,24 @@ export function readState(video: { postEnhancements?: unknown; postEnhancementsV
     if (raw.recipe.captions) recipe.captions = normalizeCaptionStep(raw.recipe.captions) ?? undefined;
     if (raw.recipe.endCard) recipe.endCard = normalizeEndCardStep(raw.recipe.endCard) ?? undefined;
   }
+  const exports: Record<string, CachedVariant> = {};
+  if (raw?.exports && typeof raw.exports === "object") {
+    for (const [key, value] of Object.entries(raw.exports)) {
+      const v = value as Partial<CachedVariant> | null;
+      if (!v || typeof v.assemblyId !== "number" || typeof v.exportHash !== "string") continue;
+      exports[key] = {
+        assemblyId: v.assemblyId,
+        exportHash: v.exportHash,
+        steps: Array.isArray(v.steps) ? (v.steps as PipelineStepName[]) : [],
+      };
+    }
+  }
   return {
     version: video.postEnhancementsVersion ?? raw?.version ?? 0,
     recipe,
     exportHash: typeof raw?.exportHash === "string" ? raw.exportHash : null,
     exportAssemblyId: typeof raw?.exportAssemblyId === "number" ? raw.exportAssemblyId : null,
+    exports,
   };
 }
 
@@ -424,121 +453,153 @@ async function composeRecipe(
   return { storedUrl: current, steps, durationSec, mainDurationSec: 0, fileSizeBytes, width, height, style, headline, cta, website, hasLogo };
 }
 
+/**
+ * Variant = the enhancement COMBINATION an export contains ("logo",
+ * "captions+logo", ...). Each variant is an independent asset.
+ */
+export type VariantKey = string;
+
+/** Canonical key for a recipe: the stages it contains, in pipeline order. */
+export function variantKeyFor(recipe: EnhancementRecipe): string {
+  return PIPELINE_ORDER.filter((s) => Boolean(recipe[s])).join("+");
+}
+
+/** The recipe restricted to the stages a variant includes. */
+export function subsetRecipe(recipe: EnhancementRecipe, include: readonly PipelineStepName[]): EnhancementRecipe {
+  const out: EnhancementRecipe = {};
+  for (const s of PIPELINE_ORDER) {
+    if (include.includes(s) && recipe[s]) (out as Record<string, unknown>)[s] = recipe[s];
+  }
+  return out;
+}
+
+/** Normalise a caller-supplied combination into canonical stage names. */
+export function normalizeInclude(input: unknown): PipelineStepName[] {
+  if (!Array.isArray(input)) return [];
+  const wanted = new Set(input.map((s) => String(s)));
+  return PIPELINE_ORDER.filter((s) => wanted.has(s));
+}
+
 function assemblyOptionsFor(
-  state: EnhancementState,
+  meta: { version: number },
   exportHash: string,
+  variantKey: string,
   steps: PipelineStepName[],
+  variantRecipe: EnhancementRecipe,
   patchMeta: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
     ...patchMeta,
     processing: "ffmpeg-only",
+    variantKey,
     pipeline: {
       version: PIPELINE_VERSION,
-      recipeVersion: state.version,
+      recipeVersion: meta.version,
       exportHash,
+      variantKey,
       steps,
-      recipe: state.recipe,
+      /** The configuration THIS asset was composed from. */
+      recipe: variantRecipe,
     },
   };
 }
 
+async function writeVideoState(videoId: number, state: EnhancementState): Promise<void> {
+  await db.update(videosTable).set({
+    postEnhancements: {
+      version: state.version,
+      recipe: state.recipe,
+      exportHash: state.exportHash,
+      exportAssemblyId: state.exportAssemblyId,
+      exports: state.exports,
+    },
+    postEnhancementsVersion: state.version,
+  }).where(eq(videosTable.id, videoId));
+}
+
 /**
- * Patch the video's enhancement recipe and (re)compose the export.
- *
- * The recipe is persisted BEFORE composing so that a crash mid-encode leaves
- * the user's intent recorded; the returned exportHash only claims an export
- * once the file actually exists.
+ * Single-flight guard: two concurrent requests for the same combination hash
+ * share one FFmpeg run instead of composing the same video twice.
  */
-export async function applyEnhancementPatch(
+const inFlight = new Map<string, Promise<ComposedExport>>();
+
+/** The untouched original render, as an export envelope (no assembly row). */
+async function originalExport(
+  video: VideoRow,
   projectId: number,
-  videoId: number,
-  patch: PipelinePatch,
+  version: number,
+  recipe: EnhancementRecipe,
+  hash: string,
 ): Promise<ComposedExport> {
-  const video = await loadVideo(projectId, videoId);
-  const state = readState(video);
-  const recipe = mergeRecipe(state.recipe, patch);
-  const nextVersion = state.version + 1;
-  const hash = recipeHash(recipe);
-  const hasSteps = Boolean(recipe.logo || recipe.captions || recipe.endCard);
+  const pristine = await resolvePristineSource(video);
+  return {
+    assemblyId: 0,
+    storedUrl: pristine,
+    downloadUrl: pristine,
+    version,
+    steps: [],
+    recipe,
+    durationSec: 0,
+    mainDurationSec: 0,
+    fileSizeBytes: 0,
+    width: null,
+    height: null,
+    style: null,
+    headline: null,
+    cta: null,
+    website: null,
+    hasLogo: false,
+    reused: true,
+    processing: "ffmpeg-only",
+    exportHash: hash,
+  };
+}
 
-  if (!hasSteps) {
-    // Every enhancement removed: the pristine render is the export again.
-    await db.update(videosTable).set({
-      postEnhancements: { version: nextVersion, recipe: {}, exportHash: null, exportAssemblyId: null },
-      postEnhancementsVersion: nextVersion,
-    }).where(eq(videosTable.id, videoId));
-    const pristine = await resolvePristineSource(video);
-    const [row] = await db.select({
-      id: commercialAssembliesTable.id,
-      durationSec: commercialAssembliesTable.durationSec,
-      fileSizeBytes: commercialAssembliesTable.fileSizeBytes,
-    }).from(commercialAssembliesTable)
-      .where(and(eq(commercialAssembliesTable.videoId, videoId), eq(commercialAssembliesTable.status, "complete")))
-      .limit(1);
-    return {
-      assemblyId: row?.id ?? 0,
-      storedUrl: pristine,
-      downloadUrl: row?.id ? `/api/projects/${projectId}/assemblies/${row.id}/download` : pristine,
-      version: nextVersion,
-      steps: [],
-      recipe: {},
-      durationSec: Number(row?.durationSec ?? 0),
-      mainDurationSec: Number(row?.durationSec ?? 0),
-      fileSizeBytes: row?.fileSizeBytes ?? 0,
-      width: null,
-      height: null,
-      style: null,
-      headline: null,
-      cta: null,
-      website: null,
-      hasLogo: false,
-      reused: true,
-      processing: "ffmpeg-only",
-      exportHash: hash,
-    };
-  }
+/**
+ * Compose (or reuse) the export for ONE combination of enhancements.
+ *
+ * Never mutates another combination's asset: a matching `exportHash` is reused
+ * as-is, anything else becomes a brand new assembly row with its own storage
+ * object, preview URL and download URL. Nothing already rendered is deleted or
+ * rewritten, so a failed attempt cannot damage a previously finished output.
+ */
+async function composeVariantExport(
+  video: VideoRow,
+  variantRecipe: EnhancementRecipe,
+  state: EnhancementState,
+  compose: boolean,
+): Promise<ComposedExport> {
+  const videoId = video.id;
+  const projectId = video.projectId;
+  const variantKey = variantKeyFor(variantRecipe);
+  const hash = recipeHash(variantRecipe);
 
-  // Reuse the existing export when the recipe resolves to the same composition.
+  if (!variantKey) return originalExport(video, projectId, state.version, variantRecipe, hash);
+
+  // 1. Reuse an existing, complete export of exactly this combination + config.
   const existing = await findExistingExport(videoId, hash);
   if (existing) {
-    await db.update(videosTable).set({
-      postEnhancements: { version: nextVersion, recipe, exportHash: hash, exportAssemblyId: existing.id },
-      postEnhancementsVersion: nextVersion,
-    }).where(eq(videosTable.id, videoId));
     const [row] = await db.select().from(commercialAssembliesTable).where(eq(commercialAssembliesTable.id, existing.id));
-    return exportFromRow(projectId, videoId, nextVersion, stepsOfRow(row), recipe, hash, row!, true);
+    if (row) {
+      const merged = await rememberVariant(videoId, state, variantKey, row.id, hash, stepsOfRow(row));
+      return exportFromRow(projectId, videoId, merged.version, stepsOfRow(row), variantRecipe, hash, row, true);
+    }
   }
 
-  // Record intent first, then compose, then claim the export.
-  const nextState: EnhancementState = { version: nextVersion, recipe, exportHash: null, exportAssemblyId: null };
-  await db.update(videosTable).set({
-    postEnhancements: { version: nextVersion, recipe, exportHash: null, exportAssemblyId: null },
-    postEnhancementsVersion: nextVersion,
-  }).where(eq(videosTable.id, videoId));
+  if (!compose) throw new Error("This combination has not been rendered yet");
 
-  const composed = await composeRecipe(video, recipe);
-  const options = assemblyOptionsFor(nextState, hash, composed.steps, {});
+  // 2. One FFmpeg run per (video, combination, config) even under concurrency.
+  const flightKey = `${videoId}:${hash}`;
+  const pending = inFlight.get(flightKey);
+  if (pending) return pending;
 
-  // One live pipeline export per video: update it in place rather than piling
-  // up rows (and so the studio player and download always point at the latest).
-  const [previous] = await db.select({ id: commercialAssembliesTable.id, options: commercialAssembliesTable.options })
-    .from(commercialAssembliesTable)
-    .where(and(eq(commercialAssembliesTable.videoId, videoId), eq(commercialAssembliesTable.status, "complete")));
-  const pipelineRowId = await findPipelineRowId(videoId);
-
-  let assemblyId: number;
-  if (pipelineRowId) {
-    await db.update(commercialAssembliesTable).set({
-      videoUrl: composed.storedUrl,
-      durationSec: composed.durationSec ? composed.durationSec.toFixed(2) : null,
-      fileSizeBytes: composed.fileSizeBytes,
-      options,
-      completedAt: new Date(),
-    }).where(eq(commercialAssembliesTable.id, pipelineRowId));
-    assemblyId = pipelineRowId;
-  } else {
+  const run = (async (): Promise<ComposedExport> => {
+    const composed = await composeRecipe(video, variantRecipe);
+    const options = assemblyOptionsFor(state, hash, variantKey, composed.steps, variantRecipe, {});
     const format = video.aspectRatio === "9:16" ? "vertical" : video.aspectRatio === "1:1" ? "square" : "landscape";
+    // Always INSERT: this combination owns its own row and its own file. The
+    // previous row for the same combination (older settings) is left intact so
+    // a finished asset is never overwritten by a later render.
     const [inserted] = await db.insert(commercialAssembliesTable).values({
       videoId,
       outputFormat: format,
@@ -549,49 +610,138 @@ export async function applyEnhancementPatch(
       options,
       completedAt: new Date(),
     }).returning({ id: commercialAssembliesTable.id });
-    assemblyId = inserted!.id;
+    const assemblyId = inserted!.id;
+    await rememberVariant(videoId, state, variantKey, assemblyId, hash, composed.steps);
+    return {
+      assemblyId,
+      storedUrl: composed.storedUrl,
+      downloadUrl: `/api/projects/${projectId}/assemblies/${assemblyId}/download`,
+      version: state.version,
+      steps: composed.steps,
+      recipe: variantRecipe,
+      durationSec: composed.durationSec,
+      mainDurationSec: composed.mainDurationSec,
+      fileSizeBytes: composed.fileSizeBytes,
+      width: composed.width,
+      height: composed.height,
+      style: composed.style,
+      headline: composed.headline,
+      cta: composed.cta,
+      website: composed.website,
+      hasLogo: composed.hasLogo,
+      reused: false,
+      processing: "ffmpeg-only",
+      exportHash: hash,
+    };
+  })();
+
+  inFlight.set(flightKey, run);
+  try {
+    return await run;
+  } finally {
+    inFlight.delete(flightKey);
   }
-
-  await db.update(videosTable).set({
-    postEnhancements: { version: nextVersion, recipe, exportHash: hash, exportAssemblyId: assemblyId },
-    postEnhancementsVersion: nextVersion,
-  }).where(eq(videosTable.id, videoId));
-
-  return {
-    assemblyId,
-    storedUrl: composed.storedUrl,
-    downloadUrl: `/api/projects/${projectId}/assemblies/${assemblyId}/download`,
-    version: nextVersion,
-    steps: composed.steps,
-    recipe,
-    durationSec: composed.durationSec,
-    mainDurationSec: composed.mainDurationSec,
-    fileSizeBytes: composed.fileSizeBytes,
-    width: composed.width,
-    height: composed.height,
-    style: composed.style,
-    headline: composed.headline,
-    cta: composed.cta,
-    website: composed.website,
-    hasLogo: composed.hasLogo,
-    reused: false,
-    processing: "ffmpeg-only",
-    exportHash: hash,
-  };
 }
+
+/** Record which assembly currently represents `variantKey` (re-reads state so
+ *  concurrent variants never clobber each other's cache entries). */
+async function rememberVariant(
+  videoId: number,
+  fallback: EnhancementState,
+  variantKey: string,
+  assemblyId: number,
+  hash: string,
+  steps: PipelineStepName[],
+): Promise<EnhancementState> {
+  const [fresh] = await db.select({
+    postEnhancements: videosTable.postEnhancements,
+    postEnhancementsVersion: videosTable.postEnhancementsVersion,
+  }).from(videosTable).where(eq(videosTable.id, videoId));
+  const current = fresh ? readState(fresh) : fallback;
+  if (current.exports[variantKey]?.assemblyId === assemblyId && current.exports[variantKey]?.exportHash === hash) {
+    return current;
+  }
+  const next: EnhancementState = {
+    ...current,
+    exports: { ...current.exports, [variantKey]: { assemblyId, exportHash: hash, steps } },
+    exportHash: hash,
+    exportAssemblyId: assemblyId,
+  };
+  await writeVideoState(videoId, next);
+  return next;
+}
+
+/**
+ * Save the user's enhancement configuration and render ONLY the combination
+ * that was asked for. Applying the logo renders the logo-only asset; it never
+ * rewrites the captions or end-card asset, and it never touches the original.
+ */
+export async function applyEnhancementPatch(
+  projectId: number,
+  videoId: number,
+  patch: PipelinePatch,
+  opts: { include?: PipelineStepName[] } = {},
+): Promise<ComposedExport> {
+  const video = await loadVideo(projectId, videoId);
+  const state = readState(video);
+  const recipe = mergeRecipe(state.recipe, patch);
+  const nextVersion = state.version + 1;
+
+  // Which combination to render: explicit, else exactly the stages patched,
+  // else (nothing stage-specific requested) the full saved recipe.
+  const patchedStages = PIPELINE_ORDER.filter(
+    (s) => (patch as Record<string, unknown>)[s] !== undefined && Boolean(recipe[s]),
+  );
+  const include = opts.include ?? (patchedStages.length
+    ? patchedStages
+    : PIPELINE_ORDER.filter((s) => Boolean(recipe[s])));
+  const variantRecipe = subsetRecipe(recipe, include);
+
+  // Persist the customer's configuration first: a crash mid-encode must leave
+  // their intent recorded, and a failed compose must never lose their settings.
+  const nextState: EnhancementState = {
+    version: nextVersion,
+    recipe,
+    exportHash: state.exportHash,
+    exportAssemblyId: state.exportAssemblyId,
+    exports: state.exports,
+  };
+  await writeVideoState(videoId, nextState);
+
+  try {
+    return await composeVariantExport(video, variantRecipe, nextState, true);
+  } catch (error) {
+    // The configuration stays saved; the previously rendered assets are intact.
+    throw error;
+  }
+}
+
+/** Render (or reuse) an arbitrary combination of the saved configuration -
+ *  the Finalize & Export section's eight combinations. */
+export async function composeCombination(
+  projectId: number,
+  videoId: number,
+  include: PipelineStepName[],
+): Promise<ComposedExport> {
+  const video = await loadVideo(projectId, videoId);
+  const state = readState(video);
+  const wanted = normalizeInclude(include);
+  if (wanted.length === 0) throw new Error("Choose at least one enhancement to include");
+  const variantRecipe = subsetRecipe(state.recipe, wanted);
+  const missing = wanted.filter((s) => !variantRecipe[s]);
+  if (missing.length > 0) {
+    const label: Record<string, string> = { logo: "logo", captions: "captions", endCard: "branded end card" };
+    throw new PlacementRequiredError(
+      `Apply your ${missing.map((m) => label[m] ?? m).join(" and ")} first, then export this combination.`,
+    );
+  }
+  return composeVariantExport(video, variantRecipe, state, true);
+}
+
 
 function stepsOfRow(row: Record<string, unknown> | null | undefined): PipelineStepName[] {
   const opts = (row?.options ?? {}) as { pipeline?: { steps?: PipelineStepName[] } };
   return Array.isArray(opts.pipeline?.steps) ? opts.pipeline!.steps! : [];
-}
-
-async function findPipelineRowId(videoId: number): Promise<number | null> {
-  const rows = await db.select({
-    id: commercialAssembliesTable.id,
-    options: commercialAssembliesTable.options,
-  }).from(commercialAssembliesTable).where(eq(commercialAssembliesTable.videoId, videoId));
-  const match = rows.find((r) => Boolean(((r.options ?? {}) as { pipeline?: unknown }).pipeline));
-  return match?.id ?? null;
 }
 
 async function findExistingExport(videoId: number, hash: string): Promise<{ id: number } | null> {
@@ -622,7 +772,7 @@ function exportFromRow(
   return {
     assemblyId: row.id,
     storedUrl: row.videoUrl ?? "",
-    downloadUrl: `/api/projects/${projectId}/assemblies/${row.id}/download`,
+    downloadUrl: `/api/projects/${projectId}/videos/${videoId}/assemblies/${row.id}/download`,
     version,
     steps,
     recipe,
@@ -655,6 +805,69 @@ export async function getEnhancementState(projectId: number, videoId: number): P
   if (!hasSteps) return { state, exportAssemblyId: null, upToDate: true };
   const upToDate = state.exportHash === hash && state.exportAssemblyId != null;
   return { state, exportAssemblyId: state.exportAssemblyId, upToDate };
+}
+
+
+export interface EnhancementVariant {
+  /** e.g. "logo", "captions", "captions+logo+endCard" */
+  variantKey: string;
+  steps: PipelineStepName[];
+  assemblyId: number;
+  storedUrl: string;
+  durationSec: number;
+  fileSizeBytes: number;
+  /** True when this asset was composed from the CURRENT saved configuration. */
+  upToDate: boolean;
+  completedAt: string | null;
+}
+
+/**
+ * Every enhancement combination that has a finished asset for this video.
+ * Used by the studio so each stage reviewer (and each of the eight export
+ * combinations) always points at ITS OWN file instead of one shared export.
+ */
+export async function getEnhancementVariants(projectId: number, videoId: number): Promise<{
+  version: number;
+  recipe: EnhancementRecipe;
+  variants: EnhancementVariant[];
+}> {
+  const video = await loadVideo(projectId, videoId);
+  const state = readState(video);
+  const rows = await db.select({
+    id: commercialAssembliesTable.id,
+    status: commercialAssembliesTable.status,
+    videoUrl: commercialAssembliesTable.videoUrl,
+    durationSec: commercialAssembliesTable.durationSec,
+    fileSizeBytes: commercialAssembliesTable.fileSizeBytes,
+    completedAt: commercialAssembliesTable.completedAt,
+    options: commercialAssembliesTable.options,
+  }).from(commercialAssembliesTable)
+    .where(and(eq(commercialAssembliesTable.videoId, videoId), eq(commercialAssembliesTable.status, "complete")))
+    .orderBy(desc(commercialAssembliesTable.id));
+
+  const seen = new Set<string>();
+  const variants: EnhancementVariant[] = [];
+  for (const row of rows) {
+    const pipe = ((row.options ?? {}) as { pipeline?: { steps?: PipelineStepName[]; variantKey?: string; exportHash?: string } }).pipeline;
+    if (!pipe || !Array.isArray(pipe.steps) || pipe.steps.length === 0) continue;
+    const steps = normalizeInclude(pipe.steps);
+    const variantKey = pipe.variantKey ?? steps.join("+");
+    if (seen.has(variantKey)) continue;
+    seen.add(variantKey);
+    const subset = subsetRecipe(state.recipe, steps);
+    const upToDate = Boolean(pipe.exportHash) && recipeHash(subset) === pipe.exportHash;
+    variants.push({
+      variantKey,
+      steps,
+      assemblyId: row.id,
+      storedUrl: row.videoUrl ?? "",
+      durationSec: Number(row.durationSec ?? 0),
+      fileSizeBytes: row.fileSizeBytes ?? 0,
+      upToDate,
+      completedAt: row.completedAt ? new Date(row.completedAt).toISOString() : null,
+    });
+  }
+  return { version: state.version, recipe: state.recipe, variants };
 }
 
 export function aspectForVideo(video: { aspectRatio?: string | null; width?: number | null; height?: number | null }): string {

@@ -66,7 +66,7 @@ import {
 } from "../lib/endCardVideo.js";
 import { projectsTable } from "@workspace/db";
 import { resolveProjectLogoUrl } from "../lib/reportLogo.js";
-import { applyEnhancementPatch, getEnhancementState, PlacementRequiredError, type PipelinePatch } from "../lib/postPipeline.js";
+import { applyEnhancementPatch, composeCombination, getEnhancementState, getEnhancementVariants, normalizeInclude, PlacementRequiredError, type PipelinePatch, type PipelineStepName } from "../lib/postPipeline.js";
 import {
   refreshAssemblyUrl,
   signGrokObjectRef,
@@ -1174,11 +1174,19 @@ router.get("/projects/:id/videos/:videoId/assemblies", async (req, res) => {
     return;
   }
 
-  const assemblies = await db
+  const allAssemblies = await db
     .select()
     .from(commercialAssembliesTable)
     .where(eq(commercialAssembliesTable.videoId, videoId))
     .orderBy(commercialAssembliesTable.createdAt);
+
+  // Post-production variants (logo / captions / end card exports) are NOT render
+  // assemblies: mixing them in made a finished enhancement look like a finished
+  // render and skewed the progress display. They have their own endpoint.
+  const assemblies = allAssemblies.filter((a) => {
+    const pipe = ((a.options ?? {}) as { pipeline?: unknown }).pipeline;
+    return !pipe;
+  });
 
   // Compute overall status based on the LATEST assembly per format.
   // Earlier failed/cancelled rows from prior attempts are superseded and must
@@ -1427,22 +1435,39 @@ router.get("/projects/:id/videos/:videoId/enhancements", async (req, res) => {
   }
   try {
     const { state, exportAssemblyId, upToDate } = await getEnhancementState(projectId, videoId);
-    let exportInfo: Record<string, unknown> | null = null;
-    if (exportAssemblyId) {
-      const [row] = await db.select().from(commercialAssembliesTable)
-        .where(and(eq(commercialAssembliesTable.id, exportAssemblyId), eq(commercialAssembliesTable.videoId, videoId)));
-      if (row?.videoUrl) {
-        exportInfo = {
-          assemblyId: row.id,
-          url: await resolveCompletedVideoUrl(projectId, videoId, row.videoUrl),
-          downloadUrl: `/api/projects/${projectId}/assemblies/${row.id}/download`,
-          durationSec: Number(row.durationSec ?? 0),
-          fileSizeBytes: row.fileSizeBytes ?? 0,
-          steps: (((row.options ?? {}) as { pipeline?: { steps?: string[] } }).pipeline?.steps) ?? [],
-        };
+    const { version, recipe, variants } = await getEnhancementVariants(projectId, videoId);
+    // One entry per enhancement COMBINATION ("logo", "captions", "endCard",
+    // "captions+logo", ...). Each carries its own preview + download URL, so no
+    // reviewer or download can ever be pointed at another combination's file.
+    const resolved: Record<string, unknown> = {};
+    for (const variant of variants) {
+      let url = variant.storedUrl;
+      if (variant.storedUrl) {
+        try { url = await resolveCompletedVideoUrl(projectId, videoId, variant.storedUrl); }
+        catch { /* the download route re-signs on demand */ }
       }
+      resolved[variant.variantKey] = {
+        variantKey: variant.variantKey,
+        steps: variant.steps,
+        assemblyId: variant.assemblyId,
+        url,
+        downloadUrl: `/api/projects/${projectId}/videos/${videoId}/assemblies/${variant.assemblyId}/download`,
+        durationSec: variant.durationSec,
+        fileSizeBytes: variant.fileSizeBytes,
+        upToDate: variant.upToDate,
+        completedAt: variant.completedAt,
+      };
     }
-    res.json({ version: state.version, recipe: state.recipe, upToDate, export: exportInfo });
+    // Legacy single-export envelope (older callers): the newest export, if any.
+    const legacy = variants.find((v) => v.assemblyId === exportAssemblyId) ?? variants[0] ?? null;
+    const exportInfo = legacy && resolved[legacy.variantKey] ? resolved[legacy.variantKey] : null;
+    res.json({
+      version: version || state.version,
+      recipe,
+      upToDate,
+      variants: resolved,
+      export: exportInfo,
+    });
   } catch (error) {
     logger.error({ projectId, videoId, error: error instanceof Error ? error.message : String(error) }, "[assemble] Read enhancement recipe failed");
     res.status(500).json({ error: "Could not read the enhancement settings" });
@@ -1472,13 +1497,18 @@ router.post("/projects/:id/videos/:videoId/enhancements", async (req, res) => {
     return;
   }
   try {
-    const result = await applyEnhancementPatch(projectId, videoId, patch);
+    // A stage apply renders ONLY the combination that stage represents: the
+    // logo step produces the logo-only asset, the captions step the
+    // captions-only asset. It never rewrites another stage's finished file.
+    const include = Array.isArray(body.include) ? normalizeInclude(body.include) : undefined;
+    const result = await applyEnhancementPatch(projectId, videoId, patch, include && include.length ? { include } : {});
     let url = result.storedUrl;
     try { url = await resolveCompletedVideoUrl(projectId, videoId, result.storedUrl); }
     catch { /* the download route still resolves it */ }
     res.json({
       ...result,
       url,
+      variantKey: (result.steps ?? []).join("+"),
       processing: "ffmpeg-only" as const,
     });
   } catch (error) {
@@ -1488,6 +1518,45 @@ router.post("/projects/:id/videos/:videoId/enhancements", async (req, res) => {
       : /no finished render|Video not found/i.test(message) ? 409
       : /transcript|PNG logo|not attached/i.test(message) ? 422 : 502;
     res.status(status).json({ error: "Could not apply the enhancement", message });
+  }
+});
+
+// ── POST /projects/:id/videos/:videoId/enhancements/export ───────────────────
+// Finalize & Export: renders (or reuses) ONE requested combination of the
+// saved enhancement configuration. FFmpeg only; idempotent per combination +
+// configuration hash; never overwrites an existing asset of another combination.
+router.post("/projects/:id/videos/:videoId/enhancements/export", async (req, res) => {
+  const userId = requireUserId(req, res);
+  if (!userId) return;
+  const projectId = Number(req.params.id);
+  const videoId = Number(req.params.videoId);
+  if (!Number.isSafeInteger(projectId) || !Number.isSafeInteger(videoId)) {
+    res.status(400).json({ error: "Invalid project or video ID" });
+    return;
+  }
+  const body = (req.body ?? {}) as { include?: unknown };
+  const include = normalizeInclude(body.include) as PipelineStepName[];
+  if (include.length === 0) {
+    res.status(400).json({ error: "Choose at least one enhancement to export" });
+    return;
+  }
+  try {
+    const result = await composeCombination(projectId, videoId, include);
+    let url = result.storedUrl;
+    try { url = await resolveCompletedVideoUrl(projectId, videoId, result.storedUrl); }
+    catch { /* the download route still resolves it */ }
+    res.json({
+      ...result,
+      url,
+      variantKey: include.join("+"),
+      processing: "ffmpeg-only" as const,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.error({ projectId, videoId, include, error: message }, "[assemble] Export combination failed");
+    const status = error instanceof PlacementRequiredError ? 422
+      : /no finished render|Video not found/i.test(message) ? 409 : 502;
+    res.status(status).json({ error: "Could not export this combination", message });
   }
 });
 

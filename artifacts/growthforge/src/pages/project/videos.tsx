@@ -91,6 +91,20 @@ type PipelineExportInfo = {
   steps: string[];
   version: number;
 };
+/** One enhancement COMBINATION rendered by the pipeline: "logo", "captions",
+ *  "endCard", "captions+logo", "captions+logo+endCard", ... Each is a separate
+ *  immutable asset with its own assembly id, preview URL and download URL. */
+type VariantInfo = {
+  variantKey: string;
+  steps: string[];
+  assemblyId: number;
+  url: string;
+  downloadUrl: string;
+  durationSec: number;
+  fileSizeBytes: number;
+  upToDate: boolean;
+  completedAt: string | null;
+};
 type PipelinePatch = {
   logo?: { assetId: number; x: number; y: number; scale: number } | null;
   captions?: { preset?: string; x?: number; y?: number; scale?: number } | null;
@@ -482,7 +496,7 @@ function RenderPanel({
   const [endCardStyle, setEndCardStyle] = useState("auto");
   const [endCardApplyBusy, setEndCardApplyBusy] = useState(false);
   const [endCardApplyError, setEndCardApplyError] = useState<string | null>(null);
-  const [endCardExport, setEndCardExport] = useState<EndCardExport | null>(null);
+  const [stageNotice, setStageNotice] = useState<string | null>(null);
   // End-card logo size: independent of the watermark size, live-previewed.
   const [endCardLogoScale, setEndCardLogoScale] = useState(1);
   const [renderAvailable, setRenderAvailable] = useState(false);
@@ -517,8 +531,6 @@ function RenderPanel({
     window.addEventListener("pointerup", stop);
     window.addEventListener("pointercancel", stop);
   };
-  const [logoExportUrl, setLogoExportUrl] = useState<string | null>(null);
-  const [logoExportAssemblyId, setLogoExportAssemblyId] = useState<number | null>(null);
   const [logoBusy, setLogoBusy] = useState(false);
   const [logoError, setLogoError] = useState<string | null>(null);
   const [logoUploadBusy, setLogoUploadBusy] = useState(false);
@@ -531,51 +543,26 @@ function RenderPanel({
   // Launch flag: hide the "Refine a part" segment-editor for now. Flip to true
   // to bring it back - the handler/state below are intentionally kept intact.
   const SHOW_REFINE_SECTION = false;
-  // Latest post-render assembly id, so caption + logo can be chained onto the
-  // same completed render (logo then captions, or captions then logo) without
-  // ever re-rendering media or calling a model.
-  const [postRenderAssemblyId, setPostRenderAssemblyId] = useState<number | null>(null);
   // ── Unified post-processing pipeline ───────────────────────────────────────
-  // The recipe (logo + captions + end card) lives on the video, so every
-  // enhancement accumulates in any order and the export we preview IS the file
-  // that downloads. Nothing here ever calls a model or spends quota.
-  const [pipelineExport, setPipelineExport] = useState<PipelineExportInfo | null>(null);
+  // Every enhancement COMBINATION ("logo", "captions", "endCard",
+  // "captions+logo", "captions+logo+endCard", ...) is its own immutable asset
+  // with its own assembly id, storage object, preview URL and download URL.
+  // Applying one stage therefore never overwrites another stage's finished
+  // file, and the original AI render is never touched at all.
+  const [variants, setVariants] = useState<Record<string, VariantInfo>>({});
   const [pipelineError, setPipelineError] = useState<string | null>(null);
   const captionParamsRef = useRef<{ preset?: string; x?: number; y?: number; scale?: number }>({});
-
-  // ── Unified post-render download state ─────────────────────────────────────
-  // Which overlays are actually burned into the LATEST post-render assembly.
-  // The ref is the authoritative, synchronously-updated store (so a chained
-  // apply started in the same tick never reads a stale value); the state mirror
-  // exists purely to render the button's "includes..." label.
-  type Overlays = { logo: boolean; captions: boolean };
-  const bakedOverlaysRef = useRef<Overlays>({ logo: false, captions: false });
-  const [bakedOverlays, setBakedOverlays] = useState<Overlays>({ logo: false, captions: false });
-  // Assemblies are immutable files: remember what each one contains so an
-  // already-produced artifact can be reused instead of burning a new one.
-  const artifactOverlaysRef = useRef<Record<number, Overlays>>({});
   const [captionsActive, setCaptionsActive] = useState(false);
   const [compositeBusy, setCompositeBusy] = useState(false);
   const [compositeError, setCompositeError] = useState<string | null>(null);
   const captionEditorRef = useRef<CaptionEditorHandle | null>(null);
 
-  const recordOverlays = (assemblyId: number, overlays: Overlays) => {
-    artifactOverlaysRef.current[assemblyId] = overlays;
-    bakedOverlaysRef.current = overlays;
-    setBakedOverlays(overlays);
-  };
-
-  /** What a freshly burned assembly contains, derived from the base it chained
-   * onto rather than from a global "latest" snapshot. A burn onto null starts
-   * from the untouched render, so it inherits nothing - that distinction is what
-   * keeps a captions-only rebuild from being mislabelled as logo-bearing (which
-   * would later hand back a file missing the logo). */
-  const overlaysForChainedBurn = (base: number | null, add: "logo" | "captions"): Overlays => {
-    const inherited = base == null
-      ? { logo: false, captions: false }
-      : (artifactOverlaysRef.current[base] ?? { logo: false, captions: false });
-    return { ...inherited, [add]: true };
-  };
+  // Finalize & Export: the three independently selectable enhancements, and the
+  // result of exporting the chosen combination.
+  const [exportPick, setExportPick] = useState({ logo: false, captions: false, endCard: false });
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const handleCaptionStateChange = useCallback((state: {
     captionsEnabled: boolean;
@@ -594,16 +581,17 @@ function RenderPanel({
     };
   }, []);
 
-  /** Apply a change to the server-side enhancement recipe and adopt the export
-   *  it produced. Every post-render action goes through here: adding one
-   *  enhancement never discards the others, in any order. FFmpeg only. */
-  const applyPipelinePatch = useCallback(async (patch: PipelinePatch): Promise<PipelineExportInfo> => {
+  /** Apply a change to the server-side enhancement recipe and render ONLY the
+   *  combination that change represents. The returned asset is stored under its
+   *  own combination key ("logo", "captions", "endCard", ...), so this can never
+   *  replace another stage's finished output. FFmpeg only. */
+  const applyPipelinePatch = useCallback(async (patch: PipelinePatch, include?: string[]): Promise<PipelineExportInfo> => {
     setPipelineError(null);
     const response = await fetch(`/api/projects/${projectId}/videos/${video.id}/enhancements`, {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
+      body: JSON.stringify(include && include.length ? { ...patch, include } : patch),
     });
     const payload = await response.json().catch(() => null);
     if (!response.ok || !payload?.assemblyId || !payload?.url) {
@@ -620,16 +608,21 @@ function RenderPanel({
       steps,
       version: Number(payload.version ?? 0),
     };
-    setPipelineExport(info);
-    // The player, the caption editor and the download button all follow this
-    // one export, so the preview is always the file that downloads.
-    setLogoExportUrl(info.url);
-    setLogoExportAssemblyId(info.assemblyId);
-    setPostRenderAssemblyId(info.assemblyId);
-    recordOverlays(info.assemblyId, {
-      logo: steps.includes("logo"),
-      captions: steps.includes("captions"),
-    });
+    const key = String(payload.variantKey ?? steps.join("+"));
+    if (key) {
+      const variant: VariantInfo = {
+        variantKey: key,
+        steps,
+        assemblyId: info.assemblyId,
+        url: info.url,
+        downloadUrl: info.downloadUrl ?? `/api/projects/${projectId}/videos/${video.id}/assemblies/${info.assemblyId}/download`,
+        durationSec: Number(payload.durationSec ?? 0),
+        fileSizeBytes: Number(payload.fileSizeBytes ?? 0),
+        upToDate: true,
+        completedAt: null,
+      };
+      setVariants(prev => ({ ...prev, [key]: variant }));
+    }
     return info;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, video.id]);
@@ -668,7 +661,7 @@ function RenderPanel({
     let active = true;
     fetch(`/api/projects/${projectId}/videos/${video.id}/enhancements`, { credentials: "include" })
       .then(r => r.ok ? r.json() : null)
-      .then((data: { recipe?: Record<string, any>; export?: { assemblyId: number; url: string; downloadUrl?: string; durationSec?: number; steps?: string[] } | null; version?: number } | null) => {
+      .then((data: { recipe?: Record<string, any>; variants?: Record<string, any>; version?: number } | null) => {
         if (!active || !data) return;
         const recipe = data.recipe ?? {};
         if (recipe.logo?.assetId) {
@@ -686,24 +679,26 @@ function RenderPanel({
         } else if (Object.keys(recipe).length > 0) {
           setEndCardEnabled(false);
         }
-        if (data.export?.assemblyId && data.export.url) {
-          const info = {
-            assemblyId: data.export.assemblyId,
-            url: data.export.url,
-            downloadUrl: data.export.downloadUrl,
-            durationSec: Number(data.export.durationSec ?? 0),
-            steps: Array.isArray(data.export.steps) ? data.export.steps : [],
-            version: Number(data.version ?? 0),
-          };
-          setPipelineExport(info);
-          // Restored export only counts as "logo burned in" when the customer
-          // actually applied a logo - a captions-only or end-card-only export
-          // must not claim the logo stage is done.
-          if (info.steps.includes("logo")) {
-            setLogoExportUrl(info.url);
-            setLogoExportAssemblyId(info.assemblyId);
+        // Restore every finished combination so each reviewer shows ITS OWN
+        // file again after a refresh - never one shared export.
+        if (data.variants && typeof data.variants === "object") {
+          const map: Record<string, VariantInfo> = {};
+          for (const [key, raw] of Object.entries(data.variants as Record<string, any>)) {
+            if (!raw?.assemblyId || !raw?.url) continue;
+            map[key] = {
+              variantKey: key,
+              steps: Array.isArray(raw.steps) ? raw.steps : key.split("+"),
+              assemblyId: Number(raw.assemblyId),
+              url: String(raw.url),
+              downloadUrl: raw.downloadUrl
+                ?? `/api/projects/${projectId}/videos/${video.id}/assemblies/${raw.assemblyId}/download`,
+              durationSec: Number(raw.durationSec ?? 0),
+              fileSizeBytes: Number(raw.fileSizeBytes ?? 0),
+              upToDate: Boolean(raw.upToDate),
+              completedAt: raw.completedAt ?? null,
+            };
           }
-          setPostRenderAssemblyId(info.assemblyId);
+          setVariants(map);
         }
       })
       .catch(() => { /* panel still works without the stored recipe */ });
@@ -745,10 +740,16 @@ function RenderPanel({
 
   const currentStatus = polledStatus ?? video.renderStatus ?? "idle";
   const currentVideoUrl = renderStatus?.videoUrl ?? video.videoUrl;
-  // Whatever the pipeline last produced is what the player shows, so the
-  // preview and the download are always the same file.
-  const previewVideoUrl: string | undefined =
-    pipelineExport?.url ?? logoExportUrl ?? currentVideoUrl ?? undefined;
+  /** The untouched original AI render. Every reviewer falls back to it, and it
+   *  is what "Download Original Video" hands back. */
+  const originalVideoUrl: string | undefined = currentVideoUrl ?? undefined;
+  const previewVideoUrl: string | undefined = originalVideoUrl;
+  // Each stage reviewer reads ITS OWN asset out of the variant map.
+  const logoVariant = variants["logo"] ?? null;
+  const captionsVariant = variants["captions"] ?? null;
+  const endCardVariant = variants["endCard"] ?? null;
+  const logoExportUrl = logoVariant?.url ?? null;
+  const logoExportAssemblyId = logoVariant?.assemblyId ?? null;
   const outputAspectRatio = (video as VideoModel & { aspectRatio?: string }).aspectRatio;
 
   // Upload a transparent PNG straight from this panel - no trip to Project → Assets.
@@ -767,7 +768,7 @@ function RenderPanel({
       const created = { id: payload.id as number, name: payload.name as string, url: `/api/projects/${projectId}/assets/${payload.id}/content`, mimeType: "image/png" };
       setLogoAssets(prev => [created, ...prev.filter(asset => asset.id !== created.id)]);
       setLogoAssetId(created.id);
-      setLogoExportUrl(null); setLogoExportAssemblyId(null);
+      setVariants(prev => { const next = { ...prev }; delete next.logo; return next; }); setStageNotice(null);
     } catch (error) {
       setLogoError(error instanceof Error ? error.message : "Logo upload failed.");
     } finally {
@@ -784,11 +785,12 @@ function RenderPanel({
     if (!currentVideoUrl || !logoAssetId || logoBusy) return null;
     setLogoBusy(true); setLogoError(null);
     try {
-      // The pipeline owns the logo step, so a previously applied caption set or
-      // end card is carried into the new export instead of being thrown away.
+      // Renders the LOGO-ONLY combination from the pristine render: the
+      // original, captioned and end-card assets are left exactly as they are.
       const info = await applyPipelinePatch({
         logo: { assetId: logoAssetId, ...logoPosition },
-      });
+      }, ["logo"]);
+      setStageNotice("Logo applied. Your original, captioned and end-card videos are unchanged.");
       return info.assemblyId;
     } catch (error) {
       setLogoError(error instanceof Error ? error.message : "Logo export failed. Please try again.");
@@ -796,41 +798,25 @@ function RenderPanel({
     } finally { setLogoBusy(false); }
   };
 
-  const overlaySuffix = (overlays: Overlays) =>
-    [overlays.logo && "logo", overlays.captions && "captions"].filter(Boolean).join("-and-");
-
-  const triggerAssemblyDownload = (assemblyId: number, overlays: Overlays) => {
-    const suffix = overlaySuffix(overlays);
+  /** Download a specific finished asset through the API (Content-Disposition:
+   *  attachment - mobile Chrome ignores the attribute on cross-origin URLs). */
+  const downloadVariant = (variant: VariantInfo | null, filename: string) => {
+    if (!variant) return;
     const anchor = document.createElement("a");
-    // Routed through the API so the response carries Content-Disposition:
-    // attachment - mobile Chrome ignores the download attribute on cross-origin
-    // object-storage URLs.
-    anchor.href = `/api/projects/${projectId}/videos/${video.id}/assemblies/${assemblyId}/download`;
-    anchor.download = `growthforge-video${suffix ? `-${suffix}` : ""}.mp4`;
+    anchor.href = variant.downloadUrl
+      || `/api/projects/${projectId}/videos/${video.id}/assemblies/${variant.assemblyId}/download`;
+    anchor.download = filename;
     anchor.click();
   };
 
-  /** Download the export the customer built. This button never APPLIES anything:
-   *  the logo, the captions and the end card are the customer's own steps and are
-   *  applied only when they press Apply on that step. Download simply hands back
-   *  the file the recipe already produced (or the clean render, if no step has
-   *  been applied yet), so what downloads is what they made. */
+  /** Download ORIGINAL VIDEO: always the untouched AI render, never a derived
+   *  enhancement and never the "latest" render. */
   const downloadComposite = async () => {
     if (!currentVideoUrl || compositeBusy) return;
     setCompositeBusy(true);
     setCompositeError(null);
     try {
-      const applied = pipelineExport?.assemblyId ?? 0;
-      if (!applied) {
-        await downloadFile(currentVideoUrl, "growthforge-video.mp4");
-        return;
-      }
-      const steps = pipelineExport?.steps ?? [];
-      const suffix = steps.length ? `-${steps.join("-and-")}` : "";
-      const anchor = document.createElement("a");
-      anchor.href = `/api/projects/${projectId}/videos/${video.id}/assemblies/${applied}/download`;
-      anchor.download = `growthforge-video${suffix}.mp4`;
-      anchor.click();
+      await downloadFile(currentVideoUrl, "growthforge-original-video.mp4");
     } catch (error) {
       setCompositeError(error instanceof Error ? error.message : "Download failed. Please try again.");
     } finally {
@@ -838,26 +824,64 @@ function RenderPanel({
     }
   };
 
-  // Human-readable description of exactly what the Download button will produce:
-  // only the steps the customer has actually applied, plus a nudge for anything
-  // they have staged but not applied yet.
-  const compositeSummary = (() => {
-    const applied = pipelineExport?.steps ?? [];
-    const label: Record<string, string> = { logo: "logo", captions: "captions", endCard: "end card" };
-    const staged: string[] = [];
-    if (logoAssetId != null && !applied.includes("logo")) staged.push("logo");
-    if (captionsActive && !applied.includes("captions")) staged.push("captions");
-    if (endCardEnabled && !applied.includes("endCard")) staged.push("end card");
-    const have = applied.map(step => label[step] ?? step);
-    const head = have.length
-      ? `Download includes ${have.join(" + ")}.`
-      : "Download gives the clean render - nothing has been applied.";
-    return staged.length
-      ? `${head} ${staged.join(" and ")} not applied yet - place it and press Apply.`
-      : head;
-  })();
+  const endCardPayload = () => ({
+    enabled: endCardEnabled,
+    ...(endCardHeadline.trim() ? { headline: endCardHeadline.trim() } : {}),
+    ...(endCardCta.trim() ? { cta: endCardCta.trim() } : {}),
+    ...(endCardWebsite.trim() ? { website: endCardWebsite.trim() } : {}),
+    style: endCardStyle,
+    durationSec: endCardDuration,
+    logoScale: endCardLogoScale,
+  });
 
-  // Pick the most descriptive step label based on elapsed time
+  // ── Finalize & Export ──────────────────────────────────────────────────────
+  // Renders (or reuses) ONE requested combination of the saved configuration.
+  // Nothing is rendered until the customer asks for it, and each combination
+  // keeps its own asset, so previous exports are never overwritten.
+  const exportKey = (["logo", "captions", "endCard"] as const).filter((s) => exportPick[s]).join("+");
+  const exportVariant = exportKey ? variants[exportKey] ?? null : null;
+
+  const exportCombination = async () => {
+    const include = (["logo", "captions", "endCard"] as const).filter((s) => exportPick[s]);
+    if (include.length === 0 || exportBusy) return;
+    setExportBusy(true);
+    setExportError(null);
+    setExportNotice(null);
+    try {
+      const response = await fetch(`/api/projects/${projectId}/videos/${video.id}/enhancements/export`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ include }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !payload?.assemblyId || !payload?.url) {
+        throw new Error(payload?.message ?? payload?.error ?? "Could not export this combination.");
+      }
+      const key = String(payload.variantKey ?? include.join("+"));
+      const variant: VariantInfo = {
+        variantKey: key,
+        steps: Array.isArray(payload.steps) ? payload.steps : include,
+        assemblyId: Number(payload.assemblyId),
+        url: String(payload.url),
+        downloadUrl: payload.downloadUrl
+          ?? `/api/projects/${projectId}/videos/${video.id}/assemblies/${payload.assemblyId}/download`,
+        durationSec: Number(payload.durationSec ?? 0),
+        fileSizeBytes: Number(payload.fileSizeBytes ?? 0),
+        upToDate: true,
+        completedAt: null,
+      };
+      setVariants(prev => ({ ...prev, [key]: variant }));
+      setExportNotice(payload.reused
+        ? "Reused your existing render for this combination - nothing was re-processed."
+        : "Export ready. Your other outputs are untouched.");
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "Could not export this combination.");
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
   const stepLabel = RENDER_STEPS.reduce(
     (acc, step) => (elapsedSec >= step.after ? step.label : acc),
     RENDER_STEPS[0].label,
@@ -909,16 +933,6 @@ function RenderPanel({
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [projectId, aspectRatio, endCardEnabled, endCardHeadline, endCardCta, endCardWebsite, endCardStyle, endCardLogoScale, video.id]);
 
-  const endCardPayload = () => ({
-    enabled: endCardEnabled,
-    ...(endCardHeadline.trim() ? { headline: endCardHeadline.trim() } : {}),
-    ...(endCardCta.trim() ? { cta: endCardCta.trim() } : {}),
-    ...(endCardWebsite.trim() ? { website: endCardWebsite.trim() } : {}),
-    style: endCardStyle,
-    durationSec: endCardDuration,
-    logoScale: endCardLogoScale,
-  });
-
   // Post-render "Apply Branded End Card". FFmpeg-only: no provider call, no
   // wallet reservation and no generation quota deduction. Always rebuilds from
   // the recorded card-free render, so re-applying never stacks a second outro.
@@ -927,16 +941,10 @@ function RenderPanel({
     setEndCardApplyBusy(true);
     setEndCardApplyError(null);
     try {
-      // One recipe, one export: the logo and captions already applied stay in
-      // the file, and re-applying replaces the outro instead of stacking it.
-      const info = await applyPipelinePatch({ endCard: endCardPayload() });
-      setEndCardExport({
-        assemblyId: info.assemblyId,
-        url: info.url,
-        downloadUrl: info.downloadUrl ?? `${info.url}`,
-        durationSec: info.durationSec ?? endCardDuration,
-        style: endCardStyle,
-      } as unknown as EndCardExport);
+      // Renders the END-CARD-ONLY combination from the pristine render: never
+      // stacks a second outro, and never touches the original, logo or captions.
+      await applyPipelinePatch({ endCard: endCardPayload() }, ["endCard"]);
+      setStageNotice("Branded end card applied. Your original, logo and captioned videos are unchanged.");
     } catch (error) {
       setEndCardApplyError(error instanceof Error ? error.message : "Could not apply the branded end card.");
     } finally {
@@ -1034,7 +1042,9 @@ function RenderPanel({
 
   return (
     <div className="mt-4 pt-4 border-t border-border space-y-4">
-      {/* Completed render */}
+      {/* Completed render - the ORIGINAL AI render. It is never modified by
+          post-production: logo, captions and end card each produce their own
+          separate asset with its own reviewer and download button. */}
       {currentStatus === "complete" && currentVideoUrl && (
         <div className="rounded-xl overflow-hidden border border-[#00E676]/30 bg-[#00E676]/5">
           <video controls className="w-full max-h-48 bg-black" src={previewVideoUrl} />
@@ -1046,7 +1056,7 @@ function RenderPanel({
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#00E676]/15 border border-[#00E676]/30 hover:bg-[#00E676]/25 text-[#00E676] transition-colors disabled:cursor-not-allowed disabled:opacity-40"
             >
               {compositeBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
-              {compositeBusy ? "Preparing download..." : "Download video"}
+              {compositeBusy ? "Preparing download..." : "Download Original Video"}
             </button>
             <a
               href={currentVideoUrl}
@@ -1056,7 +1066,7 @@ function RenderPanel({
             >
               <ExternalLink className="w-3 h-3" /> Open
             </a>
-            <span role="status" className="text-[10px] text-white/45">{compositeSummary}</span>
+            <span role="status" className="text-[10px] text-white/45">Original AI render - unchanged by every enhancement below.</span>
           </div>
           {compositeError && (
             <p role="alert" className="px-3 pb-3 text-[10px] text-red-300">{compositeError}</p>
@@ -1107,7 +1117,7 @@ function RenderPanel({
           </div>
           <label className="block space-y-1">
             <span className="text-xs text-white/65">Project logo (transparent PNG)</span>
-            <select aria-label="Choose project logo" value={logoAssetId ?? ""} onChange={event => { setLogoAssetId(event.target.value ? Number(event.target.value) : null); setLogoExportUrl(null); setLogoExportAssemblyId(null); }} className="w-full rounded-lg border border-white/15 bg-[#07111d] p-2.5 text-sm text-white">
+            <select aria-label="Choose project logo" value={logoAssetId ?? ""} onChange={event => { setLogoAssetId(event.target.value ? Number(event.target.value) : null); setVariants(prev => { const next = { ...prev }; delete next.logo; return next; }); setStageNotice(null); }} className="w-full rounded-lg border border-white/15 bg-[#07111d] p-2.5 text-sm text-white">
               <option value="">Choose an attached logo...</option>
               {logoAssets.map(asset => <option key={asset.id} value={asset.id}>{asset.name}</option>)}
             </select>
@@ -1128,7 +1138,7 @@ function RenderPanel({
             {/* Once an export exists, play the ACTUAL logo-burned file. Showing
                 the original render behind a CSS overlay made the logo vanish the
                 moment the video played or went fullscreen. */}
-            <video key={previewVideoUrl ?? "base"} src={previewVideoUrl} controls playsInline className="absolute inset-0 h-full w-full object-contain" />
+            <video key={logoVariant?.url ?? "base"} src={logoVariant?.url ?? originalVideoUrl} controls playsInline className="absolute inset-0 h-full w-full object-contain" />
             {logoAssetId && !logoExportUrl && (
               <img
                 src={`/api/projects/${projectId}/assets/${logoAssetId}/content`}
@@ -1140,7 +1150,7 @@ function RenderPanel({
               />
             )}
             {logoAssetId && !logoExportUrl && <p className="absolute bottom-1 left-0 right-0 text-center text-[9px] text-white/35 pointer-events-none">Preview only - nothing is burned in yet. Place the logo where you want it, then press Apply.</p>}
-            {logoExportUrl && <p className="absolute bottom-1 left-0 right-0 text-center text-[9px] text-[#00E676]/70 pointer-events-none">Showing the exported file with the logo burned in.</p>}
+            {logoVariant && <p className="absolute bottom-1 left-0 right-0 text-center text-[9px] text-[#00E676]/70 pointer-events-none">Showing your logo video - the original render is untouched.</p>}
           </div>
           <label className="block space-y-1"><span className="flex justify-between text-[11px] text-white/55"><span>Horizontal position</span><span>{Math.round(logoPosition.x * 100)}%</span></span><input aria-label="Logo horizontal position" type="range" min="0" max="1" step="0.005" value={logoPosition.x} onChange={event => setLogoPosition(position => ({ ...position, x: Number(event.target.value) }))} className="w-full accent-[#00D4FF]" /></label>
           <label className="block space-y-1"><span className="flex justify-between text-[11px] text-white/55"><span>Vertical position</span><span>{Math.round(logoPosition.y * 100)}%</span></span><input aria-label="Logo vertical position" type="range" min="0" max="1" step="0.005" value={logoPosition.y} onChange={event => setLogoPosition(position => ({ ...position, y: Number(event.target.value) }))} className="w-full accent-[#00D4FF]" /></label>
@@ -1149,10 +1159,10 @@ function RenderPanel({
             <button type="button" disabled={!logoAssetId || logoBusy} onClick={() => void applyPostRenderLogo()} className="inline-flex items-center gap-2 rounded-lg bg-[#00D4FF] px-4 py-2 text-xs font-bold text-[#041018] disabled:cursor-not-allowed disabled:opacity-40">
               {logoBusy ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Applying logo...</> : <><LogoIcon className="h-3.5 w-3.5" /> Apply logo to render</>}
             </button>
-            {logoExportUrl && logoExportAssemblyId && <button type="button" onClick={() => { const anchor = document.createElement("a"); anchor.href = `/api/projects/${projectId}/videos/${video.id}/assemblies/${logoExportAssemblyId}/download`; anchor.download = "growthforge-video-with-logo.mp4"; anchor.click(); }} className="inline-flex items-center gap-1.5 rounded-lg border border-[#00E676]/30 bg-[#00E676]/10 px-3 py-2 text-xs font-semibold text-[#00E676]"><Download className="h-3.5 w-3.5" /> Download logo video</button>}
+            {logoVariant && <button type="button" onClick={() => downloadVariant(logoVariant, "growthforge-video-logo.mp4")} className="inline-flex items-center gap-1.5 rounded-lg border border-[#00E676]/30 bg-[#00E676]/10 px-3 py-2 text-xs font-semibold text-[#00E676]"><Download className="h-3.5 w-3.5" /> Download Logo Video</button>}
           </div>
           {logoError && <p role="alert" className="text-xs text-red-300">{logoError}</p>}
-          {logoExportUrl && <p role="status" className="text-[10px] text-[#00E676]/80">Logo export ready. Your original render remains unchanged.</p>}
+          {logoVariant && <p role="status" className="text-[10px] text-[#00E676]/80">Logo video ready. Your original render remains unchanged.</p>}
         </div>
       )}
 
@@ -1164,20 +1174,16 @@ function RenderPanel({
           ref={captionEditorRef}
           projectId={projectId}
           videoId={video.id}
-          videoUrl={previewVideoUrl ?? ""}
+          videoUrl={captionsVariant?.url ?? originalVideoUrl ?? ""}
           dialogueTranscript={(video as VideoModel & { dialogueTranscript?: Array<{ text?: string; startSec?: number; endSec?: number }> }).dialogueTranscript}
           script={video.script}
           voiceover={video.voiceover}
           title={video.title}
-          baseAssemblyId={postRenderAssemblyId}
-          onExported={({ assemblyId, baseAssemblyId: base }) => {
-            setPostRenderAssemblyId(assemblyId);
-            // Captions chain onto `base`, so whatever that base held survives and
-            // captions are added on top.
-            recordOverlays(assemblyId, overlaysForChainedBurn(base, "captions"));
-          }}
+          baseAssemblyId={null}
           onStateChange={handleCaptionStateChange}
           applyOverride={async (params) => {
+            // Renders the CAPTIONS-ONLY combination from the pristine render:
+            // the logo and end-card assets are left exactly as they are.
             const info = await applyPipelinePatch({
               captions: {
                 preset: params.captionPreset,
@@ -1185,11 +1191,30 @@ function RenderPanel({
                 y: params.captionY,
                 scale: params.captionScale,
               },
-            });
+            }, ["captions"]);
+            setStageNotice("Captions applied. Your original, logo and end-card videos are unchanged.");
             return { assemblyId: info.assemblyId, url: info.url };
           }}
         />
       )}
+
+      {/* Dedicated reviewer + download for the captioned export, so it stays
+          reachable after a refresh (the editor's own button only knows about
+          exports it produced in this browser session). */}
+      {currentStatus === "complete" && captionsVariant && (
+        <div className="rounded-xl border border-[#00D4FF]/25 bg-[#06121b] p-3 space-y-2">
+          <p className="text-xs font-semibold text-white/70">Captioned video - reviewer</p>
+          <video key={captionsVariant.url} controls playsInline src={captionsVariant.url} className="w-full max-h-48 rounded bg-black" />
+          <button
+            type="button"
+            onClick={() => downloadVariant(captionsVariant, "growthforge-video-captions.mp4")}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#00E676]/30 bg-[#00E676]/10 px-3 py-2 text-xs font-semibold text-[#00E676]"
+          >
+            <Download className="h-3.5 w-3.5" /> Download Captioned Video
+          </button>
+        </div>
+      )}
+      {stageNotice && <p role="status" className="text-[10px] text-[#00E676]/80">{stageNotice}</p>}
 
       {/* Error message */}
       {currentStatus === "failed" && (
@@ -1439,17 +1464,20 @@ function RenderPanel({
               <p className="text-[10px] text-white/30 leading-snug">
                 Works on the video you already generated - local processing only, no AI generation and no quota used.
               </p>
-              {endCardExport && (
-                <div className="rounded-lg border border-[#00E676]/30 bg-[#00E676]/5 p-2.5 space-y-1.5">
+              {endCardVariant && (
+                <div className="rounded-lg border border-[#00E676]/30 bg-[#00E676]/5 p-2.5 space-y-2">
                   <p className="text-[11px] font-semibold text-[#00E676]">
-                    Branded end card applied - {endCardExport.durationSec.toFixed(1)}s export ({endCardExport.style})
+                    Branded end card applied - your end-card video is ready
                   </p>
-                  <a
-                    href={endCardExport.downloadUrl}
+                  {/* Dedicated reviewer for the end-card export. */}
+                  <video key={endCardVariant.url} controls playsInline src={endCardVariant.url} className="w-full max-h-40 rounded bg-black" />
+                  <button
+                    type="button"
+                    onClick={() => downloadVariant(endCardVariant, "growthforge-video-branded-end-card.mp4")}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-[#00E676] text-[#040B14] hover:bg-[#00E676]/90 transition-colors"
                   >
-                    <Download className="w-3 h-3" /> Download Branded Video
-                  </a>
+                    <Download className="w-3 h-3" /> Download Branded End Card Video
+                  </button>
                 </div>
               )}
               {endCardApplyError && (
@@ -1480,6 +1508,104 @@ function RenderPanel({
             </p>
           )}
         </>
+      )}
+
+      {/* ── Finalize & Export Video ──────────────────────────────────────────
+          One unified export section. Each of the three enhancements is
+          independently selectable, covering all eight combinations. Nothing is
+          rendered until it is asked for, and every combination keeps its own
+          asset (own storage object, reviewer and download) - so exporting one
+          never overwrites another. FFmpeg only: no AI call, no quota. */}
+      {currentStatus === "complete" && currentVideoUrl && (
+        <div className="rounded-xl border border-[#00E676]/25 bg-[#04140c] p-4 space-y-3">
+          <div className="flex items-center gap-2">
+            <Download className="h-4 w-4 text-[#00E676]" />
+            <div>
+              <p className="text-sm font-bold text-white">Finalize &amp; Export Video</p>
+              <p className="text-[11px] text-white/45">Pick any combination of your saved enhancements. Each export is generated on demand from the original render - your existing videos stay exactly as they are.</p>
+            </div>
+          </div>
+
+          <div className="grid gap-1.5 sm:grid-cols-3">
+            {([
+              { key: "logo", label: "Include Brand Logo" },
+              { key: "captions", label: "Include Captions" },
+              { key: "endCard", label: "Include Branded End Card" },
+            ] as const).map(opt => (
+              <label
+                key={opt.key}
+                className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-[11px] font-semibold cursor-pointer transition-colors ${exportPick[opt.key] ? "border-[#00E676]/45 bg-[#00E676]/10 text-[#00E676]" : "border-white/10 text-white/55 hover:border-white/20"}`}
+              >
+                <input
+                  type="checkbox"
+                  aria-label={opt.label}
+                  checked={exportPick[opt.key]}
+                  onChange={(event) => {
+                    setExportPick(prev => ({ ...prev, [opt.key]: event.target.checked }));
+                    setExportNotice(null);
+                    setExportError(null);
+                  }}
+                  className="accent-[#00E676]"
+                />
+                {opt.label}
+              </label>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void exportCombination()}
+              disabled={exportBusy || !exportKey}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#00E676] px-4 py-2 text-xs font-bold text-[#040B14] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {exportBusy
+                ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Exporting...</>
+                : <><Sparkles className="h-3.5 w-3.5" /> {exportVariant?.upToDate ? "Use existing export" : "Generate export"}</>}
+            </button>
+            {!exportKey && (
+              <span className="text-[10px] text-white/35">Select at least one enhancement to build a derived version - the original video is available above.</span>
+            )}
+            {exportVariant && (
+              <button
+                type="button"
+                onClick={() => downloadVariant(exportVariant, `growthforge-video-${exportKey.toLowerCase()}.mp4`)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#00E676]/30 bg-[#00E676]/10 px-3 py-2 text-xs font-semibold text-[#00E676]"
+              >
+                <Download className="h-3.5 w-3.5" /> Download this export
+              </button>
+            )}
+          </div>
+
+          {exportBusy && (
+            <p role="status" className="text-[10px] text-[#00D4FF]">
+              Rendering your combination with FFmpeg - the original video and every other export stay untouched.
+            </p>
+          )}
+          {exportNotice && <p role="status" className="text-[11px] text-[#00E676]">{exportNotice}</p>}
+          {exportError && (
+            <div className="flex items-start gap-2">
+              <p role="alert" className="text-[11px] text-red-300 flex-1">{exportError}</p>
+              <button
+                type="button"
+                onClick={() => void exportCombination()}
+                className="shrink-0 rounded-lg border border-white/15 px-2.5 py-1 text-[10px] font-semibold text-white/70 hover:bg-white/5"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {exportVariant && (
+            <div className="space-y-1.5">
+              <p className="text-[10px] text-white/40">Reviewer - {exportKey.split("+").join(" + ")}</p>
+              <video key={exportVariant.url} controls playsInline src={exportVariant.url} className="w-full max-h-52 rounded-lg bg-black" />
+              <p className="text-[10px] text-white/35">
+                This exact file is what downloads, saves to the Asset Library and gets shared or scheduled - a later export never replaces it.
+              </p>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
