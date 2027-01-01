@@ -162,8 +162,11 @@ def main():
             if not ok:
                 continue
             combo_ids[label] = res["assemblyId"]
-            check("export %s reports variantKey %s" % (label, "+".join(include)),
-                  res.get("variantKey") == "+".join(include), res.get("variantKey"))
+            # canonical key: the stages in the server's pipeline order, so an
+            # export and its post-refresh restore resolve to one asset
+            canonical = "+".join([x for x in ("captions", "logo", "endCard") if x in include])
+            check("export %s reports the canonical variantKey %s" % (label, canonical),
+                  res.get("variantKey") == canonical, res.get("variantKey"))
             steps = set(res.get("steps") or [])
             check("export %s contains exactly its own steps" % label, steps == set(include), sorted(steps))
 

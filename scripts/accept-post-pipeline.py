@@ -388,16 +388,22 @@ def main():
                          "headline": "From First Steps to Exam Success",
                          "cta": "Start learning today", "website": "ng.quantivarian.com"}
 
+        # Each stage renders ONLY its own combination: the logo step produces the
+        # logo asset, the captions step the captions asset, the end card step the
+        # end-card asset. No stage rewrites another stage's finished file, and the
+        # saved recipe (checked below) still accumulates all three whatever the
+        # order. Multi-enhancement combinations are produced by the Finalize &
+        # Export endpoint - see scripts/accept-combinations.py.
         orders = {
             "A (logo -> captions -> end card)": [
                 ("logo", {"logo": logo_patch}, {"logo"}),
-                ("captions", {"captions": captions_patch}, {"logo", "captions"}),
-                ("endCard", {"endCard": endcard_patch}, {"logo", "captions", "endCard"}),
+                ("captions", {"captions": captions_patch}, {"captions"}),
+                ("endCard", {"endCard": endcard_patch}, {"endCard"}),
             ],
             "B (end card -> captions -> logo)": [
                 ("endCard", {"endCard": endcard_patch}, {"endCard"}),
-                ("captions", {"captions": captions_patch}, {"captions", "endCard"}),
-                ("logo", {"logo": logo_patch}, {"logo", "captions", "endCard"}),
+                ("captions", {"captions": captions_patch}, {"captions"}),
+                ("logo", {"logo": logo_patch}, {"logo"}),
             ],
         }
 
@@ -453,9 +459,16 @@ def main():
                           "quantivarian" in joined, joined[:160])
 
         status, state = request(base + "/enhancements")
-        check("final recipe holds logo+captions+endCard after order B",
-              status == 200 and set((state.get("export") or {}).get("steps") or []) == {"logo", "captions", "endCard"},
-              (state.get("export") or {}).get("steps"))
+        recipe = state.get("recipe") or {}
+        check("final saved recipe holds logo+captions+endCard after order B",
+              status == 200 and all(recipe.get(k) for k in ("logo", "captions", "endCard")),
+              sorted(k for k, v in recipe.items() if v))
+        check("each stage kept its own asset after order B",
+              status == 200 and set((state.get("variants") or {}).keys())
+              == {"logo", "captions", "endCard"}
+              and len({(state["variants"][k] or {}).get("assemblyId")
+                       for k in ("logo", "captions", "endCard")}) == 3,
+              {k: (v or {}).get("assemblyId") for k, v in (state.get("variants") or {}).items()})
 
         after = counters(VID)
         print("\n== quota / AI-usage audit")
