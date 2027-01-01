@@ -185,6 +185,9 @@ const TRAILING_PREPOSITION =
 
 function tidyPhrase(raw: string): string {
   let t = raw.replace(/\s+/g, " ").trim();
+  // Drop parenthetical product jargon ("Total design freedom (Flex block)")
+  // before scoring - an aside belongs in a feature list, not in an outro line.
+  t = t.replace(/\s*\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
   t = t.replace(/^[\s"'""''*\---]+/, "").replace(/[\s"'""''*\---,.!?;:]+$/, "");
   t = t.replace(ARTICLES, "").replace(LEADING_VERBS, "").replace(ARTICLES, "");
   t = t.replace(DANGLING_TAIL, "");
