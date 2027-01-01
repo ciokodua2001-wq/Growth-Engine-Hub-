@@ -110,6 +110,31 @@ async function refreshAssemblyUrl(storedUrl: string): Promise<string> {
   }
 }
 
+/**
+ * Sign an internal `grok-object://` reference for a specific video.
+ *
+ * End-card exports (and newer provider renders) are stored as bucket refs
+ * rather than presigned https URLs, so anything that consumes them - the
+ * download proxy, the end-card pass, the studio player - needs a signed GET.
+ * Only the namespaces belonging to that video are allowed.
+ */
+async function signGrokObjectRef(videoId: number, storedUrl: string): Promise<string | null> {
+  if (!storedUrl.startsWith("grok-object://")) return null;
+  const ref = storedUrl.slice("grok-object://".length);
+  const slash = ref.indexOf("/");
+  if (slash <= 0) return null;
+  const bucketName = decodeURIComponent(ref.slice(0, slash));
+  const objectName = ref.slice(slash + 1).split("/").map(decodeURIComponent).join("/");
+  const allowedPrefixes = [`commercial/grok/${videoId}/`, `commercial/minimax/${videoId}/`];
+  if (bucketName !== process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID) return null;
+  if (!allowedPrefixes.some((prefix) => objectName.startsWith(prefix))) return null;
+  try {
+    return await signObjectURL({ bucketName, objectName, method: "GET", ttlSec: 600 });
+  } catch {
+    return null;
+  }
+}
+
 const VALID_FORMATS: OutputFormat[] = ["landscape", "square", "vertical"];
 const VALID_TRANSITIONS = ["fade", "dissolve", "wipeleft", "wiperight", "slideup", "slidedown"];
 const VALID_POSITIONS = ["br", "bl", "tr", "tl"];
@@ -202,15 +227,9 @@ router.post("/projects/:id/videos/:videoId/assemblies/:assemblyId/logo", async (
 
 async function resolveCompletedVideoUrl(projectId: number, videoId: number, storedUrl: string): Promise<string> {
   if (storedUrl.startsWith("grok-object://")) {
-    const ref = storedUrl.slice("grok-object://".length);
-    const slash = ref.indexOf("/");
-    const bucketName = decodeURIComponent(ref.slice(0, slash));
-    const objectName = ref.slice(slash + 1).split("/").map(decodeURIComponent).join("/");
-    const allowedPrefixes = [`commercial/grok/${videoId}/`, `commercial/minimax/${videoId}/`];
-    if (slash <= 0 || bucketName !== process.env.DEFAULT_OBJECT_STORAGE_BUCKET_ID || !allowedPrefixes.some(p => objectName.startsWith(p))) {
-      throw new Error("Stored video reference is invalid");
-    }
-    return signObjectURL({ bucketName, objectName, method: "GET", ttlSec: 300 });
+    const signed = await signGrokObjectRef(videoId, storedUrl);
+    if (!signed) throw new Error("Stored video reference is invalid");
+    return signed;
   }
   if (storedUrl.startsWith("/api/projects/")) throw new Error("Unsupported video media URL");
   return refreshAssemblyUrl(storedUrl);
@@ -583,7 +602,16 @@ async function buildEndCardPreview(
   });
   const settled = await renderEndCardFrame(resolved.design, 1, resolved.logoLayer).catch(() => null);
   const png = settled ?? (await renderEndCardFrame(resolved.design, 0.999, null));
-  return { png, content: resolved.content, design: resolved.design, dims, aspect };
+  return {
+    png,
+    // "hasCustomLogo" must mean the real logo is IN the card, not merely that a
+    // logo URL existed - an expired asset URL used to report true and then
+    // render initials.
+    content: { ...resolved.content, logoSignedUrl: resolved.logoLayer ? resolved.content.logoSignedUrl : null },
+    design: resolved.design,
+    dims,
+    aspect,
+  };
 }
 
 router.get("/projects/:id/endcard", async (req, res): Promise<void> => {
@@ -1406,7 +1434,9 @@ router.get("/projects/:id/videos/:videoId/assemblies/:assemblyId/download", asyn
     return;
   }
 
-  const signedUrl = await refreshAssemblyUrl(assembly.videoUrl);
+  const signedUrl =
+    (await signGrokObjectRef(videoId, assembly.videoUrl)) ??
+    (await refreshAssemblyUrl(assembly.videoUrl));
   let upstream: Response;
   try {
     upstream = await fetch(signedUrl, { signal: AbortSignal.timeout(30_000) });
