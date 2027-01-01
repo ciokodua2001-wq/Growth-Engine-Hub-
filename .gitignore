@@ -58,3 +58,7 @@ Thumbs.db
 .toolbox-project
 .strapli/
 artifacts/api-server/tmp-pdfs/
+
+# Python bytecode (test scripts)
+__pycache__/
+*.pyc
