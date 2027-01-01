@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { deriveHeadlineLines, detectCtaIntent, localizedCta } from "../endCardCopy.js";
 import sharp from "sharp";
+import * as __dc from "../endCardDesign.js";
 import {
   normalizeEndCardOptions,
   clampEndCardDuration,
@@ -346,6 +347,21 @@ describe("end card logo presentation", () => {
     for (const b of layout.blocks) {
       expect(b.y).toBeGreaterThanOrEqual(0);
       expect(b.y + b.height).toBeLessThanOrEqual(1080);
+    }
+  });
+
+  it("settles the whole message inside the first second of the card", () => {
+    // The card's opening ~0.6s is a crossfade from the last scene, so a
+    // proportional reveal left the CTA and URL unreadable before the video
+    // ended. Readable elements are timed in seconds now.
+    for (const dur of [2, 3, 5]) {
+      const [, webEnd] = __dc.__testing.motionWindow("website", dur);
+      expect(webEnd * dur).toBeLessThanOrEqual(1.0); // seconds, not a fraction
+      expect(webEnd).toBeLessThan(0.5); // settled before the half-way point
+    }
+    // The sweep stays proportional: it always closes the card.
+    for (const dur of [2, 3, 5]) {
+      expect(__dc.__testing.motionWindow("sweep", dur)).toEqual([0.55, 0.98]);
     }
   });
 

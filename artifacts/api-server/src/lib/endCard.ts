@@ -555,8 +555,9 @@ export async function renderEndCardFrame(
   design: EndCardDesign,
   progress: number,
   layer: LogoLayer | null,
+  durationSec?: number,
 ): Promise<Buffer> {
-  return renderDesignFrame(design, progress, { logoLayer: layer, animate: true });
+  return renderDesignFrame(design, progress, { logoLayer: layer, animate: true, durationSec });
 }
 
 /** Resolve the design for a content + box, so videos can animate it. */

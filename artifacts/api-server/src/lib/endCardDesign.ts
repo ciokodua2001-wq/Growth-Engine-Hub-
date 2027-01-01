@@ -671,20 +671,44 @@ function windowed(p: number, start: number, end: number): number {
 }
 
 const MOTION = {
-  decor: [0.0, 0.4],
-  logo: [0.02, 0.18],
-  brand: [0.06, 0.26],
-  // Everything readable has to be on screen early: the card is short, so the
-  // headline, CTA and URL all settle by the halfway point. On the shortest 2s
-  // card that still leaves a full second with every element fully opaque.
-  headline1: [0.08, 0.28],
-  headline2: [0.13, 0.36],
-  cta: [0.18, 0.44],
-  website: [0.22, 0.50],
-  // The light sweep closes the card, after the copy has settled.
+  // Walls, ribbons and glows: purely decorative, they may keep moving.
+  decor: [0.0, 0.45],
+  // Everything the viewer has to READ is timed in absolute seconds, not as a
+  // fraction of the card. The card is short and its first ~0.6s is eaten by the
+  // crossfade from the last scene, so a proportional reveal pushed the CTA and
+  // URL so late that there was no time left to read them. With absolute times
+  // the whole message has settled inside the first second of the card, whatever
+  // duration the user picked.
+  logo: [0.04, 0.30],
+  brand: [0.10, 0.40],
+  headline1: [0.14, 0.50],
+  headline2: [0.22, 0.64],
+  cta: [0.32, 0.80],
+  website: [0.42, 0.95],
+  // The closing light sweep stays proportional so it always lands at the end.
   sweep: [0.55, 0.98],
   ambient: [0.0, 1.0],
 } as const;
+
+/** Fraction-of-card windows used by the purely decorative passes. */
+const FRACTIONAL_WINDOWS = new Set<keyof typeof MOTION>(["sweep", "ambient"]);
+
+/** Card length assumed by previews, where no real duration is known yet. */
+const DEFAULT_CARD_SECONDS = 3;
+
+/**
+ * Turn a MOTION window into the 0..1 progress range for a card of `durationSec`.
+ * Readable elements are declared in seconds, so they settle at the same moment
+ * no matter how long the card is; decorative windows stay proportional.
+ */
+function motionWindow(key: keyof typeof MOTION, durationSec: number): readonly [number, number] {
+  const w = MOTION[key] as readonly [number, number];
+  if (FRACTIONAL_WINDOWS.has(key)) return w;
+  const dur = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : DEFAULT_CARD_SECONDS;
+  const a = Math.min(1, w[0] / dur);
+  const b = Math.min(1, w[1] / dur);
+  return [a, Math.max(a + 1e-4, b)];
+}
 
 // ── Scene rendering ──────────────────────────────────────────────────────────
 
@@ -700,6 +724,8 @@ export interface RenderFrameOptions {
   logoLayer?: LogoLayer | null;
   /** Set false to render the settled frame (preview / still). */
   animate?: boolean;
+  /** Length of the card in seconds - drives when the copy has fully settled. */
+  durationSec?: number;
 }
 
 /**
@@ -734,6 +760,8 @@ function fadeLogoLayer(layer: LogoLayer, factor: number): Buffer {
 interface Ctx {
   d: EndCardDesign;
   p: number;
+  /** Progress window for a MOTION key, resolved against this card's length. */
+  win: (key: keyof typeof MOTION) => readonly [number, number];
   W: number;
   H: number;
   u: number;
@@ -792,7 +820,7 @@ function defsBase(c: Ctx): string {
 function sceneCinematic(c: Ctx): { background: string; decor: string; surface: string } {
   const { d, p, W, H, u } = c;
   const pal = d.palette;
-  const draw = windowed(p, ...MOTION.decor);
+  const draw = windowed(p, ...c.win("decor"));
   const drift = Math.sin(p * Math.PI) * 40 * u;
 
   const ribbons = `
@@ -819,7 +847,7 @@ function sceneCinematic(c: Ctx): { background: string; decor: string; surface: s
 function sceneFuturistic(c: Ctx): { background: string; decor: string; surface: string } {
   const { d, p, W, H, u } = c;
   const pal = d.palette;
-  const draw = windowed(p, ...MOTION.decor);
+  const draw = windowed(p, ...c.win("decor"));
   const horizon = 0.62 * H;
 
   const gridLines: string[] = [];
@@ -865,7 +893,7 @@ function sceneFuturistic(c: Ctx): { background: string; decor: string; surface: 
 function sceneLuxury(c: Ctx): { background: string; decor: string; surface: string } {
   const { d, p, W, H, u } = c;
   const pal = d.palette;
-  const draw = windowed(p, ...MOTION.decor);
+  const draw = windowed(p, ...c.win("decor"));
   const pulse = 0.85 + Math.sin(p * Math.PI * 1.6) * 0.12;
 
   const arcs = [0.34, 0.5, 0.66].map((radius, i) => {
@@ -898,7 +926,7 @@ function sceneLuxury(c: Ctx): { background: string; decor: string; surface: stri
 function sceneMinimalist(c: Ctx): { background: string; decor: string; surface: string } {
   const { d, p, W, H, u } = c;
   const pal = d.palette;
-  const draw = windowed(p, ...MOTION.decor);
+  const draw = windowed(p, ...c.win("decor"));
 
   const hairline = `<line x1="${(0.06 * W).toFixed(0)}" y1="${(0.09 * H).toFixed(0)}" x2="${(0.06 * W + draw * 0.24 * W).toFixed(0)}" y2="${(0.09 * H).toFixed(0)}" stroke="${pal.accent}" stroke-width="${(2.4 * u).toFixed(1)}" opacity="${(0.9 * draw).toFixed(3)}"/>`;
   const block = `<rect x="${(0.7 * W).toFixed(0)}" y="${(0.12 * H).toFixed(0)}" width="${(0.24 * W).toFixed(0)}" height="${(0.76 * H).toFixed(0)}" fill="${withAlpha(pal.accent, 0.05)}" opacity="${draw.toFixed(3)}"/>`;
@@ -913,7 +941,7 @@ function sceneMinimalist(c: Ctx): { background: string; decor: string; surface: 
 function sceneEditorial(c: Ctx): { background: string; decor: string; surface: string } {
   const { d, p, W, H, u } = c;
   const pal = d.palette;
-  const draw = windowed(p, ...MOTION.decor);
+  const draw = windowed(p, ...c.win("decor"));
   const slide = (1 - draw) * 0.06 * W;
 
   // A soft architectural arch and a shaft of window light: the "place" feeling
@@ -942,7 +970,7 @@ function sceneEditorial(c: Ctx): { background: string; decor: string; surface: s
 function sceneVibrant(c: Ctx): { background: string; decor: string; surface: string } {
   const { d, p, W, H, u } = c;
   const pal = d.palette;
-  const draw = windowed(p, ...MOTION.decor);
+  const draw = windowed(p, ...c.win("decor"));
   const float = Math.sin(p * Math.PI) * 24 * u;
 
   const panels = [
@@ -985,23 +1013,30 @@ function sceneFor(style: EndCardStyleId, c: Ctx): { background: string; decor: s
 
 export function designSvg(design: EndCardDesign, progress: number, opts: RenderFrameOptions = {}): string {
   const p = Math.max(0, Math.min(1, opts.animate === false ? 1 : progress));
+  // Everything readable settles in absolute seconds, so the card's own length
+  // decides where those seconds fall on the 0..1 progress timeline.
+  const cardDur = Number.isFinite(opts.durationSec) && (opts.durationSec as number) > 0
+    ? (opts.durationSec as number)
+    : DEFAULT_CARD_SECONDS;
+  const win = (key: keyof typeof MOTION): readonly [number, number] => motionWindow(key, cardDur);
+
   const { width: W, height: H } = design.dims;
   const safeH = H * (1 - design.safe.top - design.safe.bottom);
   const unit = (safeH / 1000) * 1.0;
-  const c: Ctx = { d: design, p, W, H, u: Math.min(W, H) / 1000 };
+  const c: Ctx = { d: design, p, win, W, H, u: Math.min(W, H) / 1000 };
   void unit;
 
   const scene = sceneFor(design.style, c);
   const pal = design.palette;
 
   // ── Element motion ─────────────────────────────────────────────────────────
-  const logoP = windowed(p, ...MOTION.logo);
-  const brandP = windowed(p, ...MOTION.brand);
-  const h1P = windowed(p, ...MOTION.headline1);
-  const h2P = windowed(p, ...MOTION.headline2);
-  const ctaP = windowed(p, ...MOTION.cta);
-  const webP = windowed(p, ...MOTION.website);
-  const sweepP = windowed(p, ...MOTION.sweep);
+  const logoP = windowed(p, ...win("logo"));
+  const brandP = windowed(p, ...win("brand"));
+  const h1P = windowed(p, ...win("headline1"));
+  const h2P = windowed(p, ...win("headline2"));
+  const ctaP = windowed(p, ...win("cta"));
+  const webP = windowed(p, ...win("website"));
+  const sweepP = windowed(p, ...win("sweep"));
 
   const rise = (t: number, distance: number): number => (1 - t) * distance;
 
@@ -1120,7 +1155,10 @@ export async function renderDesignFrame(
   if (!box || !opts.logoLayer) return base;
 
   const p = Math.max(0, Math.min(1, opts.animate === false ? 1 : progress));
-  const logoP = windowed(p, ...MOTION.logo);
+  const cardDur = Number.isFinite(opts.durationSec) && (opts.durationSec as number) > 0
+    ? (opts.durationSec as number)
+    : DEFAULT_CARD_SECONDS;
+  const logoP = windowed(p, ...motionWindow("logo", cardDur));
   if (logoP <= 0.001) return base;
   const unit = Math.min(design.dims.width, design.dims.height) / 1000;
   const layer = opts.logoLayer;
@@ -1146,4 +1184,4 @@ export async function renderDesignPoster(design: EndCardDesign, opts: RenderFram
   return renderDesignFrame(design, 0.86, { ...opts, animate: true });
 }
 
-export const __testing = { hashString, windowed, easeOutCubic, paletteForStyle, parseHex, toHex, contrastRatio };
+export const __testing = { hashString, windowed, easeOutCubic, paletteForStyle, parseHex, toHex, contrastRatio, motionWindow, MOTION };

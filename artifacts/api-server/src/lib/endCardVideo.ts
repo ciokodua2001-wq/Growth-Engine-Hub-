@@ -117,7 +117,7 @@ export async function renderEndCardClip(
     async (stdin) => {
       for (let i = 0; i < frames; i += 1) {
         const progress = frames <= 1 ? 1 : i / (frames - 1);
-        await writeFrame(stdin, await renderEndCardFrame(design, progress, logoLayer));
+        await writeFrame(stdin, await renderEndCardFrame(design, progress, logoLayer, durationSec));
       }
       stdin.end();
     },
@@ -335,7 +335,7 @@ export async function appendEndCardToVideoDetailed(args: AppendEndCardArgs): Pro
     ], async (stdin) => {
       for (let i = 0; i < frameCount; i += 1) {
         const progress = frameCount <= 1 ? 1 : i / (frameCount - 1);
-        const frame = await renderEndCardFrame(design, progress, logoLayer);
+        const frame = await renderEndCardFrame(design, progress, logoLayer, cardDur);
         await writeFrame(stdin, frame);
       }
       stdin.end();
