@@ -32,6 +32,7 @@ import { db } from "@workspace/db";
 import {
   commercialAssembliesTable,
   klingSceneJobsTable,
+  projectsTable,
   videosTable,
 } from "@workspace/db";
 import { eq, and } from "drizzle-orm";
@@ -39,6 +40,15 @@ import pino from "pino";
 import { objectStorageClient, signObjectURL } from "./objectStorage.js";
 import { prepareScript } from "./googleNarrator.js";
 import { transcriptToCaptionEntries, captionMaxCharsPerLine, captionMaxWidthRatio, clampCaptionX, clampCaptionY, type TranscriptSegment } from "./dialogue.js";
+import {
+  normalizeEndCardOptions,
+  resolveEndCardContent,
+  fetchLogoBuffer,
+  renderEndCardPng,
+  END_CARD_FADE_SEC,
+  type EndCardOptions,
+} from "./endCard.js";
+import { resolveReportLogoUrl } from "./reportLogo.js";
 
 const FFMPEG_BIN = "ffmpeg";
 const logger = pino({ name: "ffmpegAssembler" });
@@ -121,6 +131,13 @@ export interface AssemblyOptions {
    * handle. Clamped to [0.5, 2.0]. Default 1.0. Only used when captionsEnabled=true.
    */
   captionScale?: number;
+  /**
+   * Automatic branded end card appended after the last scene (default ON).
+   * Copy is derived from the project's business intelligence and branding;
+   * customers may override headline/cta/website, change the duration, or set
+   * enabled=false to produce a commercial without an end card.
+   */
+  endCard?: EndCardOptions;
 }
 
 // ── CommercialAssembler ───────────────────────────────────────────────────────
@@ -298,6 +315,37 @@ export class CommercialAssembler {
         const assemblyId = assemblyIds[fi]!;
         const { width, height } = FORMAT_DIMS[format];
 
+        // ── 5a. Branded end card for this format (derived from the project's
+        // existing business intelligence + branding). Default ON so a
+        // commercial never ends on a blank frame. A failure here is logged and
+        // the render continues untouched (the card degrades, never the video).
+        let endCardPng: string | null = null;
+        let endCardDurationSec = 0;
+        const endCardOpts = normalizeEndCardOptions(options.endCard);
+        if (endCardOpts.enabled) {
+          try {
+            const [proj] = await db
+              .select({ logoUrl: projectsTable.logoUrl })
+              .from(projectsTable)
+              .where(eq(projectsTable.id, video!.projectId));
+            const signedLogo = await resolveReportLogoUrl(proj?.logoUrl ?? null);
+            const cardContent = await resolveEndCardContent(video!.projectId, endCardOpts, signedLogo);
+            const logoBuf = signedLogo ? await fetchLogoBuffer(signedLogo) : null;
+            const rendered = await renderEndCardPng(cardContent, { width, height }, logoBuf);
+            endCardPng = path.join(tmpDir, `endcard_${format}.png`);
+            fs.writeFileSync(endCardPng, rendered.png);
+            endCardDurationSec = endCardOpts.durationSec;
+            logger.info(
+              { format, headline: cardContent.headline, cta: cardContent.cta, website: cardContent.website, hasLogo: Boolean(logoBuf), headlineLines: rendered.layout.headlineLines.length },
+              "[Assembler] Branded end card rendered",
+            );
+          } catch (err) {
+            logger.error({ err, format }, "[Assembler] End card render failed - continuing without end card");
+            endCardPng = null;
+            endCardDurationSec = 0;
+          }
+        }
+
         // Build the burned-in captions ASS file at this format's resolution.
         // captionX/captionY are normalized to the FULL output frame (not just
         // the content area) so they match 1:1 what the client saw when
@@ -345,6 +393,8 @@ export class CommercialAssembler {
             transitionDurations,
             transitionType,
             totalOutputDuration,
+            endCardPng,
+            endCardDurationSec,
             logoPosition: options.logoPosition ?? "br",
             logoOpacity: options.logoOpacity ?? 0.85,
           });
@@ -364,7 +414,9 @@ export class CommercialAssembler {
             .set({
               status: "complete",
               videoUrl,
-              durationSec: String(totalOutputDuration.toFixed(2)),
+              durationSec: String(
+                (totalOutputDuration + (endCardPng ? Math.max(0, endCardDurationSec - END_CARD_FADE_SEC) : 0)).toFixed(2),
+              ),
               fileSizeBytes: fileSize,
               completedAt: new Date(),
               updatedAt: new Date(),
@@ -424,6 +476,8 @@ interface EncodeOptions {
   transitionDurations: number[];
   transitionType: TransitionType;
   totalOutputDuration: number;
+  endCardPng: string | null;
+  endCardDurationSec: number;
   logoPosition: "br" | "bl" | "tr" | "tl";
   logoOpacity: number;
 }
@@ -448,6 +502,8 @@ async function encodeFormat(opts: EncodeOptions): Promise<void> {
     logoPosition,
     logoOpacity,
     clipRotation,
+    endCardPng,
+    endCardDurationSec,
   } = opts;
 
   const args: string[] = ["-y"];
@@ -469,10 +525,16 @@ async function encodeFormat(opts: EncodeOptions): Promise<void> {
     args.push("-stream_loop", "-1", "-i", musicFile);
   }
 
+  // Optional: branded end card (a still PNG looped for the card's duration)
+  if (endCardPng) {
+    args.push("-loop", "1", "-framerate", "30", "-t", endCardDurationSec.toFixed(3), "-i", endCardPng);
+  }
+
   // ── Input index mapping ───────────────────────────────────────────────────
   let nextInputIdx = sceneCount;
   const logoIdx = logoFile ? nextInputIdx++ : null;
   const musicIdx = musicFile ? nextInputIdx++ : null;
+  const endCardIdx = endCardPng ? nextInputIdx++ : null;
 
   // ── Build filter_complex ──────────────────────────────────────────────────
   const filters: string[] = [];
@@ -550,8 +612,27 @@ async function encodeFormat(opts: EncodeOptions): Promise<void> {
     videoLabel = "vcap";
   }
 
-  // Final video label (rename to [vout])
-  if (videoLabel !== "vout") {
+  // Step 4b: Branded end card. The still card gets a slow, subtle push-in and
+  // is crossfaded from the last scene so the commercial resolves into the card
+  // instead of cutting to a hard frame.
+  const fullDuration = endCardPng
+    ? totalOutputDuration + Math.max(0, endCardDurationSec - END_CARD_FADE_SEC)
+    : totalOutputDuration;
+  if (endCardPng && endCardIdx !== null) {
+    const cardDur = endCardDurationSec.toFixed(3);
+    const fadeD = END_CARD_FADE_SEC.toFixed(3);
+    const xfadeOffset = Math.max(0, totalOutputDuration - END_CARD_FADE_SEC).toFixed(3);
+    // ~3.5% total push-in across the life of the card, regardless of duration.
+    const zoomStep = (0.035 / Math.max(1, endCardDurationSec * 30)).toFixed(6);
+    filters.push(
+      `[${endCardIdx}:v]trim=duration=${cardDur},setpts=PTS-STARTPTS,` +
+        `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},` +
+        `fps=30,setsar=1,format=yuv420p,` +
+        `zoompan=z='min(1+${zoomStep}*on,1.035)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${width}x${height}:fps=30` +
+        `[cardv]`,
+    );
+    filters.push(`[${videoLabel}][cardv]xfade=transition=fade:duration=${fadeD}:offset=${xfadeOffset}[vout]`);
+  } else if (videoLabel !== "vout") {
     filters.push(`[${videoLabel}]copy[vout]`);
   }
 
@@ -562,7 +643,10 @@ async function encodeFormat(opts: EncodeOptions): Promise<void> {
   // then mix the optional music bed underneath at low volume.
   //
   // Fallback path (clipsHaveAudio=false, e.g. legacy v2.5 clips): use music only.
-  const durStr = totalOutputDuration.toFixed(3);
+  // With a branded end card the audio timeline runs to the end of the card:
+  // narration stays exactly where it was (scenes are untouched) and the music
+  // bed carries on underneath the card, then fades out.
+  const durStr = fullDuration.toFixed(3);
   const trimStr2 = sceneDuration.toFixed(3);
 
   if (clipsHaveAudio) {
@@ -590,13 +674,15 @@ async function encodeFormat(opts: EncodeOptions): Promise<void> {
 
     // Mix with music bed (low volume) if available, otherwise use clip audio directly
     if (musicIdx !== null) {
-      filters.push(`[acat]volume=0.88[aklng]`);
+      // apad pads the narration with silence after it ends so the timeline can
+      // reach the card while the music bed keeps playing underneath it.
+      filters.push(`[acat]volume=0.88,apad=whole_dur=${durStr}[aklng]`);
       filters.push(`[${musicIdx}:a]aresample=44100,volume=0.12,apad=whole_dur=${durStr}[mus]`);
       filters.push(
         `[aklng][mus]amix=inputs=2:duration=first:normalize=0,atrim=0:${durStr},asetpts=PTS-STARTPTS[aout]`,
       );
     } else {
-      filters.push(`[acat]volume=0.88,atrim=0:${durStr},asetpts=PTS-STARTPTS[aout]`);
+      filters.push(`[acat]volume=0.88,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[aout]`);
     }
   } else if (musicIdx !== null) {
     // Fallback: no clip audio - music only
@@ -610,10 +696,18 @@ async function encodeFormat(opts: EncodeOptions): Promise<void> {
     );
   }
 
+  // Gentle audio fade-out over the final moments of the end card.
+  let audioOutLabel = "aout";
+  if (endCardPng) {
+    const fadeStart = Math.max(0, fullDuration - 0.8).toFixed(3);
+    filters.push(`[aout]afade=t=out:st=${fadeStart}:d=0.8[aoutfade]`);
+    audioOutLabel = "aoutfade";
+  }
+
   // ── Final FFmpeg command ───────────────────────────────────────────────────
   args.push("-filter_complex", filters.join(";\n"));
   args.push("-map", "[vout]");
-  args.push("-map", "[aout]");
+  args.push("-map", `[${audioOutLabel}]`);
 
   // Video codec - H.264, CRF 22, superfast preset, B-frames disabled.
   //

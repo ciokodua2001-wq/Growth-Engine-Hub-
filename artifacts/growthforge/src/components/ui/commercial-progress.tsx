@@ -616,6 +616,19 @@ export default function CommercialProductionProgress({ video, projectId, isTrial
   const [captionX, setCaptionX] = useState(0.5);
   const [captionY, setCaptionY] = useState(0.85);
   const [captionScale, setCaptionScale] = useState(1.0);
+  // Automatic branded end card (on by default; copy derived from the project's
+  // business intelligence, editable, and previewed live).
+  const [endCardEnabled, setEndCardEnabled] = useState(true);
+  const [endCardHeadline, setEndCardHeadline] = useState("");
+  const [endCardCta, setEndCardCta] = useState("");
+  const [endCardWebsite, setEndCardWebsite] = useState("");
+  const [endCardDuration, setEndCardDuration] = useState(3);
+  const [endCardPreview, setEndCardPreview] = useState<{
+    previewDataUrl: string;
+    content: { brandName: string; headline: string; cta: string; website: string; hasCustomLogo: boolean };
+    layout: { headlineLines: string[] };
+  } | null>(null);
+  const [endCardPreviewLoading, setEndCardPreviewLoading] = useState(false);
   const [logoAssets, setLogoAssets] = useState<ProjectLogoAsset[]>([]);
   const [logoAssetId, setLogoAssetId] = useState<number | null>(null);
   const [logoX, setLogoX] = useState(0.82);
@@ -907,6 +920,34 @@ export default function CommercialProductionProgress({ video, projectId, isTrial
     };
   }, [phase, finalVideoUrl, video.dialogueTranscript, localTranscript, isTheaterMode]);
 
+  // ── End card preview (same renderer the assembler uses) ────────────────────
+  useEffect(() => {
+    if (phase !== "complete" || !endCardEnabled) return;
+    const t = setTimeout(async () => {
+      setEndCardPreviewLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (endCardHeadline.trim()) params.set("headline", endCardHeadline.trim());
+        if (endCardCta.trim()) params.set("cta", endCardCta.trim());
+        if (endCardWebsite.trim()) params.set("website", endCardWebsite.trim());
+        const r = await fetch(`/api/projects/${projectId}/endcard?${params.toString()}`);
+        if (!r.ok) return;
+        const data = await r.json();
+        if (mountedRef.current) setEndCardPreview(data);
+      } catch { /* preview is best-effort */ }
+      finally { if (mountedRef.current) setEndCardPreviewLoading(false); }
+    }, 450);
+    return () => clearTimeout(t);
+  }, [phase, projectId, endCardEnabled, endCardHeadline, endCardCta, endCardWebsite]);
+
+  const endCardPayload = useCallback(() => ({
+    enabled: endCardEnabled,
+    ...(endCardHeadline.trim() ? { headline: endCardHeadline.trim() } : {}),
+    ...(endCardCta.trim() ? { cta: endCardCta.trim() } : {}),
+    ...(endCardWebsite.trim() ? { website: endCardWebsite.trim() } : {}),
+    durationSec: endCardDuration,
+  }), [endCardEnabled, endCardHeadline, endCardCta, endCardWebsite, endCardDuration]);
+
   // ── Elapsed timer ──────────────────────────────────────────────────────────
   useEffect(() => {
     if (phase === "idle" || phase === "complete" || phase === "error") return;
@@ -1077,6 +1118,7 @@ export default function CommercialProductionProgress({ video, projectId, isTrial
           captionScale,
           transitionType: "fade",
           transitionDuration: 0.5,
+          endCard: endCardPayload(),
           ...(musicUrlRef.current ? { backgroundMusicUrl: musicUrlRef.current } : {}),
           force: true,
         }),
@@ -1411,6 +1453,7 @@ export default function CommercialProductionProgress({ video, projectId, isTrial
           outputFormats: selectedFormatsRef.current.length > 0 ? selectedFormatsRef.current : ["landscape"],
           transitionType: "fade",
           transitionDuration: 0.5,
+          endCard: endCardPayload(),
           ...(musicUrlRef.current ? { backgroundMusicUrl: musicUrlRef.current } : {}),
         }),
       });
@@ -1987,6 +2030,79 @@ export default function CommercialProductionProgress({ video, projectId, isTrial
             )}
           </div>
 
+        {/* Branded end card - on by default, derived from business intelligence */}
+        <div className="rounded-xl bg-white/3 border border-white/8 p-3 space-y-2">
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-semibold text-white/50 uppercase tracking-wider">Branded end card</span>
+            <span className="text-[9px] text-[#00E676]">Auto-filled from your business analysis</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={endCardEnabled}
+              aria-label="Branded end card"
+              onClick={() => setEndCardEnabled(v => !v)}
+              className={`ml-auto w-8 h-4 rounded-full transition-all relative ${endCardEnabled ? "bg-[#00E676]" : "bg-white/10"}`}
+            >
+              <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all ${endCardEnabled ? "left-4" : "left-0.5"}`} />
+            </button>
+          </div>
+          {endCardEnabled ? (
+            <>
+              {endCardPreview?.previewDataUrl && (
+                <img
+                  src={endCardPreview.previewDataUrl}
+                  alt="Branded end card preview"
+                  className="w-full rounded-lg border border-white/10"
+                />
+              )}
+              {endCardPreviewLoading && (
+                <p className="text-[9px] text-white/35 flex items-center gap-1"><Loader2 className="w-2.5 h-2.5 animate-spin" /> Updating preview...</p>
+              )}
+              <label className="block space-y-1">
+                <span className="text-[9px] text-white/40">Headline</span>
+                <input
+                  type="text"
+                  value={endCardHeadline}
+                  onChange={e => setEndCardHeadline(e.target.value)}
+                  placeholder={endCardPreview?.content.headline ?? "Derived from your business analysis"}
+                  maxLength={110}
+                  className="w-full rounded bg-black/30 border border-white/10 px-2 py-1.5 text-[11px] text-white placeholder:text-white/25"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span className="text-[9px] text-white/40">Call to action</span>
+                  <input
+                    type="text"
+                    value={endCardCta}
+                    onChange={e => setEndCardCta(e.target.value)}
+                    placeholder={endCardPreview?.content.cta ?? "Get started today"}
+                    maxLength={40}
+                    className="w-full rounded bg-black/30 border border-white/10 px-2 py-1.5 text-[11px] text-white placeholder:text-white/25"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[9px] text-white/40">Website</span>
+                  <input
+                    type="text"
+                    value={endCardWebsite}
+                    onChange={e => setEndCardWebsite(e.target.value)}
+                    placeholder={endCardPreview?.content.website || "yourdomain.com"}
+                    maxLength={160}
+                    className="w-full rounded bg-black/30 border border-white/10 px-2 py-1.5 text-[11px] text-white placeholder:text-white/25"
+                  />
+                </label>
+              </div>
+              <label className="block space-y-1">
+                <span className="flex justify-between text-[9px] text-white/40"><span>Card length</span><span>{endCardDuration.toFixed(1)}s</span></span>
+                <input type="range" min={1.5} max={6} step={0.5} value={endCardDuration} onChange={e => setEndCardDuration(Number(e.target.value))} className="w-full accent-[#00E676]" aria-label="End card length" />
+              </label>
+              <p className="text-[9px] text-white/30">Logo{endCardPreview?.content.hasCustomLogo ? " included" : " uses a brand monogram"}, headline, CTA and website are rendered into the video. Leave a field blank to keep the derived value.</p>
+            </>
+          ) : (
+            <p className="text-[9px] text-white/35">End card off - the commercial will end on the last scene.</p>
+          )}
+        </div>
         {/* Share / download - captions (if enabled) are applied automatically before either action */}
         <div className="rounded-xl bg-white/3 border border-white/8 p-3 space-y-2">
           <div className="flex items-center gap-1.5">

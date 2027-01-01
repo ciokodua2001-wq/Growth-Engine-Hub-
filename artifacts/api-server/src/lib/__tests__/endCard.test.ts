@@ -1,0 +1,212 @@
+import { describe, it, expect } from "vitest";
+import sharp from "sharp";
+import {
+  normalizeEndCardOptions,
+  clampEndCardDuration,
+  deriveEndCardContent,
+  deriveHeadline,
+  deriveCta,
+  deriveWebsite,
+  derivePalette,
+  contrastRatio,
+  buildEndCardLayout,
+  layoutHasOverlap,
+  renderEndCardPng,
+} from "../endCard.js";
+
+const baseOptions = normalizeEndCardOptions({});
+
+describe("end card options", () => {
+  it("is ON by default so a commercial never ends on a blank frame", () => {
+    expect(normalizeEndCardOptions(undefined).enabled).toBe(true);
+    expect(normalizeEndCardOptions({}).enabled).toBe(true);
+    expect(normalizeEndCardOptions({ headline: "  Custom  " }).headline).toBe("Custom");
+  });
+
+  it("can be explicitly disabled", () => {
+    expect(normalizeEndCardOptions({ enabled: false }).enabled).toBe(false);
+  });
+
+  it("clamps duration to 1.5-6s and snaps to half seconds", () => {
+    expect(clampEndCardDuration(0)).toBe(1.5);
+    expect(clampEndCardDuration(99)).toBe(6);
+    expect(clampEndCardDuration(3.3)).toBe(3.5);
+    expect(clampEndCardDuration(undefined)).toBe(3);
+  });
+});
+
+describe("content derivation from business intelligence", () => {
+  const analysis = {
+    projectName: "Quantivarian",
+    websiteUrl: "https://ng.quantivarian.com/",
+    brandingAccentColor: "#1f6feb",
+    uniqueValueProposition: "Interactive exam preparation that adapts to every learner. Trusted by 10,000 students.",
+    brandPositioning: "Nigeria's most affordable digital learning platform",
+    businessSummary: "An edtech company offering courses and mock exams.",
+    industry: "Edtech",
+    purchaseTriggers: "Students book a free trial class before subscribing.",
+  };
+
+  it("derives brand name, headline, CTA and website without any customer input", () => {
+    const c = deriveEndCardContent(analysis, baseOptions);
+    expect(c.brandName).toBe("Quantivarian");
+    expect(c.headline).toBe("Interactive exam preparation that adapts to every learner");
+    expect(c.cta).toBe("Book now");
+    expect(c.website).toBe("ng.quantivarian.com");
+    expect(c.overridden).toEqual({ headline: false, cta: false, website: false });
+  });
+
+  it("falls back through positioning and summary when the UVP is missing", () => {
+    expect(deriveHeadline({ brandPositioning: "Premium dental care in Lekki" })).toBe("Premium dental care in Lekki");
+    expect(deriveHeadline({ businessSummary: "We build solar installations. Since 2010." })).toBe("We build solar installations");
+  });
+
+  it("never produces an empty headline even with no analysis at all", () => {
+    const c = deriveEndCardContent({ projectName: "Acme" }, baseOptions);
+    expect(c.headline.length).toBeGreaterThan(0);
+    expect(c.cta.length).toBeGreaterThan(0);
+    expect(c.brandName).toBe("Acme");
+    expect(deriveEndCardContent({}, baseOptions).brandName).toBe("Your brand");
+  });
+
+  it("derives an intent-appropriate CTA", () => {
+    expect(deriveCta({ purchaseTriggers: "Book an appointment today" })).toBe("Book now");
+    expect(deriveCta({ industry: "ecommerce", businessSummary: "Shop our products online" })).toBe("Shop now");
+    expect(deriveCta({ businessSummary: "Subscribe to a monthly membership" })).toBe("Subscribe today");
+    expect(deriveCta({ businessSummary: "Request a free quote" })).toBe("Get a quote");
+    expect(deriveCta({ businessSummary: "A general consultancy" })).toBe("Get started today");
+  });
+
+  it("cleans the website and refuses non-URLs", () => {
+    expect(deriveWebsite({ websiteUrl: "https://www.example.com/" })).toBe("example.com");
+    expect(deriveWebsite({ websiteUrl: "not a site" })).toBe("");
+    expect(deriveWebsite({ websiteUrl: "ftp://example.com" })).toBe("");
+    expect(deriveWebsite({ websiteUrl: "example.com", brandingWebsite: null }, "https://custom.io/x")).toBe("custom.io/x");
+  });
+
+  it("honours customer overrides over derived copy", () => {
+    const opts = normalizeEndCardOptions({ headline: "Learn faster", cta: "Start free", website: "quantivarian.com/free" });
+    const c = deriveEndCardContent(analysis, opts);
+    expect(c.headline).toBe("Learn faster");
+    expect(c.cta).toBe("Start free");
+    expect(c.website).toBe("quantivarian.com/free");
+    expect(c.overridden).toEqual({ headline: true, cta: true, website: true });
+  });
+});
+
+describe("contrast-safe palette", () => {
+  it("keeps text readable on the card background and CTA pill", () => {
+    const palettes = [
+      derivePalette({ accentColor: "#1f6feb" }),
+      derivePalette({ accentColor: "#ffd400", secondaryColor: "#ffffff" }),
+      derivePalette({ accentColor: "#000000" }),
+      derivePalette({}),
+    ];
+    for (const p of palettes) {
+      expect(contrastRatio(p.text, p.bgAlt)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(p.text, p.bg)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(p.onAccent, p.accent)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
+describe("layout is overlap-proof and never truncates silently", () => {
+  const content = deriveEndCardContent(
+    {
+      projectName: "Quantivarian",
+      websiteUrl: "ng.quantivarian.com",
+      uniqueValueProposition: "Interactive exam preparation that adapts to every learner with mock exams and instant feedback",
+      purchaseTriggers: "Book a free trial class",
+    },
+    baseOptions,
+  );
+
+  for (const [name, dims] of [
+    ["landscape", { width: 1920, height: 1080 }],
+    ["square", { width: 1080, height: 1080 }],
+    ["vertical", { width: 1080, height: 1920 }],
+  ] as const) {
+    for (const hasLogo of [true, false]) {
+      it(`${name} (${hasLogo ? "logo" : "monogram"}) has no overlapping blocks and stays on screen`, () => {
+        const layout = buildEndCardLayout(content, dims, hasLogo);
+        expect(layoutHasOverlap(layout.blocks)).toBe(false);
+        for (const b of layout.blocks) {
+          expect(b.y).toBeGreaterThanOrEqual(0);
+          expect(b.y + b.height).toBeLessThanOrEqual(dims.height);
+          expect(b.x).toBeGreaterThanOrEqual(0);
+          expect(b.x + b.width).toBeLessThanOrEqual(dims.width);
+        }
+        // Every headline word is rendered (wrap, not cut).
+        const rendered = layout.headlineLines.join(" ");
+        for (const word of content.headline.replace(/...$/, "").split(" ").slice(0, -1)) {
+          expect(rendered).toContain(word);
+        }
+        expect(layout.headlineLines.length).toBeLessThanOrEqual(3);
+      });
+    }
+  }
+
+  it("shrinks type instead of overflowing when the headline is long", () => {
+    const long = deriveEndCardContent(
+      { projectName: "Acme", uniqueValueProposition: "A very long value proposition ".repeat(6) },
+      baseOptions,
+    );
+    const dims = { width: 1080, height: 1080 };
+    const layout = buildEndCardLayout(long, dims, true);
+    expect(layout.headlineFontSize).toBeLessThan(Math.round(1080 * 0.056));
+    expect(layoutHasOverlap(layout.blocks)).toBe(false);
+    const last = layout.blocks[layout.blocks.length - 1]!;
+    expect(last.y + last.height).toBeLessThanOrEqual(dims.height);
+  });
+
+  it("draws a monogram tile when there is no logo, and a logo tile when there is", () => {
+    const noLogo = buildEndCardLayout(content, { width: 1080, height: 1080 }, false);
+    expect(noLogo.monogramBox).not.toBeNull();
+    expect(noLogo.logoBox).toBeNull();
+    expect(noLogo.svg).toContain(">Q<");
+    const withLogo = buildEndCardLayout(content, { width: 1080, height: 1080 }, true);
+    expect(withLogo.logoBox).not.toBeNull();
+    expect(withLogo.monogramBox).toBeNull();
+  });
+});
+
+describe("rasterisation", () => {
+  const content = deriveEndCardContent(
+    { projectName: "Quantivarian", websiteUrl: "ng.quantivarian.com", uniqueValueProposition: "Learn smarter" },
+    normalizeEndCardOptions({ cta: "Start learning" }),
+  );
+
+  it("renders a PNG at the exact output dimensions with visible branding", async () => {
+    const { png, layout } = await renderEndCardPng(content, { width: 1080, height: 1080 }, null);
+    const meta = await sharp(png).metadata();
+    expect(meta.width).toBe(1080);
+    expect(meta.height).toBe(1080);
+    const stats = await sharp(png).stats();
+    expect(stats.channels[0]!.stdev).toBeGreaterThan(10); // not a flat blank frame
+    expect(layout.svg).toContain("QUANTIVARIAN");
+    expect(layout.svg).toContain("Start learning");
+    expect(layout.svg).toContain("ng.quantivarian.com");
+  });
+
+  it("composites a supplied logo without breaking the card", async () => {
+    const logo = await sharp({
+      create: { width: 200, height: 200, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+    const { png } = await renderEndCardPng(content, { width: 1920, height: 1080 }, logo);
+    const meta = await sharp(png).metadata();
+    expect(meta.width).toBe(1920);
+    expect(meta.height).toBe(1080);
+    const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true });
+    // The red logo pixel must be present in the composited frame.
+    let redPixels = 0;
+    for (let i = 0; i < info.width * info.height; i++) {
+      const r = data[i * info.channels]!;
+      const g = data[i * info.channels + 1]!;
+      const b = data[i * info.channels + 2]!;
+      if (r > 180 && g < 60 && b < 60) redPixels++;
+    }
+    expect(redPixels).toBeGreaterThan(1000);
+  });
+});

@@ -48,6 +48,17 @@ import {
 } from "../lib/ffmpegAssembler.js";
 import { compositeLogoOnVideo, compositeCaptionsOnVideo } from "../lib/ffmpegAssembler.js";
 import { resolveLogoFreeSource } from "../lib/logoSource.js";
+import {
+  normalizeEndCardOptions,
+  resolveEndCardContent,
+  fetchLogoBuffer,
+  renderEndCardPng,
+  END_CARD_FADE_SEC,
+  END_CARD_DEFAULT_DURATION,
+  type NormalizedEndCardOptions,
+} from "../lib/endCard.js";
+import { projectsTable } from "@workspace/db";
+import { resolveReportLogoUrl } from "../lib/reportLogo.js";
 import pino from "pino";
 
 const router = Router();
@@ -493,6 +504,100 @@ router.post("/projects/:id/videos/:videoId/assemblies/:assemblyId/captions", asy
 
 router.param("id", requireProjectOwnershipParam());
 
+// ── Automatic branded end card: derived copy + live preview ──────────────────
+// The card is part of the assembled commercial; these two routes let the
+// studio show exactly what will be appended (and let customers override the
+// headline / CTA / website or disable it) without triggering a render.
+
+const END_CARD_FORMATS: Record<OutputFormat, { width: number; height: number }> = {
+  landscape: { width: 1920, height: 1080 },
+  square: { width: 1080, height: 1080 },
+  vertical: { width: 1080, height: 1920 },
+};
+
+async function buildEndCardPreview(
+  projectId: number,
+  rawOptions: Record<string, unknown>,
+  format: OutputFormat,
+): Promise<{ png: Buffer; content: Awaited<ReturnType<typeof resolveEndCardContent>>; layout: Awaited<ReturnType<typeof renderEndCardPng>>["layout"] }> {
+  const [project] = await db
+    .select({ logoUrl: projectsTable.logoUrl })
+    .from(projectsTable)
+    .where(eq(projectsTable.id, projectId));
+  const signedLogo = await resolveReportLogoUrl(project?.logoUrl ?? null);
+  const opts = normalizeEndCardOptions(rawOptions);
+  const content = await resolveEndCardContent(projectId, opts, signedLogo);
+  const logoBuf = signedLogo ? await fetchLogoBuffer(signedLogo) : null;
+  const dims = END_CARD_FORMATS[format] ?? END_CARD_FORMATS.landscape;
+  const rendered = await renderEndCardPng(content, dims, logoBuf);
+  return { png: rendered.png, content, layout: rendered.layout };
+}
+
+router.get("/projects/:id/endcard", async (req, res): Promise<void> => {
+  const projectId = parseInt(req.params.id ?? "", 10);
+  if (isNaN(projectId)) { res.status(400).json({ error: "Invalid project id" }); return; }
+  try {
+    const q = req.query as Record<string, unknown>;
+    const fmtRaw = String(q.format ?? "");
+    const format: OutputFormat = VALID_FORMATS.includes(fmtRaw as OutputFormat) ? (fmtRaw as OutputFormat) : "landscape";
+    const { png, content, layout } = await buildEndCardPreview(projectId, {
+      headline: q.headline,
+      cta: q.cta,
+      website: q.website,
+    }, format);
+    // Small inline preview (max 640px wide) so the studio can show it cheaply.
+    const sharp = (await import("sharp")).default;
+    const thumb = await sharp(png).resize({ width: Math.min(640, END_CARD_FORMATS[format].width) }).png().toBuffer();
+    res.json({
+      content: {
+        brandName: content.brandName,
+        headline: content.headline,
+        cta: content.cta,
+        website: content.website,
+        phone: content.phone,
+        palette: content.palette,
+        overridden: content.overridden,
+        hasCustomLogo: Boolean(content.logoSignedUrl),
+      },
+      layout: {
+        width: layout.width,
+        height: layout.height,
+        headlineLines: layout.headlineLines,
+        headlineFontSize: layout.headlineFontSize,
+        brandFontSize: layout.brandFontSize,
+        ctaFontSize: layout.ctaFontSize,
+      },
+      defaultDurationSec: END_CARD_DEFAULT_DURATION,
+      fadeSec: END_CARD_FADE_SEC,
+      previewDataUrl: `data:image/png;base64,${thumb.toString("base64")}`,
+    });
+  } catch (err) {
+    logger.error({ err, projectId }, "[endcard] preview failed");
+    res.status(500).json({ error: "Could not build the end card preview" });
+  }
+});
+
+router.get("/projects/:id/endcard/preview.png", async (req, res): Promise<void> => {
+  const projectId = parseInt(req.params.id ?? "", 10);
+  if (isNaN(projectId)) { res.status(400).json({ error: "Invalid project id" }); return; }
+  try {
+    const q = req.query as Record<string, unknown>;
+    const fmtRaw = String(q.format ?? "");
+    const format: OutputFormat = VALID_FORMATS.includes(fmtRaw as OutputFormat) ? (fmtRaw as OutputFormat) : "landscape";
+    const { png } = await buildEndCardPreview(projectId, {
+      headline: q.headline,
+      cta: q.cta,
+      website: q.website,
+    }, format);
+    res.setHeader("Content-Type", "image/png");
+    res.setHeader("Cache-Control", "no-store");
+    res.send(png);
+  } catch (err) {
+    logger.error({ err, projectId }, "[endcard] preview png failed");
+    res.status(500).json({ error: "Could not build the end card preview" });
+  }
+});
+
 // ── POST /projects/:id/videos/:videoId/assemble ───────────────────────────────
 router.post("/projects/:id/videos/:videoId/assemble", async (req, res) => {
   const userId = requireUserId(req, res);
@@ -636,6 +741,12 @@ router.post("/projects/:id/videos/:videoId/assemble", async (req, res) => {
   const captionY = clampNum(body.captionY, 0, 1, 0.85);
   const captionScale = clampNum(body.captionScale, 0.25, 3.0, 1.0);
 
+  // ── Automatic branded end card (default ON) ────────────────────────────────
+  // Copy is derived from the project's existing business intelligence + brand
+  // analysis; every field is optional and an empty/omitted value keeps the
+  // derived one. enabled:false produces a commercial with no end card.
+  const endCard: NormalizedEndCardOptions = normalizeEndCardOptions(body.endCard);
+
   const options: AssemblyOptions = {
     outputFormats: requestedFormats,
     transitionType: transitionType as AssemblyOptions["transitionType"],
@@ -649,6 +760,7 @@ router.post("/projects/:id/videos/:videoId/assemble", async (req, res) => {
     captionX,
     captionY,
     captionScale,
+    endCard,
   };
 
   // ── Options fingerprint - used for assembly deduplication ──────────────────
@@ -671,6 +783,15 @@ router.post("/projects/:id/videos/:videoId/assemble", async (req, res) => {
       // Invalidate the cache when the underlying material changes:
       // transcript text/timing, caption renderer version, or the source render.
       transcript: captionsEnabled ? video.dialogueTranscript : null,
+      // End-card changes (copy, duration, on/off) produce a distinct render.
+      endCard: endCard.enabled
+        ? {
+            headline: endCard.headline,
+            cta: endCard.cta,
+            website: endCard.website,
+            durationSec: endCard.durationSec,
+          }
+        : false,
       rendererVersion: CAPTION_RENDERER_VERSION,
       sourceVersion: video.renderCompletedAt?.toISOString()
         ?? video.renderStartedAt?.toISOString()
@@ -872,6 +993,9 @@ router.post("/projects/:id/videos/:videoId/assemble", async (req, res) => {
       captionsEnabled: options.captionsEnabled,
       hasLogo: !!options.logoUrl,
       hasMusic: !!options.backgroundMusicUrl,
+      endCard: endCard.enabled
+        ? { enabled: true, durationSec: endCard.durationSec, customHeadline: !!endCard.headline, customCta: !!endCard.cta, customWebsite: !!endCard.website }
+        : { enabled: false },
     },
   });
 });
