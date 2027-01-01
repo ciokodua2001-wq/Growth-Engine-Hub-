@@ -60,6 +60,32 @@ interface CinematicPlan {
   finalHeroShot: string;
 }
 
+/** Shape returned by GET /api/projects/:id/endcard (live end card preview). */
+interface EndCardPreview {
+  content: {
+    brandName: string;
+    headline: string;
+    cta: string;
+    website: string;
+    phone: string;
+    palette: { background: string; accent: string; foreground: string };
+    overridden: { headline: boolean; cta: boolean; website: boolean };
+    hasCustomLogo: boolean;
+  };
+  layout: { width: number; height: number; headlineLines: number; headlineFontSize: number; brandFontSize: number; ctaFontSize: number };
+  defaultDurationSec: number;
+  fadeSec: number;
+  previewDataUrl: string;
+}
+
+const END_CARD_DURATIONS = [2, 2.5, 3, 4, 5] as const;
+/** Assembly formats the preview endpoint knows about, keyed by studio aspect ratio. */
+function endCardFormatFor(aspect: AspectRatio): "landscape" | "square" | "vertical" {
+  if (aspect === "9:16") return "vertical";
+  if (aspect === "1:1" || aspect === "4:5") return "square";
+  return "landscape";
+}
+
 function parseCinematicPlan(json: string | null | undefined): CinematicPlan | null {
   if (!json) return null;
   try { return JSON.parse(json) as CinematicPlan; } catch { return null; }
@@ -150,6 +176,20 @@ function CinematicBlueprintViewer({ plan, script }: { plan: CinematicPlan; scrip
               )}
             </div>
           ))}
+
+          {/* End card segment - the last beat of the same rendered timeline */}
+          <div className="rounded-xl bg-[#00E676]/5 border border-dashed border-[#00E676]/25 p-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[10px] font-black text-[#00E676] bg-[#00E676]/10 border border-[#00E676]/25 px-2 py-0.5 rounded-md">
+                SHOT {plan.shots.length + 1}
+              </span>
+              <span className="text-[10px] text-white/35">+3s</span>
+              <span className="text-[10px] font-semibold text-white/55">Branded end card (auto-appended)</span>
+            </div>
+            <p className="text-[10px] text-white/35 mt-1.5 leading-snug">
+              Your logo, brand name and call to action crossfade in from the last shot and close the same MP4 file - tune or disable it in the production panel below.
+            </p>
+          </div>
         </div>
       </div>
 
@@ -396,6 +436,14 @@ function RenderPanel({
   isStarterPlan: boolean;
 }) {
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>("16:9");
+  // ── Branded end card: on by default, previewed exactly as it will render ────
+  const [endCardEnabled, setEndCardEnabled] = useState(true);
+  const [endCardHeadline, setEndCardHeadline] = useState("");
+  const [endCardCta, setEndCardCta] = useState("");
+  const [endCardWebsite, setEndCardWebsite] = useState("");
+  const [endCardDuration, setEndCardDuration] = useState(3);
+  const [endCardPreview, setEndCardPreview] = useState<EndCardPreview | null>(null);
+  const [endCardPreviewLoading, setEndCardPreviewLoading] = useState(false);
   const [renderAvailable, setRenderAvailable] = useState(false);
   const [locallyStarted, setLocallyStarted] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -711,6 +759,39 @@ function RenderPanel({
     }
   };
 
+  // Live preview from the same renderer the assembler uses, so what the
+  // customer sees here is what gets appended to the commercial.
+  useEffect(() => {
+    if (!endCardEnabled) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setEndCardPreviewLoading(true);
+      try {
+        const params = new URLSearchParams({ format: endCardFormatFor(aspectRatio), aspect: aspectRatio });
+        if (endCardHeadline.trim()) params.set("headline", endCardHeadline.trim());
+        if (endCardCta.trim()) params.set("cta", endCardCta.trim());
+        if (endCardWebsite.trim()) params.set("website", endCardWebsite.trim());
+        const res = await fetch(`/api/projects/${projectId}/endcard?${params.toString()}`, { credentials: "include" });
+        if (!res.ok) return;
+        const data = await res.json() as EndCardPreview;
+        if (!cancelled) setEndCardPreview(data);
+      } catch {
+        // Preview is a convenience - never block a render on it.
+      } finally {
+        if (!cancelled) setEndCardPreviewLoading(false);
+      }
+    }, 350);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [projectId, aspectRatio, endCardEnabled, endCardHeadline, endCardCta, endCardWebsite]);
+
+  const endCardPayload = () => ({
+    enabled: endCardEnabled,
+    ...(endCardHeadline.trim() ? { headline: endCardHeadline.trim() } : {}),
+    ...(endCardCta.trim() ? { cta: endCardCta.trim() } : {}),
+    ...(endCardWebsite.trim() ? { website: endCardWebsite.trim() } : {}),
+    durationSec: endCardDuration,
+  });
+
   const handleRender = () => {
     if (!renderAvailable || startRender.isPending) return;
     setLocallyStarted(true);
@@ -719,7 +800,14 @@ function RenderPanel({
       {
         id: projectId,
         videoId: video.id,
-        data: { resolution: "1080p" as const, aspectRatio, captionsEnabled: false, provider: "kling" as const, durationSec: Math.min(60, Math.max(1, Math.round(video.duration ?? 45))) },
+        data: {
+          resolution: "1080p" as const,
+          aspectRatio,
+          captionsEnabled: false,
+          provider: "kling" as const,
+          durationSec: Math.min(60, Math.max(1, Math.round(video.duration ?? 45))),
+          endCard: endCardPayload(),
+        },
       },
       {
         onSuccess: () => {
@@ -1027,6 +1115,86 @@ function RenderPanel({
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* Branded end card */}
+          <div className="rounded-xl border border-white/8 bg-white/2 p-3 space-y-2.5">
+            <div className="flex items-center gap-2">
+              <p className="text-xs font-semibold text-white/50 uppercase tracking-wider">Branded end card</p>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={endCardEnabled}
+                aria-label="Branded end card"
+                onClick={() => setEndCardEnabled((v) => !v)}
+                className={`ml-auto w-8 h-4 rounded-full transition-all relative ${endCardEnabled ? "bg-[#00E676]" : "bg-white/10"}`}
+              >
+                <span className={`absolute top-0.5 w-3 h-3 rounded-full bg-white transition-all ${endCardEnabled ? "left-4" : "left-0.5"}`} />
+              </button>
+            </div>
+
+            {endCardEnabled ? (
+              <>
+                <div className="rounded-lg overflow-hidden border border-white/10 bg-black" style={{ aspectRatio: aspectRatio.replace(":", " / ") }}>
+                  {endCardPreview?.previewDataUrl ? (
+                    <img src={endCardPreview.previewDataUrl} alt="Branded end card preview" className="w-full h-full object-contain" />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-[10px] text-white/30">
+                      {endCardPreviewLoading ? "Building preview..." : "Preview appears here"}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid gap-1.5">
+                  <input
+                    value={endCardHeadline}
+                    onChange={(e) => setEndCardHeadline(e.target.value)}
+                    placeholder={endCardPreview?.content.headline ?? "Headline (derived from your analysis)"}
+                    className="w-full rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-[11px] text-white/80 placeholder:text-white/25 focus:outline-none focus:border-[#00D4FF]/40"
+                  />
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      value={endCardCta}
+                      onChange={(e) => setEndCardCta(e.target.value)}
+                      placeholder={endCardPreview?.content.cta ?? "Call to action"}
+                      className="w-full rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-[11px] text-white/80 placeholder:text-white/25 focus:outline-none focus:border-[#00D4FF]/40"
+                    />
+                    <input
+                      value={endCardWebsite}
+                      onChange={(e) => setEndCardWebsite(e.target.value)}
+                      placeholder={endCardPreview?.content.website ?? "Website"}
+                      className="w-full rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-[11px] text-white/80 placeholder:text-white/25 focus:outline-none focus:border-[#00D4FF]/40"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <p className="text-[10px] text-white/35">Duration</p>
+                  <div className="ml-auto flex gap-1">
+                    {END_CARD_DURATIONS.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setEndCardDuration(d)}
+                        className={`px-2 py-0.5 rounded-md border text-[10px] font-bold transition-all ${
+                          endCardDuration === d ? "border-[#00E676]/50 bg-[#00E676]/10 text-[#00E676]" : "border-white/8 text-white/40 hover:border-white/15"
+                        }`}
+                      >
+                        {d}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <p className="text-[10px] text-white/30 leading-snug">
+                  Appended to the same MP4 as the last scene - no extra render, no separate file.
+                </p>
+              </>
+            ) : (
+              <p className="text-[10px] text-white/30 leading-snug">
+                The commercial will end on its last scene with no end card.
+              </p>
+            )}
           </div>
 
           {/* Render button */}

@@ -12,6 +12,7 @@ import { checkVideoSeconds, reserveVideoSeconds, deductRefineVideoSeconds } from
 import { grokBillableSeconds, GROK_EDIT_MAX_SOURCE_SECONDS } from "../lib/grokRequest.js";
 import pino from "pino";
 import { pipeReadableHandled } from "../lib/streamProxy.js";
+import { normalizeEndCardOptions } from "../lib/endCard.js";
 
 const router = Router();
 const logger = pino({ name: "render.route" });
@@ -47,11 +48,13 @@ router.post("/projects/:id/videos/:videoId/render", async (req, res) => {
     aspectRatio    = "16:9",
     captionsEnabled = false,
     durationSec,
+    endCard,
   } = req.body as {
     resolution?: RenderResolution;
     aspectRatio?: string;
     captionsEnabled?: boolean;
     durationSec?: number;
+    endCard?: unknown;
   };
   const validResolutions: RenderResolution[] = ["1080p", "4k"];
   const validAspectRatios: AspectRatio[] = ["16:9", "9:16", "1:1", "4:5"];
@@ -79,6 +82,28 @@ router.post("/projects/:id/videos/:videoId/render", async (req, res) => {
   if (video.renderStatus === "queued" || video.renderStatus === "processing") {
     res.status(409).json({ error: "A render is already in progress for this video" });
     return;
+  }
+
+  // ── Branded end card, as configured in the studio ─────────────────────────
+  // The render worker runs in a separate process and only sees the DB row, so
+  // the studio's choices (on/off, copy overrides, duration) are persisted into
+  // the cinematic plan, where endCardOptionsFromPlan() picks them up.
+  if (endCard !== undefined) {
+    const normalized = normalizeEndCardOptions(endCard);
+    let plan: Record<string, unknown> = {};
+    if (video.cinematicPlan) {
+      try {
+        const parsed: unknown = JSON.parse(video.cinematicPlan);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          plan = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Malformed plan: still persist the end card choice on a clean object.
+      }
+    }
+    plan.endCard = normalized;
+    await db.update(videosTable).set({ cinematicPlan: JSON.stringify(plan) }).where(eq(videosTable.id, videoId));
+    logger.info({ videoId, endCard: normalized }, "[render] end card options saved from studio");
   }
 
   const { ready, missing } = provider === "minimax" ? checkMinimaxRequirements() : checkRenderRequirements();

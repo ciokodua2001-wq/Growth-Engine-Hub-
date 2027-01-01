@@ -515,11 +515,26 @@ const END_CARD_FORMATS: Record<OutputFormat, { width: number; height: number }> 
   vertical: { width: 1080, height: 1920 },
 };
 
+// The studio renders 4:5 as well as the three assembly formats, so the preview
+// accepts the exact aspect the render will use rather than approximating it.
+const END_CARD_ASPECT_DIMS: Record<string, { width: number; height: number }> = {
+  "16:9": { width: 1920, height: 1080 },
+  "9:16": { width: 1080, height: 1920 },
+  "1:1": { width: 1080, height: 1080 },
+  "4:5": { width: 1080, height: 1350 },
+};
+
+function endCardPreviewDims(format: OutputFormat, aspectRaw: unknown): { width: number; height: number } {
+  const byAspect = END_CARD_ASPECT_DIMS[String(aspectRaw ?? "")];
+  return byAspect ?? END_CARD_FORMATS[format] ?? END_CARD_FORMATS.landscape;
+}
+
 async function buildEndCardPreview(
   projectId: number,
   rawOptions: Record<string, unknown>,
   format: OutputFormat,
-): Promise<{ png: Buffer; content: Awaited<ReturnType<typeof resolveEndCardContent>>; layout: Awaited<ReturnType<typeof renderEndCardPng>>["layout"] }> {
+  aspectRaw?: unknown,
+): Promise<{ png: Buffer; content: Awaited<ReturnType<typeof resolveEndCardContent>>; layout: Awaited<ReturnType<typeof renderEndCardPng>>["layout"]; dims: { width: number; height: number } }> {
   const [project] = await db
     .select({ logoUrl: projectsTable.logoUrl })
     .from(projectsTable)
@@ -528,9 +543,9 @@ async function buildEndCardPreview(
   const opts = normalizeEndCardOptions(rawOptions);
   const content = await resolveEndCardContent(projectId, opts, signedLogo);
   const logoBuf = signedLogo ? await fetchLogoBuffer(signedLogo) : null;
-  const dims = END_CARD_FORMATS[format] ?? END_CARD_FORMATS.landscape;
+  const dims = endCardPreviewDims(format, aspectRaw);
   const rendered = await renderEndCardPng(content, dims, logoBuf);
-  return { png: rendered.png, content, layout: rendered.layout };
+  return { png: rendered.png, content, layout: rendered.layout, dims };
 }
 
 router.get("/projects/:id/endcard", async (req, res): Promise<void> => {
@@ -540,14 +555,14 @@ router.get("/projects/:id/endcard", async (req, res): Promise<void> => {
     const q = req.query as Record<string, unknown>;
     const fmtRaw = String(q.format ?? "");
     const format: OutputFormat = VALID_FORMATS.includes(fmtRaw as OutputFormat) ? (fmtRaw as OutputFormat) : "landscape";
-    const { png, content, layout } = await buildEndCardPreview(projectId, {
+    const { png, content, layout, dims } = await buildEndCardPreview(projectId, {
       headline: q.headline,
       cta: q.cta,
       website: q.website,
-    }, format);
+    }, format, q.aspect);
     // Small inline preview (max 640px wide) so the studio can show it cheaply.
     const sharp = (await import("sharp")).default;
-    const thumb = await sharp(png).resize({ width: Math.min(640, END_CARD_FORMATS[format].width) }).png().toBuffer();
+    const thumb = await sharp(png).resize({ width: Math.min(640, dims.width) }).png().toBuffer();
     res.json({
       content: {
         brandName: content.brandName,
@@ -588,7 +603,7 @@ router.get("/projects/:id/endcard/preview.png", async (req, res): Promise<void> 
       headline: q.headline,
       cta: q.cta,
       website: q.website,
-    }, format);
+    }, format, q.aspect);
     res.setHeader("Content-Type", "image/png");
     res.setHeader("Cache-Control", "no-store");
     res.send(png);

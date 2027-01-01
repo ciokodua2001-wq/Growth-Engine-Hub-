@@ -2753,6 +2753,35 @@ components:
           minimum: 1
           maximum: 60
           description: Exact requested final commercial duration in seconds (Grok provider only).
+        endCard:
+          $ref: '#/components/schemas/EndCardInput'
+
+    EndCardInput:
+      type: object
+      description: Branded end card appended to the finished commercial (part of the same file, not a separate asset).
+      properties:
+        enabled:
+          type: boolean
+          default: true
+          description: When false, the commercial is rendered without an end card.
+        headline:
+          type: string
+          maxLength: 160
+          description: Overrides the headline derived from the project analysis.
+        cta:
+          type: string
+          maxLength: 160
+          description: Overrides the call to action derived from the project analysis.
+        website:
+          type: string
+          maxLength: 160
+          description: Overrides the website shown on the card.
+        durationSec:
+          type: number
+          minimum: 1.5
+          maximum: 6
+          default: 3
+          description: On-screen duration of the end card in seconds.
 
     VideoRenderStatus:
       type: object

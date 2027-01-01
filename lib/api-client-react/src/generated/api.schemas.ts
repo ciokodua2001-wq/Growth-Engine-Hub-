@@ -805,6 +805,20 @@ export interface VideoRenderInput {
      * @maximum 60
      */
   durationSec?: number;
+  endCard?: EndCardInput;
+}
+
+export interface EndCardInput {
+  /** When false, the commercial is rendered without an end card. */
+  enabled?: boolean;
+  /** Overrides the headline derived from the project analysis. */
+  headline?: string;
+  /** Overrides the call to action derived from the project analysis. */
+  cta?: string;
+  /** Overrides the website shown on the card. */
+  website?: string;
+  /** On-screen duration of the end card in seconds. */
+  durationSec?: number;
 }
 
 export interface VideoRenderStatus {
