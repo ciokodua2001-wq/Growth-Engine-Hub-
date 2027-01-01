@@ -84,6 +84,24 @@ def main():
         print("== pristine render: %.2fs %s sha256=%s" % (base_dur, base_streams, orig_hash[:12]))
         check("pristine render has video+audio", "video" in base_streams and "audio" in base_streams, base_streams)
 
+        # Captions only cover the reviewed transcript's time range, so the caption
+        # band is compared inside the FIRST segment, not at the video midpoint.
+        seg = acc.psql("SELECT coalesce((dialogue_transcript->0->>'startSec')::float, 0) || '|' || "
+                       "coalesce((dialogue_transcript->0->>'endSec')::float, 0) FROM videos WHERE id=%d" % VID)
+        try:
+            seg_start, seg_end = (float(x) for x in seg.split("|"))
+            cap_at = round((seg_start + seg_end) / 2, 2) if seg_end > seg_start else round(base_dur * 0.2, 2)
+        except Exception:
+            cap_at = round(base_dur * 0.2, 2)
+        print("== caption sample point: %.2fs (first transcript segment)" % cap_at)
+
+        def caption_band(path, tag):
+            png = frame_at(path, cap_at, tmpdir, tag)
+            out = os.path.join(tmpdir, tag + "-band.png")
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", png, "-vf",
+                            "crop=iw:ih*0.22:0:ih*0.72", out], capture_output=True)
+            return out
+
         before = acc.counters(VID)
         rows_before = acc.psql("SELECT count(*) FROM commercial_assemblies WHERE video_id=%d" % VID)
 
@@ -189,6 +207,11 @@ def main():
                                frame_at(mp4, mid, tmpdir, "%s-mid" % label))
                 check("export %s has NO logo burned in" % label,
                       d is not None and d[1] < 0.0002, d)
+            if "captions" in include:
+                d = frame_diff(caption_band(original, "orig-cap-band"),
+                               caption_band(mp4, "%s-cap-band" % label.replace("+", "-")))
+                check("export %s really carries burned-in captions" % label,
+                      d is not None and d[1] > 0.01, d)
             if "endCard" in include:
                 txt = end_card_ocr(mp4, dur, tmpdir, "%s-end" % label.replace("+", "-")) or ""
                 joined = re.sub(r"\s+", " ", txt)

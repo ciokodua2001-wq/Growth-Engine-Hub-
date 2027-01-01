@@ -369,6 +369,16 @@ def main():
         check("pristine export has video+audio", "video" in base_streams and "audio" in base_streams, base_streams)
         src_dur, _ = ffprobe(base_path)
 
+        # Sample captions inside the first reviewed transcript segment.
+        seg = psql("SELECT coalesce((dialogue_transcript->0->>'startSec')::float, 0) || '|' || "
+                   "coalesce((dialogue_transcript->0->>'endSec')::float, 0) FROM videos WHERE id=%d" % VID)
+        try:
+            seg_start, seg_end = (float(x) for x in seg.split("|"))
+            MID_CAPTION_SEC = round((seg_start + seg_end) / 2, 2) if seg_end > seg_start else round(base_dur * 0.2, 2)
+        except Exception:
+            MID_CAPTION_SEC = round(base_dur * 0.2, 2)
+        print("== caption sample point: %.2fs (first segment %.2f-%.2f)" % (MID_CAPTION_SEC, seg_start, seg_end))
+
         # No placement is ever invented on the customer's behalf.
         status, refused = request(base + "/enhancements", "POST", {"logo": {"assetId": ASSET}})
         check("logo without a user placement is refused", status == 422, "%s %s" % (status, refused.get("message", "")))
@@ -429,19 +439,25 @@ def main():
                 check("%s: %s keeps narration/audio track" % (order_name.split()[0], label), "audio" in streams, streams)
 
                 mid = base_dur * 0.5
+                # Captions only cover the reviewed transcript's time range, so the
+                # caption band is sampled inside the FIRST segment - sampling at the
+                # video's midpoint can land in a silent gap and read as "no captions".
+                cap_mid = MID_CAPTION_SEC
                 if "logo" in expect:
                     d = frame_diff(frame_at(base_path, mid, tmpdir, "base-mid"),
                                    frame_at(mp4, mid, tmpdir, "%s-mid" % label))
                     check("%s: %s watermark visibly burned into the body" % (order_name.split()[0], label),
                           d is not None and d[1] > 0.0002, d)
                 if "captions" in expect:
-                    def band(path, tag):
-                        png = frame_at(path, mid, tmpdir, tag)
+                    def band(path, tag, png=None):
+                        png = png or frame_at(path, mid, tmpdir, tag)
                         out = os.path.join(tmpdir, tag + "-band.png")
                         subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", png, "-vf",
                                         "crop=iw:ih*0.22:0:ih*0.72", out], capture_output=True)
                         return out
-                    d = frame_diff(band(base_path, "base-band"), band(mp4, "%s-band" % label))
+                    base_band = frame_at(base_path, cap_mid, tmpdir, "base-band-frame")
+                    out_band = frame_at(mp4, cap_mid, tmpdir, "%s-band-frame" % label)
+                    d = frame_diff(band(base_path, "base-band", base_band), band(mp4, "%s-band" % label, out_band))
                     check("%s: %s captions visibly burned in" % (order_name.split()[0], label),
                           d is not None and d[1] > 0.01, d)
                 if "endCard" in expect:
